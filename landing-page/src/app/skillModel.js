@@ -81,7 +81,7 @@ export function stateText(skill) {
 export const policyText = (policy) => t(`skills.policy.${policy}.text`);
 
 /** A run record in one line: what it is and where it stands. */
-export const runLine = (rec) => t(`skills.run.${rec.state}`, { skill: rec.skill, who: rec.requester, by: rec.decided_by ?? "", rows: rec.rows_out ?? 0 });
+export const runLine = (rec) => t(rec.state === "waiting" ? "skills.run.waiting.line" : `skills.run.${rec.state}`, { skill: rec.skill, who: rec.requester, by: rec.decided_by ?? "", rows: rec.rows_out ?? 0 });
 
 /** The records waiting for this person to run once approved, and the ones they asked that wait. */
 export const approvedMine = (runs) => runs.filter((r) => r.mine && r.state === "approved");

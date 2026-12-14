@@ -49,7 +49,7 @@ function TemplateForm({ template, onClose, onSaved }) {
       <div className="field">
         <span className="caption">{t("reports.form.scope")}</span>
         <Select label={t("reports.form.scope")} value={f.scope} onChange={(v) => setF({ ...f, scope: v })}>
-          {SCOPES.map((s) => <option key={s} value={s}>{t(`reports.scope.${s}`)}</option>)}
+          {(f.scope === "named" ? [...SCOPES, "named"] : SCOPES).map((s) => <option key={s} value={s}>{t(`reports.scope.${s}`)}</option>)}
         </Select>
       </div>
       {f.sections.map((s, i) => (

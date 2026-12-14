@@ -284,6 +284,8 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
         folder = {'name': old['name'], 'description': old['description'], 'files': old['files']}
     else:
         folder = _folder(given.get('files'))
+        if folder['name'] == 'runs':
+            _refuse('技能不能叫 runs（是运行记录的地址）', 'A skill cannot be named runs (the address of the run records)')
         if old is not None and folder['name'] != old['name']:
             _refuse('技能的名字不能改', "The skill's name cannot be changed")
     script = _script(conn, user, given.get('script')) if ('script' in payload or old is None) else old.get('script')
@@ -523,9 +525,12 @@ def profile_refs(conn, user: dict | None, value, old=None) -> list[str]:
 def refs_view(conn, user: dict | None, content: dict) -> list[dict]:
     """What a profile's references say now: each skill's name, description and whether it is confirmed (it is used only when it is)."""
     out = []
+    person = _builder(user) and not _token(user)
     for name in content.get('library_skills') or []:
         row = element_row(conn, element_of('space', name, None)) if NAME.fullmatch(name) else None
         pub = published_functions.published(conn, row['element_id']) if row is not None and row['content_json'] else None
+        if not person and (pub is None or not may_use(conn, row, user, pub['content'])):
+            continue   # a reader who is given nothing of it is told nothing of it: not that it is held, nor that it waits
         out.append({'name': name, 'description': pub['content']['description'] if pub else '', 'confirmed': pub is not None, 'version': pub['version'] if pub else None, 'outside': True})
     return out
 

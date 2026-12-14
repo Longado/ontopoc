@@ -535,3 +535,46 @@ class ReviewTwoTests(SkillCase):
                                (f'{URL}/run', {'skill': 'order-desk-tone'})):
                 status, answer = ann.post(path, body, **token)
                 self.assertEqual((status, answer.get('needs_person')), (403, True), path)
+
+
+class RoundThreeTests(SkillCase):
+    def test_the_prompt_version_names_a_library_block_only_when_the_asker_gets_one(self):
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            self.publish(bob, self.make(ann, use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []}))
+            self.attached(team, 'sales_desk')
+            self.edit(ann, self.ok(ann.get(f'{URL}/order-desk-tone')), files=[{'path': 'SKILL.md', 'text': TONE_V2}])   # an edit waits: still the confirmed text
+            # a skill that is gone from the library leaves the profile holding a name that gives no block
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                conn.execute("DELETE FROM confirmation WHERE element_id = 'skill:order-desk-tone'")
+            self.ok(team['vera'].post('/api/workspace/ask', {'question': '?', 'profile': 'sales_desk'}))
+            lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertNotIn('library_skill', lines[-1]['prompt_version'])
+            self.assertNotIn('Name the customer first.', model.prompts[-1])
+
+    def test_a_profile_view_leaves_out_library_skills_the_reader_may_not_see(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.shared(team)
+            self.attached(team, 'sales_desk')
+            self.assertEqual([s['name'] for s in self.ok(team['ann'].get('/api/workspace/profiles/sales_desk'))['library_skills']], ['order-desk-tone'])
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                conn.execute("DELETE FROM confirmation WHERE element_id = 'skill:order-desk-tone'")
+            self.assertNotIn('library_skills', self.ok(team['vera'].get('/api/workspace/profiles/sales_desk')))   # a reader who is given nothing of it is told nothing
+
+    def test_a_skill_cannot_be_named_runs(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.make(team['ann'], 400, files=[{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'runs')}])
+            self.make(team['ann'], 400, scope='personal', files=[{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'runs')}])
+
+    def test_the_queue_sends_no_item_kind_the_page_does_not_handle(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.publish(team['bob'], self.make(team['ann'], script=SCRIPT, policy='ask'))
+            self.ok(team['ann'].post(f'{URL}/run', {'skill': 'order-desk-tone'}))
+            kinds = {i['kind'] for i in self.ok(team['bob'].get('/api/workspace/queue'))['items']}
+            self.assertIn('skill_run', kinds)
+            self.assertNotIn('skill', kinds)

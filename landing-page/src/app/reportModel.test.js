@@ -31,7 +31,8 @@ test("a question section sends its dimensions, a query section none", () => {
 test("an edit starts from the template and sends its id and version", () => {
   const shown = { id: 3, version: 2, name: "W", scope: "named", sections: [{ id: "s1", heading: "H", question: "Q?", dimensions: { group_by: "g" } }, { id: "s2", heading: "K", query: "SELECT 1" }] };
   const f = templateForm(shown);
-  assert.equal(f.scope, "private");   // a named audience is kept by the service; the form offers private or everyone
+  assert.equal(f.scope, "named");   // a named audience stays named in the form, and is not sent back as private
+  assert.equal("scope" in templatePayload(f), false);   // the service keeps the audience it has
   assert.deepEqual(templatePayload(f).sections[1], { heading: "K", query: "SELECT 1" });
   assert.equal(templatePayload(f).id, 3);
   assert.equal(templatePayload(f).version, 2);

@@ -522,28 +522,30 @@ def imported_view(content: dict) -> list[dict]:
             for s in content.get('imported') or []]
 
 
-def prompt_version(content: dict, library: bool = False) -> str:
+def prompt_version(content: dict, library: bool | None = None) -> str:
     version = f'{PROMPT_VERSION}+{SKILL_PROMPT_VERSION}' if content.get('imported') else PROMPT_VERSION
-    version = f'{version}+{LIBRARY_PROMPT_VERSION}' if library or content.get('library_skills') else version
+    held = bool(content.get('library_skills')) if library is None else library   # told by the caller when it knows whether a block goes in
+    version = f'{version}+{LIBRARY_PROMPT_VERSION}' if held else version
     return f'{version}+{FOLLOW_UP_VERSION}' if follow_ups_of(content) else version
 
 
 def view(conn, user: dict | None, row: dict) -> dict:
     content = _content(row)
+    from ontology_poc_generator import skill_library
+    refs = skill_library.refs_view(conn, user, content)   # what this reader is given of the skills it holds
+    mine = skill_library.mine_for(conn, user, content['english_name'])   # the reader's own personal skills attached to it: nobody else's
     out = {'id': content['english_name'], 'name': content['name'], 'instructions': content['instructions'], 'scope': _shown(conn, user, content),
            'style': content['style'], 'skills': content['skills'], 'imported_skills': imported_view(content), 'state': row['state'], 'version': row['version'],
            'proposed_by': row['proposed_by'], 'confirmed_by': row['confirmed_by'] if row['state'] == 'confirmed' else None,
-           'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None, 'prompt_version': prompt_version(content)}
+           'confirmed_at': row['confirmed_at'] if row['state'] == 'confirmed' else None,
+           'prompt_version': prompt_version(content, any(r['confirmed'] for r in refs) or bool(mine) if (refs or mine or content.get('library_skills')) else None)}
     if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
         from ontology_poc_generator import outside_mcp
         out['tools'] = outside_mcp.tools_view(conn, content)
     if content.get('functions'):   # the published functions it grants (name, or name@version): a token may call them through it, and its chat (function_asks)
         out['functions'] = list(content['functions'])
-    if content.get('library_skills'):   # the library skills it holds by reference: what each says now is read where the skill is
-        from ontology_poc_generator import skill_library
-        out['library_skills'] = skill_library.refs_view(conn, user, content)
-    from ontology_poc_generator import skill_library
-    mine = skill_library.mine_for(conn, user, content['english_name'])   # the reader's own personal skills attached to it: nobody else's
+    if refs:   # the library skills it holds by reference that this reader is given; none left out is no key, as for my_skills
+        out['library_skills'] = refs
     if mine:
         out['my_skills'] = mine
     out.update(presets=[dict(p) for p in content.get('presets') or []], follow_ups=follow_ups_of(content), row_cap=row_cap_of(content))

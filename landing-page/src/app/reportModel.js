@@ -15,7 +15,7 @@ export const emptyForm = () => ({ name: "", scope: "private", sections: [emptySe
 /** A template the service sent (whole, for a person who may change it) as the form starts it; its id and version ride along. */
 export function templateForm(tpl) {
   return {
-    id: tpl.id, version: tpl.version, name: tpl.name, scope: tpl.scope === "everyone" ? "everyone" : "private",
+    id: tpl.id, version: tpl.version, name: tpl.name, scope: tpl.scope === "everyone" || tpl.scope === "named" ? tpl.scope : "private",   // a named audience stays what it is
     sections: tpl.sections.map((s) => {
       const d = s.dimensions ?? {};
       return { heading: s.heading, kind: "query" in s ? "query" : "question", text: s.query ?? s.question ?? "", groupBy: d.group_by ?? "", periodField: d.period?.field ?? "",
@@ -36,7 +36,7 @@ function dimensions(s) {
 /** What "save" sends. A query section carries no dimensions (they are in its query). */
 export function templatePayload(f) {
   const sections = f.sections.map((s) => (s.kind === "query" ? { heading: s.heading.trim(), query: s.text.trim() } : { heading: s.heading.trim(), question: s.text.trim(), dimensions: dimensions(s) }));
-  return { ...(f.id != null ? { id: f.id, version: f.version } : {}), name: f.name.trim(), scope: f.scope, sections };
+  return { ...(f.id != null ? { id: f.id, version: f.version } : {}), name: f.name.trim(), ...(f.scope === "named" ? {} : { scope: f.scope }), sections };   // a named audience is kept by the service: not sent back as private
 }
 
 /** The first thing missing before the form can be sent; "" when it can. The service checks everything again. */

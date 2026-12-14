@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { setLocale } from "./i18n/index.js";
-import { attachable, canRun, editPayload, emptyForm, formOf, formProblem, groups, skillMd, skillPayload, stateText, toggled } from "./skillModel.js";
+import { attachable, canRun, editPayload, emptyForm, formOf, formProblem, groups, runLine, skillMd, skillPayload, stateText, toggled } from "./skillModel.js";
 
 setLocale("en");
 
@@ -62,4 +62,11 @@ test("a profile is offered the confirmed space skills it may use, and keeps a he
   assert.deepEqual(list.map((s) => s.name), ["tone", "gone"]);
   assert.deepEqual(toggled(["a"], "b", true), ["a", "b"]);
   assert.deepEqual(toggled(["a", "b"], "a", false), ["b"]);
+});
+
+test("a run line names the skill in every state, not the banner of the page", () => {
+  for (const state of ["waiting", "approved", "rejected", "running", "ran", "failed"]) {
+    const line = runLine({ state, skill: "calc", requester: "Ann", decided_by: "Bob", rows_out: 4 });
+    assert.match(line, /calc/, state);
+  }
 });
