@@ -50,6 +50,8 @@ REASONS = {   # code -> (Chinese, English): what happened, never what the model 
     'too_many_calls': ('一个回答只调用一个函数', 'An answer calls one function only'),
     'bad_call': ('调用要写成 {"function": "函数的英文名"}', 'A call is written {"function": "the function\'s English name"}'),
     'run_failed': ('函数运行失败了', 'The function failed to run'),
+    'model_token': ('带模型步骤的函数不能通过令牌来问，请本人登录页面问', 'A function with a model block cannot be asked through a token: ask at the page, signed in'),
+    'no_model': ('本机服务没有模型凭据，带模型步骤的函数不能运行', 'This server has no model credentials, so a function with a model block cannot run'),
     'sandbox': ('这里现在不能运行函数', 'Functions cannot run here now'),
 }
 
@@ -256,7 +258,7 @@ def refused(code: str, name, said: dict) -> dict:
             'definitions': [], 'types': [], 'datasets': {}, 'trace': [], 'numbers': [], 'steps': [{'name': tr('核对函数调用', 'Check the function call'), 'text': shown, 'failed': True}], **said}
 
 
-def run(conn, user: dict | None, profile: dict, functions: list[dict], asked, cap: int, said: dict) -> dict:
+def run(conn, user: dict | None, profile: dict, functions: list[dict], asked, cap: int, said: dict, gateway=None) -> dict:
     """The answer to a reply that asks for functions: the table of the first call that runs, or the refusal of the first that does not. Every call that was
     looked at (LOGGED_ASKS at most) is logged."""
     by_name = {f['name']: f for f in functions}
@@ -282,7 +284,7 @@ def run(conn, user: dict | None, profile: dict, functions: list[dict], asked, ca
         if code is None:
             version = found['version']
             try:
-                got = pf._run(conn, user, found['content'], 'call', version, profile['said']['id'], granted=True)
+                got = pf._run(conn, user, found['content'], 'call', version, profile['said']['id'], granted=True, gateway=gateway, budget=False)   # the Q&A's own gateway; the question's ask is the charge
             except pf.FunctionRefused as exc:
                 code = 'sandbox' if exc.code == 'sandbox' else (exc.code or 'run_failed')
                 outcome = 'failed' if exc.code == 'sandbox' else 'refused'
@@ -315,10 +317,10 @@ def _answer(profile: dict, found: dict, got: dict, line: int, run_id: int, rows_
     path = tr(f'调用已发布的函数“{title}”（版本 {found["version"]}）', f'Called the published function "{title}" (version {found["version"]})')
     note = tr(f'一共 {rows_out} 行，只显示前 {len(shown)} 行（这个智能体配置每次查询最多返回 {cap} 行）。', f'{rows_out} rows in all; the first {len(shown)} are shown (this agent profile returns at most {cap} rows a query).') if rows_out > cap else ''
     function = {'id': content['english_name'], 'name': title, 'version': found['version'], 'pinned': found['pinned'], 'record': run_id, 'call': line,
-                'rows': rows_out, 'shown': len(shown), **({'cut_at': cap} if rows_out > cap else {}), **({'model_written': True} if marked else {})}
+                'rows': rows_out, 'shown': len(shown), **({'cut_at': cap} if rows_out > cap else {}), **({'model_written': True, 'confirmed': False} if marked else {})}   # what a model wrote is never shown as confirmed
     return {'status': 'answered', 'path': path,
             'answer': {'total': rows_out, 'function': function,
                        'objects': {'columns': columns, 'rows': shown, 'page': 1, 'pages': 1, 'page_size': max(len(shown), 1), 'order_by': []}},
             'definitions': [], 'types': [], 'datasets': {}, 'trace': [], 'numbers': [],
             'steps': [{'name': tr('理解问题', 'Understand the question'), 'text': said.get('reasoning') or tr('模型没有写理解', 'The model gave no reading of the question')},
-                      {'name': tr('调用函数', 'Call the function'), 'text': path + (' ' + note if note else '')}], **said}
+                      {'name': tr('调用函数', 'Call the function'), 'text': path + (' ' + note if note else '') + (' ' + tr('里面有模型写的文字，没有人确认过。', 'It holds text a model wrote, which no one has confirmed.') if marked else '')}], **said}

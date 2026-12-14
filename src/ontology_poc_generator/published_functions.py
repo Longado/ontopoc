@@ -665,7 +665,7 @@ def _tokens(usage, *names):
     return None
 
 
-def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], rows: list[list]) -> tuple[list, list, str | None]:
+def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], rows: list[list], budget: bool = True) -> tuple[list, list, str | None]:
     """The model block over the code's rows: (the answer for each row (None where it did not answer), a line for each call, why the run fails or None). One request
     per distinct row content, each a text answer, read as the pipeline's LLM step reads one; the values travel in the request's inputs, never in its instruction.
     More than MODEL_ROWS distinct requests are refused before the first call (409 model_rows); the run counts as one ask of the person's hour."""
@@ -677,7 +677,7 @@ def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], r
     if len(distinct) > MODEL_ROWS:
         _refuse(f'模型步骤一次最多问 {MODEL_ROWS} 种不同的行，这次有 {len(distinct)} 种，一次也没问', f'A model block asks about at most {MODEL_ROWS} different rows in one run; this run has {len(distinct)}, and none was asked',
                 409, 'model_rows')
-    if distinct:
+    if distinct and budget:   # the Q&A has charged its question already: its function call is part of that ask
         from ontology_poc_generator import ask_budget
         try:
             ask_budget.take(conn, user)
@@ -704,7 +704,7 @@ def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], r
 
 
 def _run(conn, user: dict | None, content: dict, kind: str, version: int | None, profile: str | None = None, rerun: dict | None = None,
-         granted: bool = False, gateway=None) -> dict:
+         granted: bool = False, gateway=None, budget: bool = True) -> dict:
     """Read the inputs as this person may, run the code in the sandbox, ask the model for each row when the function has a model block, keep the record:
     {'record', 'table'} (the table only when the run gave one). Refused before anything runs (an input not there or not confirmed, a re-run whose input moved, the
     sandbox not available here, a model block with no model or a token to run it); a run that fails is kept failed. `granted`: the code is a published version the
@@ -768,7 +768,7 @@ def _run(conn, user: dict | None, content: dict, kind: str, version: int | None,
     code_step.update(ms=_ms(code_began), output={'rows': len(rows), 'sample': _sample(columns[:len(names)], rows)})
     if model:
         model_began = time.monotonic()
-        answers, calls, reason = _ask_rows(conn, user, gateway, model, names, rows)
+        answers, calls, reason = _ask_rows(conn, user, gateway, model, names, rows, budget)
         used = pipeline_llm.compile_prompt(model['prompt'], names)[1]
         trace['model_calls'] = calls
         trace['tokens'] = {'in': sum(c['tokens_in'] or 0 for c in calls), 'out': sum(c['tokens_out'] or 0 for c in calls)}

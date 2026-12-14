@@ -58,7 +58,8 @@ class ModelFunctionInTheQaTests(AskFunctionCase):
                 columns = answer['objects']['columns']
                 self.assertEqual([c['column'] for c in columns], ['order_no', 'customer', 'amount', 'note'])
                 self.assertEqual([c.get('model_written') for c in columns], [None, None, None, True])
-                self.assertEqual([r[3] for r in answer['objects']['rows']], [REPLIES[n] for n in FIRST_NUMBERS])
+                if answer is body['answer']:   # a saved answer keeps its columns and marks, not its rows
+                    self.assertEqual([r[3] for r in answer['objects']['rows']], [REPLIES[n] for n in FIRST_NUMBERS])
                 self.assertIs(answer['function']['model_written'], True)
                 self.assertIs(answer['function']['confirmed'], False)
 

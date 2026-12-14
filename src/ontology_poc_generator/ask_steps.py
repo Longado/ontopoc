@@ -612,7 +612,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             model, reply = judgement.model, judgement.reply
             if calls == 1 and profile is not None and judgement.failure is None and isinstance(reply, dict) and reply.get('functions'):   # a function call instead of a plan: code runs it, no second call
                 reasoning = str(reply.get('reasoning') or '')
-                return function_asks.run(conn, user, profile, functions, reply['functions'], agent_profiles_cap(profile), {**said, 'reasoning': reasoning, 'model': model})
+                return function_asks.run(conn, user, profile, functions, reply['functions'], agent_profiles_cap(profile), {**said, 'reasoning': reasoning, 'model': model}, gateway)
             if calls == 1 and tooled and judgement.failure is None and isinstance(reply, dict) and reply.get('tools'):   # calls first: code makes them, the next reply plans
                 outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, unmarked, reply['tools'], question)
                 most, problem, reply = 3, None, None
