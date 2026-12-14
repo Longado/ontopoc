@@ -8,6 +8,7 @@ Walked through the real service with the recorded-plan fake model; the data is t
 import json
 import sqlite3
 from datetime import timedelta
+from unittest import mock
 
 from ontology_poc_generator import ask_budget
 from tests.test_ask_schedules import BASE, URL as SCHEDULES, ScheduleCase
@@ -268,3 +269,39 @@ class ReviewTests(ReportCase):
             for route, payload in ((f'{URL}/run', {}), (f'{URL}/update', {'version': 1}), (f'{URL}/delete', {})):
                 self.assertEqual(ann.post(route, {'id': 10 ** 20, **payload})[0], 404, route)
             self.assertEqual(ann.get(f'{URL}/{10 ** 8}')[0], 404)
+
+
+class KeptNamesTests(ReportCase):
+    def test_a_name_other_than_the_column_key_closes_the_section_too(self):
+        """The display name and the other names of a column kept from the reader, and the name of a relation whose type is kept from them."""
+        from tests import test_ask_in_steps as steps
+        order = {**steps.ORDER, 'properties': [{'column': '订单号'}, {'column': '金额', 'name': '支付额', 'other_names': ['成交额']}, {'column': '状态码', 'enum': True}]}
+        model = PlanModel(CHAIN)
+        with mock.patch.object(steps, 'ORDER', order), self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, sections=[{'heading': 'A', 'question': '支付额是多少？'}, {'heading': 'B', 'question': '成交额是多少？'},
+                                           {'heading': 'C', 'question': '工单属于订单的有多少？'}, {'heading': 'D', 'question': '订单有多少？'}])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            hers = self.run_report(vera, made)
+            self.assertEqual([s['status'] for s in hers['sections']][:3], ['closed', 'closed', 'closed'])
+            asked = ' '.join(r['asked'] for r in model.requests)   # the model's own plan names a relation; what matters is what it was asked
+            for word in ('支付额', '成交额', '工单属于订单'):
+                self.assertNotIn(word, asked)
+            self.assertNotEqual(self.run_report(ann, made)['sections'][0]['status'], 'closed')   # the author reads the column, so it is not closed for them
+
+    def test_a_definition_with_no_content_is_read_as_empty(self):
+        from ontology_poc_generator import report_templates as rt
+        from ontology_poc_generator.workspace_store import open_workspace
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('objtype:ghost', 'checked', 1, NULL)")
+            conn.execute('COMMIT')
+            try:
+                self.assertEqual(rt._kept_names(conn, {'id': 1, 'role': 'viewer'}), [])
+            finally:
+                conn.close()
