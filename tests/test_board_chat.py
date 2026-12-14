@@ -280,3 +280,27 @@ class BoardChatTests(UseLayerCase):
         self.assertEqual(hits(f'POST {APPLY}', 'preview.components[0].result.text'), [])
         self.assertTrue(hits(f'POST {APPLY}', 'tiles[0].title'))
         self.assertTrue(hits('GET /api/workspace/dashboards/3/sources', 'sources[0].title'))
+
+    def test_a_proposal_carries_the_query_code_compiled_never_the_models_own_text(self):
+        alias = '模型随手写下的一段很长的别名说明文字'
+        literal = '模型写在条件里的一个很长的订单号字面值'
+        add = {'op': 'add_tile', 'kind': 'number', 'query': f'SELECT count(o) AS {alias} FROM (o:订单)', 'caption': '带别名的订单数，别名是模型写的'}
+        narrow = {'op': 'filter', 'tile': 'c1', 'query': f"SELECT o.状态码, count(o) FROM (o:订单) WHERE o.订单号 = '{literal}' GROUP BY o.状态码"}
+        model = ChatModel(ANSWER, changes(add, narrow))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '加一个订单数，再把第一块只看一张订单')
+            first, second = body['proposals']
+            self.assertNotIn(alias, json.dumps(first, ensure_ascii=False))   # the alias is not code's: not in change.query, not in query_text
+            self.assertEqual(first['change']['query'], first['query_text'])
+            self.assertEqual(second['change']['query'], second['query_text'])
+            self.assertFalse(first['query_model_written'])   # no literal of the model's in it
+            self.assertTrue(second['query_model_written'])   # a value the model wrote is in the condition: marked, as its captions are
+            after = self.accept(ann, state, first)   # Apply takes the canonical text and makes the same tile
+            self.assertEqual(after['tiles'][-1]['query_text'], first['query_text'])
+            after = self.accept(ann, after, second)
+            self.assertIn(literal, after['tiles'][0]['query_text'])
+            self.assertEqual(after['tiles'][0]['model_written'], False)
