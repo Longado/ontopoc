@@ -1,0 +1,328 @@
+"""Stage 4.3: report templates. A template is an outline of sections a person fills in, in the chat page or (not yet) on a clock.
+
+A section has a heading and one of two things to answer it: a `question`, asked through the normal Q&A (workspace_questions.ask, in steps, the one place a model
+is asked; the question is not kept as the person's own), or a `query`, an OntoPoc Query worked out by the board's own path (dashboards.evaluate), no model. A
+question section may carry dimensions (`group_by`, a `period` {field, from, to} and `filters` [{field, value}]): code writes them as words after the question,
+and the model's plan is checked like any question's. A query section holds its dimensions in its own text.
+
+Filling a template in is the reader's own work: every section is answered under the access of the person who runs it (their row rules, the columns kept from
+them, the types they may use, the definitions confirmed now), so two people get two reports from one template, and a section a person may not read is `closed`
+for them and names nothing. The report lists, for each section, what it read: the types and properties (as this person may read them) and the query. A question
+section's `reasoning` is the model's: it is in `prose`, labelled from_model, and its query text says query_model_written (model_text.LABELS). What is shown of a
+report is worked out when it is asked for and kept nowhere.
+
+Who. Only a person at the page makes, changes or deletes a template (access.SIGNED_IN_POSTS), never a token, and a token does not run one (a run can ask the
+model, which spends the person's hourly allowance, ask_budget). Every change is a line of the log under the person's name (report_template_created, _changed,
+_deleted). A template is the board's kind of thing, not a definition: it holds no number and no trust of its own (the trust is that of the definitions each
+section reads), so it follows a board's states: private (the owner's draft, which admins also read) until its owner publishes it to named people or to everyone
+who signs in. Its owner and admins change it; a reader is given its headings and the report, not the queries and questions it is made of.
+
+A scheduled run of a template is not made: ask_schedules keeps `kind` in a table with a CHECK on it (question, board), which needs a migration of stored data to
+take a third kind, and a scheduled run asks no model while a question section does."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timezone
+
+from ontology_poc_generator import ask_budget, dashboards
+from ontology_poc_generator.accounts import transaction
+from ontology_poc_generator.dashboards import DashboardRefused
+from ontology_poc_generator.lang import tr
+from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names
+from ontology_poc_generator.workspace_store import log_write
+
+SCHEMA = '''CREATE TABLE IF NOT EXISTS report_template (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner_id INTEGER NOT NULL, owner TEXT NOT NULL, spec_json TEXT NOT NULL, scope TEXT NOT NULL,
+    visible_to_json TEXT NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)'''
+COLUMNS = 'id, name, owner_id, owner, spec_json, scope, visible_to_json, version, created_at, updated_at'
+MAX_NAME, MAX_HEADING, MAX_SECTIONS, MAX_TEMPLATES, MAX_FILTERS, MAX_FIELD = 60, 60, 10, 200, 4, 60
+ANSWERED = ('answered', 'no_data')
+
+
+def has_schema(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'report_template'").fetchone() is not None
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def _signer(user: dict | None) -> str:
+    return user['display_name'] if user else tr('本机', 'local')
+
+
+def _record(row) -> dict:
+    i, name, owner_id, owner, spec, scope, visible, version, created, updated = row
+    return {'id': i, 'name': name, 'owner_id': owner_id, 'owner': owner, 'spec': json.loads(spec), 'scope': scope, 'visible_to': json.loads(visible), 'version': version,
+            'created_at': created, 'updated_at': updated}
+
+
+# --- who may read and change one -----------------------------------------------------------------------------------------------------------------------
+
+def _may_edit(user: dict | None, record: dict) -> bool:
+    return dashboards._is_admin(user) or dashboards._owns(user, record)
+
+
+def _may_open(user: dict | None, record: dict) -> bool:
+    return _may_edit(user, record) or dashboards._published_to(user, record)
+
+
+def _found(conn, user: dict | None, given) -> dict:
+    row = conn.execute(f'SELECT {COLUMNS} FROM report_template WHERE id = ?', (given,)).fetchone() \
+        if has_schema(conn) and isinstance(given, int) and not isinstance(given, bool) else None
+    record = _record(row) if row else None
+    if record is None or not _may_open(user, record):
+        raise DashboardRefused(tr('没有这个报告模板', 'There is no such report template'), 404)
+    return record
+
+
+# --- reading -------------------------------------------------------------------------------------------------------------------------------------------
+
+def _summary(record: dict, user: dict | None) -> dict:
+    return {'id': record['id'], 'name': record['name'], 'owner': record['owner'], 'scope': record['scope'], 'version': record['version'], 'updated_at': record['updated_at'],
+            'sections': len(record['spec']['sections']), 'mine': dashboards._owns(user, record), 'may_change': _may_edit(user, record)}
+
+
+def listing(conn, user: dict | None) -> dict:
+    """GET /api/workspace/report-templates: the templates this person may open, newest first."""
+    if not has_schema(conn):
+        return {'templates': []}
+    records = [_record(r) for r in conn.execute(f'SELECT {COLUMNS} FROM report_template ORDER BY id DESC')]
+    return {'templates': [_summary(r, user) for r in records if _may_open(user, r)]}
+
+
+def detail(conn, user: dict | None, given: int) -> dict:
+    """GET /api/workspace/report-templates/<id>: whoever may change it reads it whole; anyone else its headings (and which kind of section each is)."""
+    record = _found(conn, user, given)
+    if not _may_edit(user, record):
+        return {**_summary(record, user), 'sections': [{'id': s['id'], 'heading': s['heading'], 'kind': 'query' if 'query' in s else 'question'} for s in record['spec']['sections']]}
+    names = {i: n for i, n in conn.execute('SELECT id, display_name FROM user')}
+    names.update({f'role:{i}': n for i, n in conn.execute('SELECT id, name FROM role_def')})
+    return {**_summary(record, user), 'sections': record['spec']['sections'], 'visible_to': record['visible_to'], 'visible_names': [names.get(i, tr('（已删除）', '(deleted)')) for i in record['visible_to']]}
+
+
+# --- the outline ---------------------------------------------------------------------------------------------------------------------------------------
+
+def _line(value, what: str, limit: int) -> str:
+    text = value.strip() if isinstance(value, str) else ''
+    if not text or len(text) > limit or re.search(r'[\x00-\x1f\x7f]', text):
+        raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
+    return text
+
+
+def _day(value, what: str) -> str:
+    try:
+        if isinstance(value, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            date.fromisoformat(value)
+            return value
+    except ValueError:
+        pass
+    raise DashboardRefused(tr(f'{what}要写成 年-月-日 的真实日期', f'{what} must be a real date written YYYY-MM-DD'))
+
+
+def _dimensions(raw) -> dict:
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict) or set(raw) - {'group_by', 'period', 'filters'}:
+        raise DashboardRefused(tr('维度只有 group_by、period 和 filters', 'Dimensions are group_by, period and filters only'))
+    out = {}
+    if raw.get('group_by') is not None:
+        out['group_by'] = _line(raw['group_by'], tr('分组的字段', 'The group-by field'), MAX_FIELD)
+    period = raw.get('period')
+    if period is not None:
+        if not isinstance(period, dict) or set(period) - {'field', 'from', 'to'}:
+            raise DashboardRefused(tr('期间写成 {field, from, to}', 'A period is {field, from, to}'))
+        start, end = _day(period.get('from'), tr('期间的开始', 'The start of the period')), _day(period.get('to'), tr('期间的结束', 'The end of the period'))
+        if start > end:
+            raise DashboardRefused(tr('期间的开始不能晚于结束', 'The period cannot start after it ends'))
+        out['period'] = {'field': _line(period.get('field'), tr('期间的字段', 'The period field'), MAX_FIELD), 'from': start, 'to': end}
+    filters = raw.get('filters') or []
+    if not isinstance(filters, list) or len(filters) > MAX_FILTERS or not all(isinstance(f, dict) and set(f) == {'field', 'value'} for f in filters):
+        raise DashboardRefused(tr(f'筛选最多 {MAX_FILTERS} 项，每项写成 {{field, value}}', f'At most {MAX_FILTERS} filters, each {{field, value}}'))
+    if filters:
+        out['filters'] = [{'field': _line(f['field'], tr('筛选的字段', 'The filter field'), MAX_FIELD), 'value': _line(f['value'], tr('筛选的值', 'The filter value'), 100)} for f in filters]
+    return out
+
+
+def _asked(section: dict) -> str:
+    """The question as the model is asked it: the person's words, then the dimensions in code's words."""
+    d, text = section.get('dimensions') or {}, section['question']
+    if d.get('group_by'):
+        text += tr(f'；按“{d["group_by"]}”分组', f'; grouped by "{d["group_by"]}"')
+    if d.get('period'):
+        p = d['period']
+        text += tr(f'；期间：“{p["field"]}”从 {p["from"]} 到 {p["to"]}', f'; period: "{p["field"]}" from {p["from"]} to {p["to"]}')
+    for f in d.get('filters') or []:
+        text += tr(f'；只看“{f["field"]}”是“{f["value"]}”', f'; only where "{f["field"]}" is "{f["value"]}"')
+    return text
+
+
+def _sections(raw) -> list[dict]:
+    from ontology_poc_generator.workspace_questions import MAX_QUESTION
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_SECTIONS or not all(isinstance(s, dict) for s in raw):
+        raise DashboardRefused(tr(f'模板要有 1 到 {MAX_SECTIONS} 节', f'A template has 1 to {MAX_SECTIONS} sections'))
+    out = []
+    for i, s in enumerate(raw, 1):
+        heading = _line(s.get('heading'), tr(f'第 {i} 节的标题', f'The heading of section {i}'), MAX_HEADING)
+        if ('question' in s) == ('query' in s):
+            raise DashboardRefused(tr(f'“{heading}”要写一个问题（question）或一条查询（query），不能两个都写，也不能都不写', f'"{heading}" needs a question or a query, not both and not neither'))
+        if 'query' in s:
+            text = s['query']
+            if not isinstance(text, str) or not text.strip() or len(text) > dashboards.MAX_TEXT:
+                raise DashboardRefused(tr(f'“{heading}”：要写一条本体查询，最多 {dashboards.MAX_TEXT} 个字符', f'"{heading}": write an ontology query of at most {dashboards.MAX_TEXT} characters'))
+            try:
+                if is_graph(text) or param_names(text):
+                    raise DashboardRefused(tr(f'“{heading}”：报告里的查询要算一个数，不用 SELECT GRAPH，也不带 $参数', f'"{heading}": a report query computes a number, with no SELECT GRAPH and no $parameter'))
+            except QueryError as exc:
+                raise DashboardRefused(tr(f'“{heading}”：{exc}', f'"{heading}": {exc}')) from None
+            if s.get('dimensions'):
+                raise DashboardRefused(tr(f'“{heading}”：查询节的分组、期间和筛选写在查询里', f'"{heading}": a query section holds its group, period and filters in its query'))
+            out.append({'id': f's{i}', 'heading': heading, 'query': text.strip()})
+            continue
+        question = _line(s['question'], tr(f'“{heading}”的问题', f'The question of "{heading}"'), MAX_QUESTION)
+        section = {'id': f's{i}', 'heading': heading, 'question': question, 'dimensions': _dimensions(s.get('dimensions'))}
+        if len(_asked(section)) > MAX_QUESTION:
+            raise DashboardRefused(tr(f'“{heading}”：问题加上维度超过 {MAX_QUESTION} 个字', f'"{heading}": the question with its dimensions is over {MAX_QUESTION} characters'))
+        out.append(section)
+    return out
+
+
+def _checked(conn, user: dict | None, payload: dict, old: dict | None = None) -> tuple[str, list[dict], dict]:
+    name = _line(payload.get('name', old['name'] if old else None), tr('模板的名字', 'The template name'), MAX_NAME)
+    sections = _sections(payload.get('sections', old['spec']['sections'] if old else None))
+    published = dashboards._publish(conn, {'scope': payload.get('scope', old['scope'] if old else 'private'),
+                                          'visible_to': payload.get('visible_to', old['visible_to'] if old else [])}, old['visible_to'] if old else ())
+    spec = {'components': [{'id': s['id'], 'title': s['heading'], 'text': s['query'], 'chart': {'kind': 'query'}} for s in sections if 'query' in s], 'filters': [], 'params': []}
+    if spec['components']:   # a query the author cannot work out is refused here, not found out by the readers
+        problem = next((c for c in dashboards.evaluate(conn, user, spec, {}, {}) if c['status'] != 'ok'), None)
+        if problem:
+            raise DashboardRefused(tr(f'“{problem["title"]}”：{problem["message"]}', f'"{problem["title"]}": {problem["message"]}'))
+    return name, sections, published
+
+
+# --- changing ------------------------------------------------------------------------------------------------------------------------------------------
+
+def _writing(conn, make):
+    """`make()` in one write transaction (BEGIN IMMEDIATE) with the table made first; inside a caller's transaction, in that one."""
+    if conn.in_transaction:
+        conn.execute(SCHEMA)
+        return make()
+    with transaction(conn):
+        conn.execute(SCHEMA)
+        return make()
+
+
+def create(conn, user: dict | None, payload: dict) -> dict:
+    """POST /api/workspace/report-templates {name, sections, scope?, visible_to?}: made private (a draft) unless published at once."""
+    name, sections, published = _checked(conn, user, payload)
+
+    def make():
+        if conn.execute('SELECT COUNT(*) FROM report_template').fetchone()[0] >= MAX_TEMPLATES:
+            raise DashboardRefused(tr(f'一个工作区最多 {MAX_TEMPLATES} 个报告模板', f'A workspace holds at most {MAX_TEMPLATES} report templates'))
+        now = _now()
+        ident = conn.execute('INSERT INTO report_template(name, owner_id, owner, spec_json, scope, visible_to_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+                             (name, user['id'] if user else 0, _signer(user), json.dumps({'sections': sections}, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), now, now)).lastrowid
+        log_write(conn, _signer(user), f'report_template:{ident}', 'report_template_created', {'name': name, 'scope': published['scope'], 'sections': len(sections)})
+        return ident
+    return detail(conn, user, _writing(conn, make))
+
+
+def update(conn, user: dict | None, payload: dict) -> dict:
+    """POST /api/workspace/report-templates/update {id, version, name?, sections?, scope?, visible_to?}: by its owner or an admin, on the version they read."""
+    record = _found(conn, user, payload.get('id'))
+    if not _may_edit(user, record):
+        raise DashboardRefused(tr('只有模板的主人或管理员能改它', 'Only the template owner or an admin can change it'), 403)
+    name, sections, published = _checked(conn, user, payload, record)
+
+    def make():
+        if conn.execute('SELECT version FROM report_template WHERE id = ?', (record['id'],)).fetchone() != (payload.get('version'),):
+            raise DashboardRefused(tr('这个模板在你打开之后被改过，请刷新后再改', 'This template was changed after you opened it. Refresh and edit again'), 409)
+        conn.execute('UPDATE report_template SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, version = version + 1, updated_at = ? WHERE id = ?',
+                     (name, json.dumps({'sections': sections}, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), _now(), record['id']))
+        log_write(conn, _signer(user), f'report_template:{record["id"]}', 'report_template_changed', {'name': name, 'scope': published['scope'], 'sections': len(sections), 'version': record['version'] + 1})
+    _writing(conn, make)
+    return detail(conn, user, record['id'])
+
+
+def delete(conn, user: dict | None, payload: dict) -> dict:
+    """POST /api/workspace/report-templates/delete {id}: by its owner or an admin."""
+    record = _found(conn, user, payload.get('id'))
+    if not _may_edit(user, record):
+        raise DashboardRefused(tr('只有模板的主人或管理员能删它', 'Only the template owner or an admin can delete it'), 403)
+
+    def make():
+        conn.execute('DELETE FROM report_template WHERE id = ?', (record['id'],))
+        log_write(conn, _signer(user), f'report_template:{record["id"]}', 'report_template_deleted', {'name': record['name']})
+    _writing(conn, make)
+    return {'deleted': record['id']}
+
+
+# --- filling one in ------------------------------------------------------------------------------------------------------------------------------------
+
+def _facts(result: dict) -> list[dict]:
+    from ontology_poc_generator import ask_schedules
+    return [{'kind': k, 'value': v, 'line': ask_schedules._fact_line(k, v)} for k, v in ask_schedules._facts(result)]
+
+
+def _read(conn, user: dict | None, texts, names=()) -> dict:
+    """What a section read, as this person may read it: the types and properties of the queries that compile for them, and the last query as code writes it.
+    Never anything they cannot read: a query that does not compile for them adds nothing."""
+    from ontology_poc_generator import board_chat
+    from ontology_poc_generator.board_drafter import _drafting_catalog
+    from ontology_poc_generator.workspace_questions import scope
+    catalog, _ = _drafting_catalog(conn, user, scope(conn, user))
+    types, properties, last = list(names), [], None
+    for text in texts:
+        try:
+            found = board_chat._sources(compile_query(text, catalog), catalog)
+        except (QueryError, KeyError, TypeError, AttributeError):
+            continue
+        types += found['types']
+        properties += found['properties']
+        last = board_chat._code_text(text, catalog)
+    return {'types': list(dict.fromkeys(types)), 'properties': list(dict.fromkeys(properties)), 'query_text': last}
+
+
+NOTHING = {'types': [], 'properties': [], 'query_text': None}
+
+
+def _query_section(conn, user: dict | None, s: dict) -> dict:
+    spec = {'components': [{'id': s['id'], 'title': s['heading'], 'text': s['query'], 'chart': {'kind': 'query'}}], 'filters': [], 'params': []}
+    got = dashboards.evaluate(conn, user, spec, {}, {}, author=False)[0]
+    base = {'id': s['id'], 'heading': s['heading'], 'kind': 'query'}
+    if got.get('status') != 'ok':
+        return {**base, 'status': 'closed', 'facts': [], 'sources': NOTHING}
+    facts = _facts(got.get('result') or {})
+    return {**base, 'status': 'answered' if facts else 'no_answer', 'facts': facts, 'sources': {**_read(conn, user, [s['query']]), 'query_model_written': False}}
+
+
+def _question_section(conn, gateway, user: dict | None, s: dict) -> dict:
+    from ontology_poc_generator import workspace_questions as wq
+    base = {'id': s['id'], 'heading': s['heading'], 'kind': 'question', 'question': s['question']}
+    failed = {**base, 'status': 'failed', 'facts': [], 'sources': NOTHING}
+    try:
+        if wq.model_missing(gateway):
+            return failed
+        ask_budget.take(conn, user)   # the person's hourly allowance, before the model is asked
+        result = wq.ask(conn, gateway, user, _asked(s), 'steps', keep=False)
+    except wq.QaRefused:
+        return failed
+    if result.get('status') not in ANSWERED:
+        return {**base, 'status': 'no_answer', 'facts': [], 'sources': NOTHING}
+    facts = _facts(result) or ([{'kind': 'total', 'value': 0, 'line': tr('共 0', 'Total: 0')}] if result.get('status') == 'no_data' else [])
+    steps = [t.get('query_text') for t in result.get('trace') or [] if isinstance(t, dict) and isinstance(t.get('query_text'), str)] or [result.get('query_text')]
+    read = _read(conn, user, [q for q in steps if isinstance(q, str)], [t['name'] for t in result.get('types') or [] if isinstance(t, dict) and t.get('name')])
+    if isinstance(result.get('query_text'), str):
+        read['query_text'] = result['query_text']
+    out = {**base, 'status': 'answered' if facts else 'no_answer', 'facts': facts, 'sources': {**read, 'query_model_written': True}}
+    if isinstance(result.get('reasoning'), str) and result['reasoning'].strip():
+        out['prose'] = {'text': result['reasoning'], 'from_model': True}   # the model's own words, labelled as such wherever they go
+    return out
+
+
+def run(conn, gateway, user: dict | None, payload: dict) -> dict:
+    """POST /api/workspace/report-templates/run {id}: the report for this person, each section answered under their own access, with what each read."""
+    record = _found(conn, user, payload.get('id'))
+    sections = [_query_section(conn, user, s) if 'query' in s else _question_section(conn, gateway, user, s) for s in record['spec']['sections']]
+    return {'template': {'id': record['id'], 'name': record['name'], 'version': record['version']}, 'read_at': _now(), 'sections': sections}

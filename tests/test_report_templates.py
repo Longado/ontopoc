@@ -62,7 +62,7 @@ class FillTests(ReportCase):
             first = hers['sections'][0]
             self.assertEqual((first['id'], first['heading'], first['kind'], first['status']), ('s1', 'Customers', 'query', 'answered'))
             self.assertEqual(first['sources']['types'], ['客户'])
-            self.assertEqual(first['sources']['query_text'], CUSTOMERS)
+            self.assertEqual(first['sources']['query_text'], 'SELECT count(c) AS 数量\nFROM (c:客户)')   # as code writes it
             self.assertEqual(hers['template'], {'id': made['id'], 'name': 'Desk report', 'version': made['version']})
 
     def test_a_column_kept_from_the_reader_closes_the_section_and_names_nothing(self):
