@@ -106,18 +106,29 @@ def grants(conn, user: dict | None, value) -> list[str]:
 # --- what a profile offers now -------------------------------------------------------------------------------------------------------------------------------
 
 def _hidden_names(conn, user: dict | None, content: dict) -> set[str]:
-    """The columns kept from this person on the types the function's inputs read."""
+    """The columns kept from this person on the types the function's inputs read, each as the column, its display name and its other names."""
+    from ontology_poc_generator import other_names
     out = set()
+
+    def add(type_name: str):
+        element = type_id(type_name)
+        hidden = hidden_columns(conn, element, user)
+        out.update(hidden)
+        row = element_row(conn, element)
+        for p in (pf._content(row).get('properties') or []) if row is not None and row['content_json'] and hidden else []:
+            if p['column'] in hidden:
+                out.update({p.get('name') or '', *other_names.of(p)})
+
     for spec in content['inputs']:
         kind = pf._kind(spec)
         if kind == 'type':
-            out |= hidden_columns(conn, type_id(spec['type']), user)
+            add(spec['type'])
         elif kind == 'view':
             row = element_row(conn, view_id(spec['view']))
             if row is not None and row['content_json']:
-                out |= hidden_columns(conn, type_id(pf._content(row)['type']), user)
+                add(pf._content(row)['type'])
         elif kind == 'meanings':
-            out |= hidden_columns(conn, type_id(spec['meanings']['type']), user)
+            add(spec['meanings']['type'])
     return out
 
 
@@ -138,6 +149,35 @@ def _runnable(conn, user: dict | None, grant: str) -> dict | None:
     if content is None or not all(pf._input_visible(conn, user, spec) for spec in content['inputs']):
         return None
     return {'name': name, 'version': version, 'content': content, 'pinned': number is not None}
+
+
+def pinned_call(conn, user: dict | None, function, profile) -> tuple[str, dict] | None:
+    """(the profile, the published version) of a call through a profile that pins this function's version, resolved before anything is checked on the latest
+    one; None when the profile pins nothing here (the call is then checked as a call of the latest version is)."""
+    from ontology_poc_generator import agent_profiles
+    if not (isinstance(function, str) and isinstance(profile, str) and ENGLISH_NAME.fullmatch(function) and ENGLISH_NAME.fullmatch(profile)):
+        return None
+    row, said = element_row(conn, pf.function_id(function)), element_row(conn, agent_profiles.profile_id(profile))
+    out = pf.published(conn, row['element_id']) if row is not None else None
+    if out is None or said is None or not any(parts(g)[0] == function and parts(g)[1] is not None for g in pf._content(said).get('functions') or []):
+        return None
+    granted = pf._granted(conn, user, function, profile)
+    return granted, pinned(conn, user, granted, out)
+
+
+def not_usable(conn, user: dict | None, grants_: list[str]) -> list[str]:
+    """The grants that cannot be used by this person now: a name that is not published or not theirs to see, a pinned version that is gone or has an input they
+    may not read."""
+    plain = [parts(g)[0] for g in grants_ if parts(g)[1] is None]
+    out = pf.unpublished(conn, user, plain)
+    for g in grants_:
+        name, number = parts(g)
+        if number is None:
+            continue
+        content = version_content(conn, name, number) if element_row(conn, pf.function_id(name)) is not None else None
+        if content is None or not all(pf._input_visible(conn, user, spec) for spec in content['inputs']):
+            out.append(g)
+    return out
 
 
 def pinned(conn, user: dict | None, profile: str, out: dict) -> dict:

@@ -450,8 +450,8 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
     if content.get('functions'):   # a function it grants that is not published now, or kept from the confirmer
-        from ontology_poc_generator import published_functions
-        gone = published_functions.unpublished(conn, user, [g.partition('@')[0] for g in content['functions']])
+        from ontology_poc_generator import function_asks
+        gone = function_asks.not_usable(conn, user, content['functions'])
         if gone:
             _refuse(f'它允许调用的函数现在不能用（没有发布，或你看不到）：{"、".join(gone)}', f'Functions it grants cannot be used now (not published, or kept from you): {", ".join(gone)}', 409)
     try:

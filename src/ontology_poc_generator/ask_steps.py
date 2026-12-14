@@ -657,23 +657,30 @@ def _folded(text: str) -> str:
 
 
 def _unsayable(conn, sc: dict) -> set[str]:
-    """The names a suggestion may not hold, folded: the columns kept from the asker on the types they read (the column and its display name), and every name
-    (English and display, and the properties') of each object type that is not in this asker's scope for this profile: a type hidden from them, not confirmed
-    for them, or outside the profile. A name of one character is left out: it would match everything."""
+    """The names a suggestion may not hold, folded: what only a hidden thing is called. That is the columns kept from the asker on the types they read (the column,
+    its display name and its other names) and every name (English, display and other names, and the properties') of each object type that is not in this asker's
+    scope for this profile (hidden from them, not confirmed for them, or outside the profile), less any name that is also a visible one in scope (订单号, the key
+    of order, is also a property of ticket). A name of one character is left out: it would match everything."""
+    from ontology_poc_generator import other_names
     from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row
-    names = set()
+
+    def words(item: dict) -> set:
+        return {item.get('column') or '', item.get('name') or '', item.get('english_name') or '', *other_names.of(item)}
+
+    shown, only = set(), set()
     for t in sc['types'].values():
-        for p in t['content']['properties']:
-            if p['column'] in t['hidden']:
-                names |= {p['column'], p.get('name') or ''}
-        names |= set(t['hidden'])
+        shown |= words(t['content'])
+        shown.update(x for p in t['content']['properties'] for x in words(p))   # the scope's own content has no property kept from the asker: read those as stored
+        stored = element_row(conn, t['row']['element_id'])
+        only |= set(t['hidden']) | {x for p in (_content(stored).get('properties') or []) if p['column'] in t['hidden'] for x in words(p)}
     for (element,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
         if element[len(TYPE_PREFIX):] in sc['types']:
             continue
         row = element_row(conn, element)
         content = _content(row) if row is not None and row['content_json'] else {}
-        names |= {element[len(TYPE_PREFIX):], content.get('name') or '', *(x for p in content.get('properties') or [] for x in (p.get('column') or '', p.get('name') or ''))}
-    return {_folded(n) for n in names if isinstance(n, str) and len(n.strip()) >= 2}
+        only |= {element[len(TYPE_PREFIX):], *words(content), *(x for p in content.get('properties') or [] for x in words(p))}
+    seen = {_folded(n) for n in shown if isinstance(n, str)}
+    return {_folded(n) for n in only if isinstance(n, str) and len(n.strip()) >= 2} - seen
 
 
 def _follow_ups(conn, sc: dict, profile: dict | None, given) -> list[dict]:

@@ -610,11 +610,13 @@ def call(conn, user: dict | None, payload: dict) -> dict:
     if extra:
         _refuse(f'调用没有这些字段：{"、".join(extra)}', f'A call has no field {", ".join(extra)}')
     with _reading(conn):
-        row, out = _callable(conn, user, payload.get('function'))
-        profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
-        if profile is not None:   # a profile that pins the version (name@N) gets that one
-            from ontology_poc_generator import function_asks
-            out = function_asks.pinned(conn, user, profile, out)
+        from ontology_poc_generator import function_asks
+        got = function_asks.pinned_call(conn, user, payload.get('function'), payload.get('profile'))   # a profile that pins a version (name@N): that one is checked and run
+        if got is not None:
+            profile, out = got
+        else:
+            row, out = _callable(conn, user, payload.get('function'))
+            profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
     return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True)
 
 
