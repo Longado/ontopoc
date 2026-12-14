@@ -312,7 +312,7 @@ NOT_COVERED = {
 # tests/test_dataset_rights.py finds each call of the writers and fails on one listed neither here nor in NOT_COVERED.
 DATASET_WRITERS = {
     'workspace_datasets.upload': '_part_jobs: refuse_dataset for each name, before the file is planned (the preview runs the same upload on a copy)',
-    'workspace_datasets.delete_dataset': 'ontology_server.workspace_delete: may_write_dataset before the readers are named',
+    'ontology_server.workspace_delete': 'may_write_dataset under runs_lock, after dataset_hidden and before the readers are named and delete_dataset removes it',
     'workspace_sources.refresh_table': 'pull_table (and refresh_dataset through it) before the database is read; again under the lock; a schedule: _run_source',
     'workspace_pipelines._write_outputs': 'run_now and fill_answers before the run; again after BEGIN IMMEDIATE; editing, confirming and making the pipeline too',
     'object_actions.decide': 'the approver, on every dataset the approval writes (_datasets_written), before any row is written',
