@@ -414,6 +414,41 @@ class SecondRoundTests(DatasetRightsCase):
             self.assertNotIn('Order copy', json.dumps(run, ensure_ascii=False))   # the type kept from him is not named
 
 
+    def test_with_two_outputs_one_hidden_mid_run_the_write_says_what_it_says_without_it(self):
+        """Review (agy) round 2, item 3: inside the write, a hidden output (409, naming it) was looked at before the edit lists (403), the reverse of the check
+        before the run, so with two outputs the answer told a hidden one from one that is not. The edit lists first, as before the run."""
+        from unittest import mock
+        from ontology_poc_generator import type_access, workspace_pipelines
+        spec = {'steps': [*COPY_SPEC['steps'], {'id': 'out2', 'type': 'output', 'from': 'o', 'name': 'order_copy2', 'key': {'columns': ['订单号']}}]}
+        with self.service() as (base, out):
+            team, ids = self.world(base, listed=False)
+            ann, carl = team['ann'], team['carl']
+            self.ok(ann.post('/api/workspace/pipelines', {'name': 'order_copy', 'description': 'orders as they are, twice', 'spec': spec}))
+            self.assertEqual(self.ok(ann.post('/api/workspace/pipelines/run', {'id': 'order_copy'}))['status'], 'success')
+            self.ok(ann.post('/api/workspace/types', COPY_TYPE))
+            self.ok(ann.post('/api/workspace/types', {**COPY_TYPE, 'english_name': 'order_copy2', 'name': 'Second copy', 'dataset': 'order_copy2'}))
+            before = (self.versions(out, 'order_copy'), self.versions(out, 'order_copy2'))
+            real = workspace_pipelines._execute
+
+            def changed(*args, **kwargs):   # while Carl's run computes: the second output kept from him, the first listed away from him
+                done = real(*args, **kwargs)
+                conn = open_workspace(out / 'workspace.sqlite')
+                try:
+                    type_access.set_access(conn, 'order_copy2', [ids['ann']], 'Admin')
+                    rights._store(conn, 'type', 'order_copy', {'people': [], 'roles': []}, 'Ann')
+                finally:
+                    conn.close()
+                return done
+
+            self.db = FakeDb({'orders': (COLUMNS, orders(codes=(1,) * 12))})
+            self.ok(ann.post('/api/workspace/sources/refresh', {'dataset': '订单'}))
+            with mock.patch.object(workspace_pipelines, '_execute', changed):
+                status, run = carl.post('/api/workspace/pipelines/run', {'id': 'order_copy'}, **EN)
+            self.assertEqual((self.versions(out, 'order_copy'), self.versions(out, 'order_copy2')), before, run)
+            said = json.dumps(run, ensure_ascii=False)
+            self.assertIn('Only Ann (owner) and admins edit this type.', said)   # the first output's list, as if the second were not kept from him
+            self.assertNotIn('order_copy2', said)
+
 class CaseDraftRightsTests(drafting.Case):
     """The case drafter writes a new current version of drafted-cases-<document>: a type on that set follows its list there too."""
 
