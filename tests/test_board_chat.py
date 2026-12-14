@@ -370,3 +370,48 @@ class BoardChatTests(UseLayerCase):
             self.assertEqual(used(), before)
             self.propose(ann, state, '加订单总数')
             self.assertEqual(used(), before + 1)   # a real turn is one ask
+
+    # stage 3 review, part 3 (again): no route returns the model's own query string; every shape a value takes is covered by the label
+    FORMS = {
+        'not_in': "SELECT o.状态码, count(o) FROM (o:订单) WHERE o.订单号 NOT IN ('模型写的第一个很长的订单号字面值', '模型写的第二个很长的订单号字面值') GROUP BY o.状态码",
+        'between': "SELECT o.状态码, count(o) FROM (o:订单) WHERE o.金额 BETWEEN 50000 AND 90000 GROUP BY o.状态码",
+        'share': "SELECT share(o.订单号 = '模型写在份额里的很长的订单号字面值') FROM (o:订单)",
+    }
+
+    def test_every_shape_a_value_takes_goes_through_propose_apply_and_save(self):
+        replies = [r for q in self.FORMS.values() for r in (ANSWER, changes({'op': 'add_tile', 'kind': 'number' if 'share' in q else 'bar', 'query': q, 'caption': '一个带条件的图块，条件是模型写的'}))]
+        model = ChatModel(*replies)
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            for name in self.FORMS:
+                state = self.start(ann, self.asked(ann))
+                body = self.propose(ann, state, f'加一块：{name}')
+                self.assertEqual((name, len(body['proposals']), body['refused']), (name, 1, []), body)
+                self.assertTrue(body['proposals'][0]['query_model_written'], name)
+                state = self.accept(ann, state, body['proposals'][0])
+                self.assertTrue(state['query_model_written'], name)
+                saved = self.save(ann, state)
+                self.assertEqual(ann.get(f'/api/workspace/dashboards/{saved["id"]}')[0], 200, name)
+                self.assertEqual(ann.post('/api/workspace/dashboards/data', {'id': saved['id']})[0], 200, name)
+                self.assertEqual(ann.get(f'/api/workspace/dashboards/{saved["id"]}/sources')[0], 200, name)
+
+    def test_a_text_tile_goes_out_as_the_query_code_compiled_never_the_models_string(self):
+        alias = '模型在文字块里写的一段很长的别名文字'
+        raw = f"SELECT count(o) AS {alias} FROM (o:订单) WHERE o.状态码 = '已取消'"   # a condition on a code column: it can only be a query card
+        add = {'op': 'add_tile', 'kind': 'number', 'query': raw, 'caption': '已取消的订单数，文字块的写法'}
+        model = ChatModel(ANSWER, changes(add))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '加已取消的订单数')
+            state = self.accept(ann, state, body['proposals'][0])
+            self.assertNotIn(alias, json.dumps(body, ensure_ascii=False))
+            self.assertNotIn(alias, json.dumps(state, ensure_ascii=False))
+            # a text tile in the board a page sends, written with an alias, goes back as compiled text
+            spec = {'components': [{'id': 't', 'title': '读一条查询', 'text': f'SELECT count(o) AS {alias} FROM (o:订单)', 'chart': {'kind': 'query'}}], 'filters': [], 'params': []}
+            shown = self.accept(ann, {'spec': spec, 'title': '文字块', 'marked': []}, {'change': {'op': 'rename_board', 'title': '改过的名字'}})
+            self.assertNotIn(alias, json.dumps(shown['tiles'], ensure_ascii=False))
