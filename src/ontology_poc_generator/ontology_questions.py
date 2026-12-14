@@ -2,6 +2,7 @@
 queries (one call); code runs every query on the uploaded data and either answers it or names what is missing."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import re
@@ -23,6 +24,12 @@ QUESTION_PROMPT_VERSION = 'company_questions.v18'
 ENGLISH_NOTE = '\n\nThe person asking works in English: write the "reasoning" of each question in English.'   # appended only for an English asker
 QUESTION_COUNT = 6          # ponytail: one screen of questions; make it a request field if readers want more
 MAX_GROUPS = 200   # ponytail: a result must fit the browser's local storage (~5 MB) and stay readable; the count of all groups is kept
+EVERY_GROUP = ContextVar('every_group', default=False)   # set for this request only, by the parts of a ratio measure (workspace_questions._run_ratio): every group, matched before the cut
+
+
+def shown_groups_of(best) -> int | None:
+    """How many of the ranked groups an answer shows: `top` and at most MAX_GROUPS; every one (None) while EVERY_GROUP is set in this context."""
+    return None if EVERY_GROUP.get() else min(best or MAX_GROUPS, MAX_GROUPS)
 MAX_MERGED = 20             # groups named in `evidence`: a pointer to where to look, not the full list
 QUERY_KEYS = {'start', 'where', 'via', 'group_by', 'share', 'measure', 'top', 'order'}
 ROWS_IN_SQL = 'rows_in_sql'   # a bundle key: the workspace's reader of its rows in SQLite (query_sql.Rows), which run_query, categorical_values and the answer checks ask first
@@ -862,7 +869,7 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
                  'examples': sorted({named(n) for c in per_start for n in differing(c)})[:3]}
                 for key, per_start in sorted(merged.items())[:MAX_MERGED]]
     unread = []
-    shown_groups = min(best or MAX_GROUPS, MAX_GROUPS)   # `top` keeps the first N of the ranking; the count of all groups is kept
+    shown_groups = shown_groups_of(best)   # `top` keeps the first N of the ranking; the count of all groups is kept
     if measure:
         per_group = {k: measured(v) for k, v in members.items()}
         unread = sorted(k for k in counts if per_group[k]['value'] is None)   # a group nobody reported for is not a group that scored 0

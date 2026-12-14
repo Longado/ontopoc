@@ -131,7 +131,7 @@ def _query(conn, user: dict | None, given, depth: int = 0) -> dict:
     """The explorer query an object set stands for: {object_type, view?, where: [{property, op, value?}], search?, linked?: {link, side?, object_set}}. One
     hop; a set that links again is refused, as the explorer refuses a second pivot."""
     _fields(given, ('object_type', 'view', 'where', 'search', 'linked'), tr('对象集', 'An object set'))
-    where = given.get('where') or []
+    where = given.get('where', [])
     if not isinstance(where, list) or len(where) > explorer.MAX_FILTERS:
         _bad(f'where 是条件列表，最多 {explorer.MAX_FILTERS} 个', f'where is a list of at most {explorer.MAX_FILTERS} conditions')
     filters = []
@@ -293,16 +293,22 @@ def aggregate_objects(ctx, h, conn, payload, params, query) -> dict:
     return _envelope({k: body[k] for k in CHART_OUT if k in body}, got, body['rows_limited'])
 
 
+def _function_rows_limited(inputs: list[dict]) -> bool:
+    # Older type and view inputs did not record whether the caller had all rows.
+    return any(i.get('rows_limited', i['kind'] in ('type', 'view')) for i in inputs)
+
+
 def call_function(ctx, h, conn, payload, params, query) -> dict:
     got = published_functions.call(conn, h.user, payload)
     inputs = got['record']['inputs']
     definitions = [{'id': i['element'], 'kind': i['kind'], 'name': i['name'], 'state': 'confirmed', 'version': i.get('version')} for i in inputs]
     datasets = {i['dataset']: i['dataset_version'] for i in inputs if i.get('dataset')}
-    return _envelope(got, {'confirmed': True, 'why': None, 'definitions': definitions, 'datasets': datasets})
+    return _envelope(got, {'confirmed': True, 'why': None, 'definitions': definitions, 'datasets': datasets}, _function_rows_limited(inputs))
 
 
 def get_function_run(ctx, h, conn, payload, params, query) -> dict:
-    return _envelope(published_functions.record(conn, h.user, params['id']))
+    record = published_functions.record(conn, h.user, params['id'])
+    return _envelope(record, rows_limited=_function_rows_limited(record['inputs']))
 
 
 def request_action(ctx, h, conn, payload, params, query) -> dict:

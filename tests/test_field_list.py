@@ -17,6 +17,7 @@ from ontology_poc_generator import accounts, explorer, query_sql, workspace_stor
 from ontology_poc_generator.reader_rows import whole_marker
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_query_sql as world
+from tests.test_query_sql import setUpModule   # noqa: F401  (the regex worker's start budget for QueryWorld, as in that module)
 
 
 class _Bound:

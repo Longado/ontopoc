@@ -35,3 +35,10 @@ Two reverts are caught by named tests only, not by either mechanism. Each was ap
 |---|---|---|
 | `56ff8692` | `test_row_rule_leaks_2.TallyTests.test_whether_a_column_reads_as_a_code_column_is_worked_out_over_lims_rows` and its gapped twin in `test_reader_rows_gate.GappedTallyTests` | The leak is in a column's stored profile (its distinct values, worked out at upload), read from the column table, not a dataset table: the probe checks only reads of `ds_N` tables. No D-2 variant moves whether a column reads as a code column. |
 | `9f53d8e9` | `test_row_rule_leaks_2.WriteTests.test_an_upload_preview_lists_for_lim_what_moves_only_from_rows_lim_reads` and its gapped twin in `test_reader_rows_gate.GappedWriteTests` | The leak is in which definitions an upload sends back on the preview's throwaway copy (a state, not a row read), so the probe has nothing to flag. D-2's upload preview drops the lone customer, which moves the same definitions in every variant. |
+
+One site added after the checkpoint, by the streaming import (G6 step 4), is caught by a named test only. The security review of `037871a6` found
+that reverting its filtered read to an unfiltered one leaves the probe modules green:
+
+| Site | Caught by | Why the probe and D-2 do not catch it |
+|---|---|---|
+| `object_actions.existing_rows`: the overwrite warning's read of the version an upload or a pull writes over, as the uploader reads it | `test_streaming_review.ExistingRowsTests.test_the_rows_written_over_are_the_uploader_s_own` | The read runs only when an approved action wrote the dataset being overwritten, and no probe module or D-2 variant has a row-limited builder overwrite such a dataset, so no limited person's read of it reaches the probe. |

@@ -91,6 +91,16 @@ class LoadAndAggregateTests(SameAnswerCase):
                         self.assertEqual(body['rows_limited'], old['rows_limited'])
             self.assertGreaterEqual(answered, (len(SETS) - 2) * len(READERS))   # a viewer reads the same sets; only the missing type is refused to all
 
+    def test_where_must_be_an_array_even_when_empty(self):
+        with self.service() as (base, out):
+            client = self.api_world(base)['bob']
+            for path in ('/objects/load', '/objects/aggregate'):
+                for where in (False, None, '', {}, 0):
+                    with self.subTest(path=path, where=where):
+                        _, body = self.v1(client, 'POST', path, {'object_set': {'object_type': 'order', 'where': where}}, expect=400)
+                        self.assertEqual(body['error']['code'], 'bad_request')
+                self.v1(client, 'POST', path, {'object_set': {'object_type': 'order', 'where': []}}, expect=200)
+
     def test_a_row_limited_reader_reads_their_rows_and_a_count_of_them_only(self):
         with self.service() as (base, out):
             team = self.api_world(base)

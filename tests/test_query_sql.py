@@ -52,6 +52,18 @@ from tests.test_store_queries import BLOBS, ODD, formulas_read_once as read_once
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import csv_part
 
+# regexp_extract runs in a worker whose start-up counts inside the step's budget (pipeline_regex); no test here is about that budget, so it is
+# generous, and a busy machine (the suite on every CPU, scripts/parallel_unittest.py) does not fail a differential on a slow start.
+# tests.test_pipeline_operators_more holds the budget itself to its real values.
+INCIDENTAL_PATTERN_BUDGET = 30.0
+
+
+def setUpModule():
+    patch = mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', INCIDENTAL_PATTERN_BUDGET)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 HUGE = 'K' * 3000   # a value far longer than any other: a key, a group, a condition
 KEYS = ['t01', 't02', 'T03', ' t04', 't05 ', '7', '8', '9.000', '6.0\x00', '5\x00', '4\x00x', '010', 'x　', 'Kelvin K', '１２', 'a\x00b', 'straße', 'İd', '日本', 'ǅ1', '-0', '1e3', '2000', 'x|7|north', 'q|T01',
         HUGE, '', ' ', 'Ｔ01', 'STRASSE']
@@ -248,14 +260,6 @@ def _answers(said) -> list:
 
 class QueryWorld(SigningTestCase):
     MANY = False   # ManyToManyWorld: thing_cell, a many-to-many relation on a shared key, is confirmed too
-
-    @classmethod
-    def setUpClass(cls):
-        """The regexp_extract worker's start-up counts against the preview budget (2 s): on a loaded machine the start alone can take longer, and then
-        the formula's confirmation fails, or the engine whose start ran late refuses a question the other answers. The world's patterns are tiny, so a budget of 30 s (a run's) changes no answer;
-        it only leaves room for the start, for both engines alike."""
-        super().setUpClass()
-        cls.enterClassContext(mock.patch.object(pipeline_regex, 'BUDGET_PREVIEW', 30.0))
 
     def confirm(self, client, name, enums=()):
         for column in (*enums, None):

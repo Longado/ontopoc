@@ -68,7 +68,7 @@ from ontology_poc_generator.type_access import hidden_columns, reads_hidden
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, infer_type, log_line, model_written_columns, now_text,
     plan_upload, rows_with_key)
-from ontology_poc_generator.rights import withheld
+from ontology_poc_generator.rights import RightsRefused, withheld
 
 EXPIRE_DAYS = 14
 MAX_PROPERTIES = 5
@@ -83,6 +83,7 @@ KIND_WORD = TrMap({'edit': ('改', 'change'), 'create': ('新建', 'create'), 'd
 MAX_STEPS = 5
 MAX_CHAIN_OBJECTS = 200   # the objects one edit step may reach: each is kept on the record and on the step's log line
 STEP_OPS = ('set', 'edit', 'create')
+ORDER_OPS = TrMap({'after': ('在…之后', 'after'), 'not_after': ('没有做过…', 'not after')})   # order between actions (row 27): another confirmed action of the same type, approved on this object
 OPS = TrMap({'eq': ('是', 'is'), 'ne': ('不是', 'is not'), 'gt': ('大于', 'is greater than'), 'ge': ('大于等于', 'is at least'), 'lt': ('小于', 'is less than'), 'le': ('小于等于', 'is at most'), 'empty': ('为空', 'is empty'), 'not_empty': ('不为空', 'is not empty'), 'in': ('是…之一', 'is one of')})
 ORDERED = ('gt', 'ge', 'lt', 'le')
 NUMBER_TYPES = ('integer', 'decimal')
@@ -97,6 +98,11 @@ def action_id(name: str) -> str:
 def kind_of(content: dict) -> str:
     """edit, create or delete: a definition written before R12a is an edit."""
     return content.get('kind') or 'edit'
+
+
+def order_of(content: dict) -> list[dict]:
+    """The definition's order between actions as [{op, action}]: 'after' (an approved request of that action on this object, not undone) or 'not_after'."""
+    return content.get('order') or []
 
 
 def conditions_of(content: dict) -> list[dict]:
@@ -143,8 +149,8 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
     if raw is None and payload.get('condition') is not None:   # the old form: one "property = value"
         old = payload['condition']
         raw = [{'column': old.get('column'), 'op': 'eq', 'value': old.get('value')}] if isinstance(old, dict) else old
-    conditions = _check_conditions(conn, t, props, raw)
-    if kind == 'create' and conditions:
+    conditions, order = _check_conditions(conn, t, props, raw, user, name)
+    if kind == 'create' and (conditions or order):
         raise TypeRefused(tr('新建行为不能设条件：要新建的对象还不存在，没有可以检查的值', 'A create action cannot have conditions: the object to create does not exist yet, so there is no value to check'))
     if kind == 'edit':
         clash = conflict_with_actions(conn, type_id(t['english_name']), columns)
@@ -153,25 +159,29 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
     choices = _check_choices(conn, payload.get('choices'), columns, props, user)
     submitters = _check_submitters(conn, payload.get('submitters'))
     return {'name': name, 'description': description, 'kind': kind, 'type': t['english_name'], 'properties': list(columns), 'conditions': conditions,
-            **({'choices': choices} if choices else {}), **({'submitters': submitters} if submitters else {})}
+            **({'order': order} if order else {}), **({'choices': choices} if choices else {}), **({'submitters': submitters} if submitters else {})}
 
 
 def _condition_value(value) -> str:
     return str(value).strip() if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ''
 
 
-def _check_conditions(conn, t: dict, props: dict, raw) -> list[dict]:
-    """[{column, op, value}] checked against the type: an operator it has, a value that fits the property (a code column's from its meanings; a number or a date to
-    compare in order), none for empty / not empty, 1 to MAX_IN values for "one of"."""
+def _check_conditions(conn, t: dict, props: dict, raw, user: dict | None = None, name: str | None = None) -> tuple[list[dict], list[dict]]:
+    """([{column, op, value}], [{op, action}]) checked against the type: an operator it has, a value that fits the property (a code column's from its meanings; a
+    number or a date to compare in order), none for empty / not empty, 1 to MAX_IN values for "one of"; and the order between actions ('after', 'not_after':
+    _check_order). Both count among MAX_CONDITIONS."""
     if raw in (None, []):
-        return []
+        return [], []
     if not isinstance(raw, list) or not all(isinstance(c, dict) for c in raw):
         raise TypeRefused(tr('条件要写成 [{column, op, value}] 的列表', 'Conditions must be a list of [{column, op, value}]'))
     if len(raw) > MAX_CONDITIONS:
         raise TypeRefused(tr(f'条件最多 {MAX_CONDITIONS} 条', f'At most {MAX_CONDITIONS} conditions'))
-    out = []
+    out, order = [], []
     for c in raw:
         column, op, value = c.get('column'), c.get('op') or 'eq', c.get('value')
+        if op in ORDER_OPS:
+            order.append(_check_order(conn, t, c, user, name))
+            continue
         if column not in props:
             raise TypeRefused(tr('条件要选对象的一个属性', 'A condition must pick a property of the object'))
         if op not in OPS:
@@ -205,7 +215,37 @@ def _check_conditions(conn, t: dict, props: dict, raw) -> list[dict]:
         elif labels is not None and text not in labels:
             raise TypeRefused(tr(f'“{text}”不是“{name}”已写含义里的取值', f'"{text}" is not one of the values with meanings written for "{name}"'))
         out.append({'column': column, 'op': op, 'value': text})
-    return out
+    return out, order
+
+
+def _check_order(conn, t: dict, c: dict, user: dict | None, name: str | None) -> dict:
+    """{op, action}: the action named is another confirmed action on the same type, one this person may see, and no cycle runs back to this one along the
+    order of the actions it names."""
+    other = c.get('action')
+    if c.get('column') is not None or c.get('value') is not None or not isinstance(other, str) or not other.strip():
+        raise TypeRefused(tr('“之后”和“没有做过”要写 {op, action}：action 是另一个行为的名字', '"after" and "not after" take {op, action}: action is the name of another action'))
+    other = other.strip()
+    if name is not None and other.casefold() == name.casefold():
+        raise TypeRefused(tr('行为不能排在自己之后', 'An action cannot come after itself'))
+    row = element_row(conn, action_id(other))
+    if row is None or not action_visible(conn, row, user):
+        raise TypeRefused(tr(f'没有叫“{other}”的行为', f'There is no action named "{other}"'))
+    if _content(row)['type'] != t['english_name']:
+        raise TypeRefused(tr(f'“{other}”不在“{t["name"]}”上：先后只能排同一个对象类型上的行为', f'"{other}" is not on "{t["name"]}": an order can only name an action on the same object type'))
+    if row['state'] != 'confirmed':
+        raise TypeRefused(tr(f'“{other}”{STATE_WORDS.get(row["state"], row["state"])}：先后只能排已确认的行为', f'"{other}" {STATE_WORDS.get(row["state"], row["state"])}: an order can only name a confirmed action'))
+    if name is not None:
+        seen, todo = set(), [other]
+        while todo:
+            here = todo.pop()
+            if here.casefold() == name.casefold():
+                raise TypeRefused(tr(f'“{other}”已经（直接或间接）排在这个行为之后：先后不能成环', f'"{other}" already comes (directly or not) after this action: an order cannot run in a cycle'), 409)
+            if here in seen:
+                continue
+            seen.add(here)
+            held = element_row(conn, action_id(here))
+            todo += [o['action'] for o in order_of(_content(held))] if held else []
+    return {'op': c['op'], 'action': other}
 
 
 def _check_submitters(conn, raw) -> list[int]:
@@ -346,10 +386,10 @@ def _check_chain(conn, payload: dict, user: dict | None, name: str, description:
         steps.append({'op': op, 'properties': list(columns), **({'relation': s['relation']} if op != 'set' else {}), **({'copy': dict(copy)} if copy else {})})
     if joined & set(set_columns):
         raise TypeRefused(tr(f'“{tr("、", ", ").join(sorted(joined & set(set_columns)))}”是关系连接的列：链改了它，后面的步骤就找不到原来的对象', f'{", ".join(sorted(joined & set(set_columns)))} is a column a relation joins on: a chain changing it would leave its later steps without the objects they reach'))
-    conditions = _check_conditions(conn, t, props, payload.get('conditions'))
+    conditions, order = _check_conditions(conn, t, props, payload.get('conditions'), user, name)
     submitters = _check_submitters(conn, payload.get('submitters'))
     return {'name': name, 'description': description, 'kind': 'chain', 'type': t['english_name'], 'properties': list(dict.fromkeys(set_columns)), 'conditions': conditions,
-            'steps': steps, **({'submitters': submitters} if submitters else {})}
+            **({'order': order} if order else {}), 'steps': steps, **({'submitters': submitters} if submitters else {})}
 
 
 def _holds(cond: dict, value, ptype: str) -> bool:
@@ -375,6 +415,36 @@ def _holds(cond: dict, value, ptype: str) -> bool:
     else:
         a, b = str(value).strip(), str(cond['value']).strip()
     return {'gt': a > b, 'ge': a >= b, 'lt': a < b, 'le': a <= b}[op]
+
+
+def _approved_on(conn, other: str, key_columns: list[str], obj: dict) -> bool:
+    """Whether an approved request of the action named `other` is on this object (its key resolved as every key is: _key_of) and no approved undo took it back."""
+    wanted = _key_of(obj, key_columns)
+    for record_id, key_json in conn.execute("SELECT id, key_json FROM action_record WHERE action_id = ? AND state = 'approved' AND undo_of IS NULL ORDER BY id",
+                                            (action_id(other),)).fetchall():
+        key = json.loads(key_json)
+        if (tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in key_columns) == wanted
+                and conn.execute("SELECT 1 FROM action_record WHERE undo_of = ? AND state = 'approved'", (record_id,)).fetchone() is None):
+            return True
+    return False
+
+
+def order_failed(conn, content: dict, key_columns: list[str], obj: dict) -> dict | None:
+    """The first of the action's order between actions that does not hold on this object, or None."""
+    for o in order_of(content):
+        if _approved_on(conn, o['action'], key_columns, obj) != (o['op'] == 'after'):
+            return o
+    return None
+
+
+def _order_text(o: dict, shown: str) -> str:
+    if o['op'] == 'after':
+        return tr(f'先后不满足：{shown} 上还没有批准过“{o["action"]}”（或者已经撤销），这个行为要在它之后', f'The order is not met: "{o["action"]}" has not been approved on {shown} (or was undone), and this action comes after it')
+    return tr(f'先后不满足：{shown} 上已经批准过“{o["action"]}”，这个行为只在没有做过它时可以提交', f'The order is not met: "{o["action"]}" was already approved on {shown}, and this action is only for objects it has not been approved on')
+
+
+class OrderMoved(Exception):
+    """Inside an approval's write: the order between actions no longer holds on the object (str(): why)."""
 
 
 def _phrase(conn, english: str, names: dict, cond: dict) -> str:
@@ -448,8 +518,8 @@ def check_names_free(conn, content: dict) -> None:
 
 
 def _reset_reasons(old: dict, new: dict) -> list[str]:
-    read = {'kind': kind_of, 'conditions': conditions_of, 'submitters': lambda c: c.get('submitters') or [], 'choices': lambda c: c.get('choices')}
-    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')), ('steps', tr('步骤', 'the steps')))
+    read = {'kind': kind_of, 'conditions': conditions_of, 'order': order_of, 'submitters': lambda c: c.get('submitters') or [], 'choices': lambda c: c.get('choices')}
+    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('order', tr('先后', 'the order')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')), ('steps', tr('步骤', 'the steps')))
             if read.get(key, lambda c: c.get(key))(old) != read.get(key, lambda c: c.get(key))(new)]
 
 
@@ -465,7 +535,8 @@ def _reads(conn, content: dict) -> list[str]:
     coded = {p['column'] for p in t['properties'] if p['enum']}
     written_key = t['key'] if kind_of(content) == 'create' else []
     return list(dict.fromkeys([type_id(content['type']), *(enum_id(content['type'], c) for c in _enum_columns(content, written_key) if c in coded),
-                               *(type_id(src['type']) for src in (content.get('choices') or {}).values())]))   # the type its choices come from
+                               *(type_id(src['type']) for src in (content.get('choices') or {}).values()),   # the type its choices come from
+                               *(action_id(o['action']) for o in order_of(content))]))   # the actions it comes after (or not)
 
 
 def _chain_reads(conn, content: dict) -> list[str]:
@@ -484,6 +555,7 @@ def _chain_reads(conn, content: dict) -> list[str]:
         other = _content(row)
         written = [*step['properties'], *(other['key'] if step['op'] == 'create' else [])]
         out += [type_id(target[0]), *(enum_id(target[0], p['column']) for p in other['properties'] if p['enum'] and p['column'] in written)]
+    out += [action_id(o['action']) for o in order_of(content)]
     return list(dict.fromkeys(out))
 
 
@@ -504,6 +576,7 @@ def describe(conn, content: dict) -> str:
     names = {p['column']: p['name'] for p in t['properties']}
     text = tr('、', ', ').join(_phrase(conn, content['type'], names, c) for c in conditions_of(content))
     when = tr(f'；只在 {text}{"" if text.endswith("」") else " "}时可以提交', f'; can be submitted only when {text}') if text else ''
+    when += ''.join(_order_phrase(o) for o in order_of(content))
     picks = ''.join(tr(f'；「{names[c]}」从 {_type_name(conn, s["type"])} 的 {s["column"]} 里选', f'; "{names[c]}" is picked from {s["column"]} of {_type_name(conn, s["type"])}') for c, s in (content.get('choices') or {}).items())
     kind = kind_of(content)
     if kind == 'chain':
@@ -516,6 +589,12 @@ def describe(conn, content: dict) -> str:
     else:
         head = tr(f'改 {t["name"]} 的{tr("、", ", ").join(f"「{names[c]}」" for c in content["properties"])}', f'Change {", ".join(f"{names[c]}" for c in content["properties"])} of {t["name"]}')
     return f'{head}{picks}{when}'
+
+
+def _order_phrase(o: dict) -> str:
+    if o['op'] == 'after':
+        return tr(f'；要在这个对象上批准过“{o["action"]}”之后', f'; only after "{o["action"]}" was approved on the object')
+    return tr(f'；只在这个对象上没有批准过“{o["action"]}”时', f'; only while "{o["action"]}" has not been approved on the object')
 
 
 def _step_text(conn, content: dict, i: int, step: dict) -> str:
@@ -579,10 +658,18 @@ def update_action(conn, payload: dict, who: str | None, user: dict | None) -> di
     if reset or row['state'] in ('proposed', 'rejected'):
         anchors = _anchors(conn, content)
         write_elements(conn, [(row['element_id'], 'checked', f'dataset:{anchors.get("dataset")}@v{anchors.get("version")}', who, content, anchors, who)],
-                       {row['element_id']: _reads(conn, content)}, {row['element_id']: row['version']})
+                       {row['element_id']: _reads(conn, content)}, {row['element_id']: row['version']},
+                       after=(lambda c: _flag_ordered(c, row['element_id'], old['name'])) if row['state'] == 'confirmed' else None)
     elif old['description'] != content['description']:
         _edit_names(conn, row, content, who)
     return {'id': old['name'], 'state': element_row(conn, row['element_id'])['state'], 'reset': reset}
+
+
+def _flag_ordered(conn, element_id: str, name: str) -> None:
+    """An action that stopped being confirmed sends back the confirmed actions whose order names it (element_dep), inside the same write."""
+    from ontology_poc_generator.object_types import _flag   # the move every definition makes when what it reads goes back
+    for (reader,) in conn.execute("SELECT element_id FROM element_dep WHERE depends_on = ? AND element_id LIKE 'objaction:%'", (element_id,)).fetchall():
+        _flag(conn, reader, tr(f'它排在“{name}”的先后里，“{name}”改了，要重新确认', f'Its order names "{name}", which was changed and needs confirming again'), None, [], 'definition', 'parent')
 
 
 def confirm_action(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -617,7 +704,7 @@ def _action_row(conn, name, user: dict | None) -> dict:
     return row
 
 
-def action_visible(conn, row: dict, user: dict | None) -> bool:
+def action_visible(conn, row: dict, user: dict | None, _seen: frozenset = frozenset()) -> bool:
     """Actions are for builders (a viewer can run nothing): those who may see the action's type."""
     if user is not None and user['role'] == 'viewer':
         return False
@@ -631,8 +718,14 @@ def action_visible(conn, row: dict, user: dict | None) -> bool:
         sources += [element_row(conn, type_id(target[0])) if target else None for target in targets]
         if not all(r is not None and _relation_visible(conn, r, user) for r in relations):
             return False
-    return (type_row is not None and _visible(conn, type_row, user) and not reads_hidden(conn, row['element_id'], user, content)
-            and all(s is not None and _visible(conn, s, user) for s in sources))
+    if not (type_row is not None and _visible(conn, type_row, user) and not reads_hidden(conn, row['element_id'], user, content)
+            and all(s is not None and _visible(conn, s, user) for s in sources)):
+        return False
+    for o in order_of(content):   # the actions it comes after (or not): theirs to see too (no cycle: checked at definition; `_seen` stops one written another way)
+        other = element_row(conn, action_id(o['action']))
+        if other is None or other['element_id'] in _seen or not action_visible(conn, other, user, _seen | {row['element_id']}):
+            return False
+    return True
 
 
 def action_state(conn, row: dict, user: dict | None) -> dict:
@@ -694,6 +787,7 @@ def _line(conn, row: dict, user: dict | None) -> dict:
     people = {u['id']: u for u in list_users(conn)}
     return {'id': content['name'], 'name': content['name'], 'description': content['description'], 'kind': kind_of(content), 'type': content['type'], 'type_name': t['name'],
             'properties': content['properties'], 'conditions': [_condition_view(conn, content['type'], names, c) for c in conditions_of(content)],
+            'order': [{**o, 'word': ORDER_OPS[o['op']]} for o in order_of(content)],
             'submitters': [{'id': i, 'name': people[i]['display_name'] if i in people else f'#{i}'} for i in content.get('submitters') or []],
             'can_submit': not content.get('submitters') or (user is not None and user['id'] in content['submitters']),
             'says': describe(conn, content), 'parameters': parameters(conn, content, user), **action_state(conn, row, user),
@@ -726,8 +820,11 @@ def action_form(conn, english_name: str, user: dict | None) -> dict:
                        'labels': sorted(set(meaning_labels(conn, english_name, p['column']).values())) if p['enum'] else None,
                        'values': [{'value': v, 'label': l} for v, l in sorted(meaning_labels(conn, english_name, p['column']).items())] if p['enum'] else None}
     builders = [{'id': u['id'], 'name': u['display_name']} for u in list_users(conn) if u['role'] != 'viewer' and not u['disabled']]
+    others = [element_row(conn, element_id) for (element_id,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objaction:%' AND state = 'confirmed' ORDER BY element_id").fetchall()]
     return {'properties': [shown(p) for p in t['properties'] if p['column'] not in t['key']], 'condition_properties': [shown(p) for p in t['properties']],
-            'ops': [{'op': k, 'word': w} for k, w in OPS.items()], 'kinds': [{'kind': k, 'word': w} for k, w in KIND_WORD.items()], 'people': builders}
+            'ops': [{'op': k, 'word': w} for k, w in OPS.items()], 'kinds': [{'kind': k, 'word': w} for k, w in KIND_WORD.items()], 'people': builders,
+            'order_ops': [{'op': k, 'word': w} for k, w in ORDER_OPS.items()],   # the actions an action may come after (or not): confirmed ones on this type this person sees
+            'order_actions': [{'name': _content(r)['name'], 'kind': kind_of(_content(r))} for r in others if _content(r)['type'] == english_name and action_visible(conn, r, user)]}
 
 
 def action_detail(conn, name: str, user: dict | None) -> dict:
@@ -735,7 +832,8 @@ def action_detail(conn, name: str, user: dict | None) -> dict:
     expire_old(conn)
     records = [record_view(conn, r, user) for r in _records(conn, 'action_id = ?', (row['element_id'],), limit=50)]
     from ontology_poc_generator.notices import notify_view
-    return {**_line(conn, row, user), 'records': [r for r in records if r], 'log': log_entries(conn, [row['element_id']], user), 'notify': notify_view(conn, row, user)}
+    from ontology_poc_generator.action_batches import batches_of   # it reads this module
+    return {**_line(conn, row, user), 'records': [r for r in records if r], 'batches': batches_of(conn, row, user), 'log': log_entries(conn, [row['element_id']], user), 'notify': notify_view(conn, row, user)}
 
 
 # --- records -------------------------------------------------------------------------------------------------------------------------------------------
@@ -757,16 +855,32 @@ def _record(conn, record_id, user: dict | None) -> dict:
     return rec
 
 
-def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False, reader=False, every: bool = False):
+def key_index(conn, type_content: dict, dataset: dict, reader=False) -> dict:
+    """The rows _find searches for `reader`, read once and grouped by their key (_find's grouped form): for a caller that looks up many keys on one version
+    (a batch, action_batches), passed back to _find as its `index`."""
+    return _find(conn, type_content, dataset, None, reader=reader, grouped=True)
+
+
+def _find(conn, type_content: dict, dataset: dict, key: dict, ambiguous_as_missing: bool = False, reader=False, every: bool = False, index: dict | None = None,
+          grouped: bool = False):
     """The row of the dataset with this key (matched in its plain form: workspace_store.rows_with_key), or None. When more than one row holds the key (3 and
     3.00, in a version written after the key check passed) no row is chosen: TypeRefused (409), so an action never lands on a row other than the one named.
     The refusal names neither the rows nor how many: it can come before the check of whether this person may read them (the type's own key check says
     which keys repeat, to whoever may see it). `ambiguous_as_missing`: None instead, for a page that only shows a record. `reader`: the person whose rows
     are searched when a row rule limits them on the dataset (a preview, a submit, a page: a row they may not read is not there for them, so neither is a
-    repeat it makes; the approval reads every row and stops it, decide); False, every row. `every`: the list of every row holding the key."""
-    limited = reader is not False and reader_rows.reader_of(conn, reader).limit(conn, dataset['name']).clauses is not None
-    records = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, reader)) if limited else reader_rows.everything(conn, dataset, 'integrity')   # every row: a key taken is the team's fact; who may be told is decided after
-    found = rows_with_key([r for _, r in records], type_content['key'], key)
+    repeat it makes; the approval reads every row and stops it, decide); False, every row. `every`: the list of every row holding the key. `index`: key_index of the same dataset for the same reader, read once by the caller. `grouped`: no key looked up, the rows searched
+    grouped by their key in its plain form (_key_of, as rows_with_key matches): {key tuple: [rows]}, the `index` of later calls."""
+    if index is not None:
+        found = list(index.get(tuple(_canonical(None if key.get(c) is None else str(key[c])) for c in type_content['key']), []))
+    else:
+        limited = reader is not False and reader_rows.reader_of(conn, reader).limit(conn, dataset['name']).clauses is not None
+        records = reader_rows.rows(conn, dataset, reader_rows.reader_of(conn, reader)) if limited else reader_rows.everything(conn, dataset, 'integrity')   # every row: a key taken is the team's fact; who may be told is decided after
+        if grouped:
+            out: dict = {}
+            for _, r in records:
+                out.setdefault(_key_of(r, type_content['key']), []).append(r)
+            return out
+        found = rows_with_key([r for _, r in records], type_content['key'], key)
     if every:
         return found
     if len(found) > 1:
@@ -883,13 +997,15 @@ def record_view(conn, rec: dict, user: dict | None, light: bool = False) -> dict
     same_person = user is not None and rec['submitted_by_user_id'] is not None and user['id'] == rec['submitted_by_user_id']
     rule = two_person(conn)
     agent = agent_of(conn, rec['id'])   # an agent's request: its token's owner never decides it (agent_requests)
-    can_decide = (rec['state'] == 'pending' and user is not None and user['role'] != 'viewer' and not (same_person and (rule['active'] or agent is not None)))
+    child = rec.get('batch_id') is not None   # decided and withdrawn with its batch (action_batches)
+    can_decide = (not child and rec['state'] == 'pending' and user is not None and user['role'] != 'viewer' and not (same_person and (rule['active'] or agent is not None)))
     return {'id': rec['id'], 'action': content['name'], 'kind': op, 'type': t['english_name'], 'type_name': t['name'], 'object': _object_text(t, key), 'key': key,
             'before_text': before_text, 'after_text': after_text, 'change_text': change_text, 'before': before, 'after': after, 'reason': rec['reason'],
             'state': rec['state'], 'submitted_by': rec['submitted_by'], 'submitted_at': rec['submitted_at'], 'decided_by': rec['decided_by'], 'decided_at': rec['decided_at'],
             'note': rec['note'], 'why': rec['why'], 'new_version': rec['new_version'], 'dataset': rec['dataset'], 'dataset_version': rec['dataset_version'],
             'dataset_now': dataset['version'] if dataset else None, 'stale': rec['state'] == 'pending' and (dataset is None or dataset['version'] != rec['dataset_version']),
-            'can_decide': can_decide, 'can_withdraw': rec['state'] in ('pending', 'needs_look') and same_person, 'undo_of': rec.get('undo_of'),
+            'can_decide': can_decide, 'can_withdraw': not child and rec['state'] in ('pending', 'needs_look') and same_person, 'undo_of': rec.get('undo_of'),
+            **({'batch': rec['batch_id']} if child else {}),
             'can_undo': rec['state'] == 'approved' and op != 'chain' and user is not None and user['role'] != 'viewer' and _undone_by(conn, rec['id']) is None,
             **({'agent': agent} if agent is not None else {}),
             **({'steps': [{'step': p['step'], 'op': p['op'], 'type': p['type'], 'type_name': _type_name(conn, p['type']), 'relation': p.get('relation'), 'count': p['count'],
@@ -902,21 +1018,27 @@ def open_records(conn, user: dict | None) -> list[dict]:
     out = []
     if user is not None and user['role'] == 'viewer':
         return out
-    for rec in _records(conn, "state IN ('pending', 'needs_look')"):
+    for rec in _records(conn, "state IN ('pending', 'needs_look') AND batch_id IS NULL"):   # a batch's children wait under their batch (action_batches.open_batches)
         view = record_view(conn, rec, user)
         if view:
             out.append(view)
     return out
 
 
+def expired_line(conn, rec: dict) -> None:
+    log_line(conn, 'system', rec['action_id'], 'action_expired', after={'record': rec['id'], 'text': tr(f'#{rec["id"]}（{rec["submitted_by"]} 提交）{EXPIRE_DAYS} 天没人处理，过期了', f'#{rec["id"]} (submitted by {rec["submitted_by"]}) expired after {EXPIRE_DAYS} days without anyone acting on it')}, user_id=None)
+
+
 def expire_old(conn) -> None:
-    """A pending record nobody decided in EXPIRE_DAYS ends as expired (the log says so)."""
+    """A pending record nobody decided in EXPIRE_DAYS ends as expired (the log says so); a batch's children expire with their batch (action_batches)."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=EXPIRE_DAYS)).isoformat(timespec='seconds')
-    for rec in _records(conn, "state = 'pending' AND submitted_at < ?", (cutoff,)):
+    from ontology_poc_generator import action_batches   # it reads this module
+    action_batches.expire_old(conn, cutoff)
+    for rec in _records(conn, "state = 'pending' AND submitted_at < ? AND batch_id IS NULL", (cutoff,)):
         conn.execute('BEGIN IMMEDIATE')
         try:
             if conn.execute("UPDATE action_record SET state = 'expired', decided_at = ? WHERE id = ? AND state = 'pending'", (now_text(), rec['id'])).rowcount:
-                log_line(conn, 'system', rec['action_id'], 'action_expired', after={'record': rec['id'], 'text': tr(f'#{rec["id"]}（{rec["submitted_by"]} 提交）{EXPIRE_DAYS} 天没人处理，过期了', f'#{rec["id"]} (submitted by {rec["submitted_by"]}) expired after {EXPIRE_DAYS} days without anyone acting on it')}, user_id=None)
+                expired_line(conn, rec)
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
@@ -1008,11 +1130,12 @@ class SubmitRefused(Exception):
         self.status, self.check = status, check
 
 
-def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None) -> dict:
+def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | None, index: dict | None = None) -> dict:
     """Every check a submit makes, in its order and its words, writing nothing: SubmitRefused for the first that fails, else {'record', 'log', 'type', 'found'}: the
     pending record a submit inserts and what its log line says. `row` is the action as _action_row read it for this person. The assistant's drafts
     (action_drafts) and the agents' requests call this too. A create on a key only a row this person may not read holds goes on as one on a key nobody holds
-    (to them that row is not there): it waits for review like any request, and the approval finds the key taken and sends it to needs another look."""
+    (to them that row is not there): it waits for review like any request, and the approval finds the key taken and sends it to needs another look. `index`:
+    key_index of the type's current dataset for this person, read once for many submits on one version (action_batches); without it, as before."""
     content, element_id = _content(row), row['element_id']
     kind = kind_of(content)
 
@@ -1041,7 +1164,7 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
         refuse(tr('删除要写理由：删掉的对象之后要能说清为什么删', 'A delete needs a reason, so it can later be explained why the object was deleted'), 400, 'reason')
     props = {p['column']: p for p in t['properties']}
     names = {c: p['name'] for c, p in props.items()}
-    found = _find(conn, t, dataset, key, reader=user)   # their rows: a key a row they may not read repeats is the key of their row to them (the approval stops it)
+    found = _find(conn, t, dataset, key, reader=user, index=index)   # their rows: a key a row they may not read repeats is the key of their row to them (the approval stops it)
     english = content['type']
     if kind == 'chain':
         return _check_chain_submit(conn, row, content, t, type_row, dataset, found, payload, who, user, reason, refuse)
@@ -1074,6 +1197,9 @@ def check_submit(conn, row: dict, payload: dict, who: str | None, user: dict | N
             label = _label(conn, english, c["column"], found.get(c["column"]))
             refuse(tr(f'条件不满足：{shown} 的“{names[c["column"]]}”现在是“{label}”，这个行为要 {_phrase(conn, english, names, c)}',
                       f'The condition is not met: "{names[c["column"]]}" of {shown} is now "{label}", and this action needs {_phrase(conn, english, names, c)}'), check='condition')
+        unmet = order_failed(conn, content, t['key'], found)
+        if unmet is not None:
+            refuse(_order_text(unmet, shown), check=unmet['op'])
         if kind == 'edit':
             after, wrong = _check_values(conn, content, t, payload.get('params'), user, everyone=False)   # only the values they may read: a refusal tells nothing of the rest
             if wrong:
@@ -1272,6 +1398,9 @@ def _check_chain_submit(conn, row: dict, content: dict, t: dict, type_row: dict,
         label = _label(conn, english, c['column'], found.get(c['column']))
         refuse(tr(f'条件不满足：{shown} 的“{names[c["column"]]}”现在是“{label}”，这个行为要 {_phrase(conn, english, names, c)}',
                   f'The condition is not met: "{names[c["column"]]}" of {shown} is now "{label}", and this action needs {_phrase(conn, english, names, c)}'), check='condition')
+    unmet = order_failed(conn, content, t['key'], found)
+    if unmet is not None:
+        refuse(_order_text(unmet, shown), check=unmet['op'])
     params = payload.get('params') if payload.get('params') is not None else {}
     if not isinstance(params, dict):
         refuse(tr('要给出每一步要写的值，写成 {"步:属性": 值}', 'Give the values each step writes, as {"step:property": value}'), 400, 'value')
@@ -1339,6 +1468,9 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         root = _find(conn, t, dataset, key)
         if root is None:
             raise ChainStop(tr(f'{shown} 已经不在数据里了', f'{shown} is no longer in the data'), check='object')
+        unmet = order_failed(conn, content, t['key'], root)   # again inside the write: another approval or an undo may have landed since the submit
+        if unmet is not None:
+            raise ChainStop(_order_text(unmet, shown), check='order')
         if len(was) != len(content['steps']):
             raise ChainStop(tr('提交时的步骤和现在的定义对不上', 'The steps submitted do not match the definition now'), check='definition_changed')
         for i, step in enumerate(content['steps'], 1):
@@ -1377,7 +1509,7 @@ def _decide_chain(conn, rec: dict, action: dict, content: dict, type_row: dict, 
         why = tr(f'{stop}；整条链都没有写入', f'{stop}; nothing in the chain was written')
         _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
         return {'state': 'needs_look', 'why': why}
-    except TypeRefused:   # the record was decided by someone else in between
+    except (TypeRefused, RightsRefused):   # decided by someone else in between, or a refusal of this person: not a failed write
         conn.execute('ROLLBACK')
         raise
     except ValueError as exc:
@@ -1499,6 +1631,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     rec = _record(conn, payload.get('id'), user)
     expire_old(conn)
     rec = _record(conn, payload.get('id'), user)
+    _not_a_child(rec)
     decision, note = payload.get('decision'), payload.get('note')
     note = note.strip() if isinstance(note, str) else ''
     if decision not in ('approve', 'reject') or len(note) > MAX_REASON or '\n' in note:
@@ -1508,6 +1641,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     op = _op(rec)
     attempt = {'op': 'approve' if decision == 'approve' else 'reject', 'record': rec['id']}
     refuse = lambda message, status=409: _refuse(conn, who, rec['action_id'], message, attempt, status, record=rec['id'])
+    withheld('decide_actions')   # the function's own check, whatever route reached it: a custom role that withdrew decide_actions decides nothing
     if rec['state'] != 'pending' and not (rec['state'] == 'needs_look' and decision == 'reject'):
         ended = TrMap({'approved': ('已批准', 'approved'), 'rejected': ('已驳回', 'rejected'), 'withdrawn': ('已撤回', 'withdrawn'), 'expired': ('已过期', 'expired'), 'needs_look': ('需要再看（数据变了，只能驳回或撤回，再重新提交）', 'needs review (the data changed; it can only be rejected or withdrawn, then submitted again)')})[rec['state']]
         raise TypeRefused(tr(f'这条提交已经是“{ended}”，不能再{"批准" if decision == "approve" else "驳回"}', f'This submission is already "{ended}" and cannot be {"approved" if decision == "approve" else "rejected"} again'), 409)
@@ -1594,16 +1728,13 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_failed', tr(f'{who} 批准 #{rec["id"]} 失败：{why}', f'{who} approved #{rec["id"]} but it failed: {why}'))
             raise TypeRefused(why, 409)
     row_now = {**written, **key} if op == 'create' else found if op == 'delete' else {**found, **written}
-
-    def what_text() -> str:   # in the language being spoken: the notice below is kept in both
-        if op == 'create':
-            return tr(f'新建 {shown}，{_pairs(conn, english, _named_columns(content, t, row_now), row_now)}', f'create {shown}, {_pairs(conn, english, _named_columns(content, t, row_now), row_now)}')
-        if op == 'delete':
-            return tr(f'删除 {shown}（{_pairs(conn, english, _named_columns(content, t, found), found)}）', f'delete {shown} ({_pairs(conn, english, _named_columns(content, t, found), found)})')
-        return tr(f'{shown}，{_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}', f'{shown}, {_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}')
+    what_text = lambda: approved_what(conn, op, content, t, shown, before, after, found, row_now)   # in the language being spoken: the notice below is kept in both
     what = what_text()
     conn.execute('BEGIN IMMEDIATE')   # the new version, the record's approved state and its log line are one write: all of it or none (the caller holds the upload lock)
     try:
+        unmet = order_failed(conn, content, t['key'], found) if found is not None and rec.get('undo_of') is None and op in ('edit', 'delete') else None
+        if unmet is not None:   # again inside the write: another approval or an undo may have landed since the submit
+            raise OrderMoved(_order_text(unmet, shown))
         if op == 'delete':
             wanted = tuple(_canonical(str(key[c])) for c in t['key'])
             rest = [r for r in dataset_records(conn, dataset, reader_rows.whole_marker(dataset, 'write')) if _key_of(r, t['key']) != wanted]   # the version the delete writes: every other row
@@ -1616,6 +1747,7 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         done = apply_upload(conn, plan, who or tr('未署名', 'unsigned'), origin=f'action:{content["name"]}')
         if not done['created']:
             raise ValueError(tr('写入没有改变任何数据', 'The write changed no data'))
+        carry_model_marks(conn, done['dataset'], [dataset], who or tr('未署名', 'unsigned'))   # a column that held what a model wrote still does (D-1), as after a chain step
         version = done['dataset']['version']
         from ontology_poc_generator.writeback import queue as queue_writeback   # in this write, so a write that fails queues nothing; sent after the commit (writeback.Sender)
         queue_writeback(conn, action, rec, row_now, version, who, user)
@@ -1628,9 +1760,14 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         mailed = email_queued(conn, rec['id'])   # the sender is woken for these whoever approved
         queued = mailed if counts_readable(conn, english, spec_of(conn, action['element_id']), user) else None   # told only to who reads what it was worked out over
         conn.execute('COMMIT')
-    except TypeRefused:   # the record was decided by someone else in between
+    except (TypeRefused, RightsRefused):   # decided by someone else in between, or a refusal of this person: not a failed write
         conn.execute('ROLLBACK')
         raise
+    except OrderMoved as exc:
+        conn.execute('ROLLBACK')
+        why = tr(f'{exc}；没有写入', f'{exc}; nothing was written')
+        _set_state(conn, rec, 'needs_look', who, user, note, why, 'action_needs_look', tr(f'{who} 要批准 #{rec["id"]}，但{why}', f'{who} tried to approve #{rec["id"]}, but {why}'))
+        return {'state': 'needs_look', 'why': why}
     except ValueError as exc:
         conn.execute('ROLLBACK')
         why = tr(f'写入失败：{exc}', f'The write failed: {exc}')
@@ -1644,6 +1781,22 @@ def decide(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         notice_email.wake(conn)
     problem = recheck_after_write(conn, dataset['name'], who or tr('未署名', 'unsigned'))   # as after an upload, once the version stands
     return {'state': 'approved', 'version': version, 'dataset': dataset['name'], 'recheck_error': problem, 'email_queued': queued}
+
+
+def approved_what(conn, op: str, content: dict, t: dict, shown: str, before: dict, after: dict, found: dict | None, row_now: dict) -> str:
+    """What an approval wrote, in the words of its line and its notice: a create's new row, a delete's removed one, an edit's values before and after."""
+    english = t['english_name']
+    if op == 'create':
+        return tr(f'新建 {shown}，{_pairs(conn, english, _named_columns(content, t, row_now), row_now)}', f'create {shown}, {_pairs(conn, english, _named_columns(content, t, row_now), row_now)}')
+    if op == 'delete':
+        return tr(f'删除 {shown}（{_pairs(conn, english, _named_columns(content, t, found), found)}）', f'delete {shown} ({_pairs(conn, english, _named_columns(content, t, found), found)})')
+    return tr(f'{shown}，{_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}', f'{shown}, {_pairs(conn, english, list(before), before)} → {_pairs(conn, english, list(after), after)}')
+
+
+def _not_a_child(rec: dict) -> None:
+    """A request made by a batch is decided and withdrawn only with its batch (action_batches)."""
+    if rec.get('batch_id') is not None:
+        raise TypeRefused(tr(f'这条提交属于批量 #{rec["batch_id"]}：请对整个批量批准、驳回或撤回', f'This submission belongs to batch #{rec["batch_id"]}: decide or withdraw the batch'), 409)
 
 
 def _undone_by(conn, record_id: int) -> int | None:
@@ -1666,7 +1819,7 @@ def undo(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     return {'record': record_id, 'state': 'pending', 'undo_of': rec['id']}
 
 
-def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | None) -> dict:
+def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | None, index: dict | None = None) -> dict:
     """Every check an undo of the approved request `rec` makes, in its order and its words, writing nothing: SubmitRefused (with the check's name) for the first
     that fails, else {'record', 'log'}: the pending request an undo inserts and what its log line says. A person's undo (undo) and an agent's (agent_requests)
     both make it. A row this person may not read is not there for them, as at the submit (check_submit), whatever the request did: the undo of a delete whose
@@ -1681,7 +1834,7 @@ def check_undo(conn, rec: dict, payload: dict, who: str | None, user: dict | Non
     dataset = current_dataset(conn, rec['dataset'])
     key = json.loads(rec['key_json'])
     was, wrote = json.loads(rec['before_json']), json.loads(rec['after_json'])
-    found = _find(conn, t, dataset, key, reader=user) if dataset else None
+    found = _find(conn, t, dataset, key, reader=user, index=index) if dataset else None
     if found is not None and not _may_read(conn, type_row, found, user):   # a row they may not read is not there for them, as at the submit (check_submit)
         found = None
     if not _may_read(conn, type_row, _subject(op, found, key, was, wrote), user):   # first: nothing about the request is said to someone who may not read its object
@@ -1738,6 +1891,7 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     rec = _record(conn, payload.get('id'), user)
     if user is None or rec['submitted_by_user_id'] != user['id']:
         raise TypeRefused(tr('只有提交的人可以撤回', 'Only the person who submitted it can withdraw it'), 403)
+    _not_a_child(rec)
     if rec['state'] not in ('pending', 'needs_look'):
         raise TypeRefused(tr('这条提交已经处理过了', 'This submission has already been handled'), 409)
     _set_state(conn, rec, 'withdrawn', who, user, None, None, 'action_withdrawn', tr(f'{who} 撤回了 #{rec["id"]}', f'{who} withdrew #{rec["id"]}'))
@@ -1747,27 +1901,74 @@ def withdraw(conn, payload: dict, who: str | None, user: dict | None) -> dict:
 
 # --- an upload that would write over what an action wrote ------------------------------------------------------------------------------------------------
 
-def overwritten_by_upload(conn, name: str, current: list[dict], incoming: list[dict]) -> list[dict]:
+def existing_rows(conn, dataset: dict, user: dict | None):
+    """The rows of the version an upload or a pull writes over, as `user` reads them, one at a time in one read transaction: their row rule in SQL
+    (reader_rows.where, its marker included), the columns kept from them not selected. The one read of a dataset's existing rows in an import whose result
+    its person is shown (overwritten_by_upload's warning); never the whole version in Python."""
+    from ontology_poc_generator import heavy_work, reader_rows
+    from ontology_poc_generator.workspace_store import _quote, table_row
+    reader = reader_rows.reader_of(conn, user)
+    heavy_work.need()   # as the store's readers do
+    table = _quote(dataset['table_name'])
+    began = not conn.in_transaction
+    if began:
+        conn.execute('BEGIN')   # the limit and the rows from one snapshot
+    try:
+        limit = reader.limit(conn, dataset['name'])
+        stored = [c[1] for c in conn.execute(f'PRAGMA table_info({table})')]
+        kept = [c for c in stored if c not in limit.removed]
+        listed = ', '.join(_quote(c) for c in kept) or '1'
+        if limit.clauses is None:
+            sql, params = f'SELECT {listed} FROM {reader_rows.reader_marker(dataset, limit)}{table} ORDER BY {table_row(conn, table)}', []
+        else:
+            rule, params = reader_rows.where(conn, dataset, reader, stored, _quote)
+            sql = f'SELECT {listed} FROM {table} WHERE {rule} ORDER BY {table_row(conn, table)}'
+        for row in conn.execute(sql, params):
+            yield dict(zip(kept, row))
+    finally:
+        if began:
+            conn.execute('COMMIT')
+
+
+def overwritten_by_upload(conn, name: str, current, incoming, user: dict | None = None) -> list[dict]:
     """The rows an action wrote into this dataset that the version `incoming` would change back or drop: [{'key', 'columns', 'action', 'record', 'approved_by'}].
-    A warning for the upload's answer; it does not block. `current` and `incoming` are the rows of the current version and of the one about to be written."""
+    A warning for the upload's answer, to `user`; it does not block. `current` is the current version (its rows read by existing_rows, as `user` reads them) or its rows; `incoming` the
+    rows of the one about to be written, or a function that returns them one at a time. Neither is read unless an approved action wrote this dataset, and
+    each is read once."""
     done = _records(conn, "state = 'approved' AND dataset = ?", (name,))
     if not done:
         return []
-    out, seen = [], set()
+    keyed = []
     for rec in done:   # newest first: a later action on the same cell is the one to name
         t = _content(element_row(conn, rec['type_id'])) if element_row(conn, rec['type_id']) else None
         if t is None:
             continue
         key = json.loads(rec['key_json'])
-        wanted = tuple(_canonical(str(key[c])) for c in t['key'])
-        was = next((r for r in current if _key_of(r, t['key']) == wanted), None)
-        now = next((r for r in incoming if _key_of(r, t['key']) == wanted), None)
+        keyed.append((rec, t, key, tuple(t['key']), tuple(_canonical(str(key[c])) for c in t['key'])))
+    wanted: dict[tuple, set] = {}
+    for _, _, _, columns, k in keyed:
+        wanted.setdefault(columns, set()).add(k)
+
+    def first_with_keys(rows) -> dict[tuple, dict]:   # {(key columns, key): the first row with that key}, for the keys wanted, in one pass
+        found: dict[tuple, dict] = {}
+        for r in rows:
+            for columns, keys in wanted.items():
+                key = _key_of(r, list(columns))
+                if key in keys and (columns, key) not in found:
+                    found[(columns, key)] = r
+        return found
+    was_rows = first_with_keys(existing_rows(conn, current, user) if isinstance(current, dict) else current() if callable(current) else current)
+    now_rows = first_with_keys(incoming() if callable(incoming) else incoming)
+    out, seen = [], set()
+    for rec, t, key, key_columns, wanted_key in keyed:
+        was, now = was_rows.get((key_columns, wanted_key)), now_rows.get((key_columns, wanted_key))
         if was is None:
             continue
-        columns = [c for c, v in json.loads(rec['after_json']).items() if (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
+        kept = hidden_columns(conn, rec['type_id'], user)   # not among the columns read for `was`, so nothing to compare: never named
+        columns = [c for c, v in json.loads(rec['after_json']).items() if c not in kept and (rec['id'], c) not in seen and _canonical(was.get(c)) == _canonical(v)
                    and (now is None or _canonical(now.get(c)) != _canonical(was.get(c)))]
         seen.update((rec['id'], c) for c in columns)
-        if columns or (now is None and (rec['id'], '') not in seen):
+        if columns or (now is None and (rec['id'], '') not in seen and (not json.loads(rec['after_json']) or any(c not in kept for c in json.loads(rec['after_json'])))):   # a record of columns kept from them alone is nothing they may be told of
             seen.add((rec['id'], ''))
             out.append({'key': ' + '.join(str(key[c]) for c in t['key']), 'columns': columns, 'removed': now is None, 'action': _content(element_row(conn, rec['action_id']))['name'],
                         'record': rec['id'], 'approved_by': rec['decided_by']})

@@ -406,10 +406,21 @@ def update_view(conn, payload: dict, who: str | None, user: dict | None) -> dict
         summary = view_summary(conn, content)
         if summary['problems']:
             raise TypeRefused(tr('；', '; ').join(summary['problems']), 409)
-        write_elements(conn, [_change(content, summary, who)], {row['element_id']: _reads(content, summary)}, {row['element_id']: row['version']})
+        write_elements(conn, [_change(content, summary, who)], {row['element_id']: _reads(content, summary)}, {row['element_id']: row['version']},
+                       _flag_measures(row['element_id'], content['name']) if row['state'] == 'confirmed' else None)
     elif old['description'] != content['description'] or others:
         _edit_names(conn, row, content, who)
     return {'id': old['name'], 'state': element_row(conn, row['element_id'])['state'], 'reset': reset}
+
+
+def _flag_measures(element_id: str, name: str):
+    """The write's after-step for a confirmed view put forward again: the confirmed measures over it (measures) go to needs another look. Only those: what
+    else reads a view is as it was."""
+    def after(conn):
+        from ontology_poc_generator.object_types import _flag
+        for (reader,) in conn.execute("SELECT element_id FROM element_dep WHERE depends_on = ? AND substr(element_id, 1, 8) = 'measure:'", (element_id,)).fetchall():
+            _flag(conn, reader, tr(f'它用的“{name}”视图改了，要重新确认', f'The view "{name}" it uses changed and needs confirming again'), None, [], 'definition', 'parent')
+    return after
 
 
 def confirm_view(conn, payload: dict, who: str | None, user: dict | None) -> dict:

@@ -571,7 +571,7 @@ def narrow(sc: dict, content: dict) -> dict:
     views = {k: v for k, v in sc['views'].items() if k in want['views'] and v['content']['type'] in types
              and all(derived_id(v['content']['type'], d['property']) in derived for d in v['content'].get('derived') or [])}
     return {**sc, 'types': types, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back,
-            'meanings': {k: v for k, v in sc['meanings'].items() if k in types}}
+            'meanings': {k: v for k, v in sc['meanings'].items() if k in types}, 'measures': {}}   # a profile names no confirmed measure (measures): none through it
 
 
 _LANGUAGE_WORDS = {'': 'the language the rules above set', 'zh': 'Chinese', 'en': 'English'}

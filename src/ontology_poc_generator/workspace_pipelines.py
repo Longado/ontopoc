@@ -179,10 +179,23 @@ def pipeline_visible(conn, row: dict, user: dict | None) -> bool:
     return True
 
 
-def _pipeline_row(conn, name, user: dict | None) -> dict:
+def runnable(row: dict) -> bool:
+    """Whether a pipeline may be run by a schedule: its definition has been confirmed by someone. A pipeline whose confirmation went stale because the data it reads
+    moved (cause 数据变了, on itself) still is: that move is what the run is for, and a schedule that waited for a person to confirm after every new version could
+    never follow its upstream. One whose logic was changed since, or that was never confirmed, is not."""
+    return row['state'] == 'confirmed' or (row['state'] == 'needs_look' and row['cause'] == 'data' and row['via'] == 'self')
+
+
+class ScheduledDefinitionChanged(ValueError):
+    """The scheduled occurrence no longer has the confirmed definition it started with."""
+
+
+def _pipeline_row(conn, name, user: dict | None, *, scheduled_version: int | None = None) -> dict:
     row = element_row(conn, pipeline_id(str(name)))
     if row is None or not pipeline_visible(conn, row, user):
         raise TypeRefused(tr('没有这条管道', 'No such pipeline'), 404)
+    if scheduled_version is not None and (not runnable(row) or _content(row)['definition_version'] != scheduled_version):
+        raise ScheduledDefinitionChanged(tr('准备运行期间管道定义或确认状态变了，本次调度已跳过', 'The pipeline definition or its confirmation changed during preparation. This scheduled run was skipped'))
     return row
 
 
@@ -664,11 +677,12 @@ def _record(conn, run_id: int, **fields) -> None:
     conn.execute(f'UPDATE pipeline_run SET {sets} WHERE id = ?', (*(json.dumps(v, ensure_ascii=False) if k.endswith('_json') else v for k, v in fields.items()), run_id))
 
 
-def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService | None = None) -> dict:
+def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService | None = None, *,
+                 scheduled_version: int | None = None) -> dict:
     """{id}: the model's part of a run of a saved pipeline, done before the run takes the lock uploads and confirms need: every row of an AI step that has no kept answer is asked
     (at most MAX_RUN_CALLS of them, refused with the count before the first call), each batch kept as it comes back. {step id: {key hash: what came back}}, which run_now
     reads (the rows that failed are not kept, so they travel in this). Nothing is written but the answers."""
-    row = _pipeline_row(conn, payload.get('id'), user)
+    row = _pipeline_row(conn, payload.get('id'), user, scheduled_version=scheduled_version)
     content, element_id = _content(row), row['element_id']
     asking = [s['id'] for s in content['spec']['steps'] if s['type'] == 'llm']
     if not asking:
@@ -691,7 +705,8 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
     return run.results
 
 
-def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm: LlmService | None = None, filled: dict | None = None) -> dict:
+def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm: LlmService | None = None, filled: dict | None = None, *,
+            scheduled_version: int | None = None) -> dict:
     """{id}: run the pipeline now on the current data of its inputs. The model is not called here: an AI step reads the answers kept (and `filled`, what fill_answers was told
     just before). Every output is checked first (its columns against the dataset it writes to, its key unique and not
     empty, at least a row); if any is refused nothing is written and the run is failed with the reasons. Otherwise each output is a new dataset or a new version, recording the
@@ -699,7 +714,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     node, the versions read, what was written. Returns the run (see run_detail)."""
     engine = engine or conn
     python_drift(conn)
-    row = _pipeline_row(conn, payload.get('id'), user)
+    row = _pipeline_row(conn, payload.get('id'), user, scheduled_version=scheduled_version)
     content, element_id = _content(row), row['element_id']
     started, started_at = time.monotonic(), now_text()
     run_id = conn.execute('INSERT INTO pipeline_run(pipeline_id, definition_version, status, who, who_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?)',

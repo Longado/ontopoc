@@ -50,6 +50,21 @@ class Fixture(SourceCase):
 
 
 class HiddenDatasetTests(Fixture):
+    def test_manual_pull_history_hides_the_bound_table_while_running_and_after_restart(self):
+        with self.service() as (base_url, out):
+            team = self.hidden_team(base_url)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                run_id = workspace_sources.start_run(conn, 'source', 'shopdb', 'orders', 'manual', 'Ann')
+                conn.commit()
+                for status in ('running', 'failed'):
+                    if status == 'failed':
+                        workspace_sources.interrupted_runs(conn)
+                        conn.commit()
+                    for reader, item in (('ann', 'orders'), ('bob', '')):
+                        with self.subTest(status=status, reader=reader):
+                            run = self.ask(team[reader], 'get', '/api/workspace/sources/shopdb/runs')[1]['runs'][0]
+                            self.assertEqual((run['id'], run['status'], run['item'], run['hidden']), (run_id, status, item, reader == 'bob'))
+
     def test_h1_a_builder_reads_neither_the_name_nor_the_keys_of_a_dataset_kept_from_them_in_any_list_or_log(self):
         with self.service() as (base_url, out):
             team = self.hidden_team(base_url)
@@ -98,6 +113,36 @@ class HiddenDatasetTests(Fixture):
 class ScheduleAuthorityTests(Fixture):
     def make(self, client, **more):
         return self.ask(client, 'post', '/api/workspace/schedules', {'name': 'S', 'kind': 'source', 'target': 'shopdb', 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', **more})
+
+    def test_mixed_source_scope_only_lists_the_readers_table_bindings(self):
+        with self.service() as (base_url, out):
+            team = self.hidden_team(base_url)
+            self.db.data['public_orders'] = self.db.data['orders']
+            self.pull(team['ann'], source='shopdb', table='public_orders', name='ds_public')
+            status, schedule = self.make(team['ann'], scope=['orders', 'public_orders'])
+            self.assertEqual((status, schedule['scope']), (200, ['orders', 'public_orders']))
+            for path in ('/api/workspace/schedules', '/api/workspace/sources/shopdb'):
+                visible = team['bob'].get(path)[1]['schedules'][0]
+                self.assertEqual((visible['scope'], visible['targets']), (['public_orders'], ['ds_public']))
+
+    def test_last_change_survives_long_quiet_history_and_uses_a_visible_run(self):
+        with self.service() as (base_url, out):
+            team = self.hidden_team(base_url)
+            self.db.data['public_orders'] = self.db.data['orders']
+            self.pull(team['ann'], source='shopdb', table='public_orders', name='ds_public')
+            status, schedule = self.make(team['ann'], scope=['orders', 'public_orders'])
+            self.assertEqual(status, 200, schedule)
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                conn.executemany(
+                    "INSERT INTO refresh_run(kind, target, schedule_id, reason, who, status, started_at, finished_at, dataset, item, version, changed) "
+                    "VALUES ('source', 'shopdb', ?, 'schedule', 'Ann', 'success', 'start', 'end', ?, ?, ?, ?)",
+                    [(schedule['id'], 'ds_public', 'public_orders', 2, 1), (schedule['id'], 'ds_hidden', 'orders', 3, 1)]
+                    + [(schedule['id'], 'ds_hidden', 'orders', 3, 0)] * 200)
+            for name, expected in (('ann', 'ds_hidden'), ('bob', 'ds_public')):
+                summary = team[name].get('/api/workspace/schedules')[1]['schedules'][0]
+                self.assertEqual(summary['last_change']['dataset'], expected)
+                if name == 'bob':
+                    self.assertFalse(summary['latest_run']['item'])
 
     def test_h2_a_builder_cannot_schedule_a_table_whose_dataset_is_kept_from_them(self):
         with self.service() as (base_url, out):
