@@ -92,8 +92,13 @@ def _mentions(question: str, name: str, plural: bool = False) -> bool:
         return False
     if re.search(r'[\u4e00-\u9fff]', name):
         return name in question
-    ending = '(?:e?s)?' if plural else ''   # a simple English plural (-s, -es), where the caller asks for it
-    return re.search(rf'(?<![a-z0-9]){re.escape(name)}{ending}(?![a-z0-9])', question) is not None
+    if not plural:
+        return re.search(rf'(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])', question) is not None
+    # the wider reading for what a reader may not read: a hyphen, an underscore or a run of spaces is one space, and a plural is -s, -es, or -ies after a consonant and y
+    flat = lambda text: re.sub(r'[-_\s]+', ' ', text)
+    name, question = flat(name), flat(question)
+    stem = re.escape(name[:-1]) + '(?:y|ies)' if re.search(r'[^aeiou ]y$', name) else re.escape(name) + '(?:e?s)?'
+    return re.search(rf'(?<![a-z0-9]){stem}(?![a-z0-9])', question) is not None
 
 
 def terms(question: str, sc: dict) -> list[str]:

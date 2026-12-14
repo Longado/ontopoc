@@ -367,7 +367,6 @@ def _question_section(conn, gateway, user: dict | None, s: dict, editor: bool, k
     try:
         if wq.model_missing(gateway):
             return failed
-        ask_budget.take(conn, user)   # the person's hourly allowance, before the model is asked
         result = wq.ask(conn, gateway, user, _asked(s), 'steps', keep=False)
     except wq.QaRefused:
         return failed
@@ -384,10 +383,26 @@ def _question_section(conn, gateway, user: dict | None, s: dict, editor: bool, k
     return out
 
 
+def _model_missing(gateway):
+    from ontology_poc_generator.model_gateway import model_missing
+    return model_missing(gateway)
+
+
 def run(conn, gateway, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/report-templates/run {id}: the report for this person, each section answered under their own access, with what each read."""
     record = _found(conn, user, payload.get('id'))
     editor = _may_edit(user, record)
     kept = _kept_names(conn, user) if any('question' in s for s in record['spec']['sections']) else []
+    asking = [s for s in record['spec']['sections'] if 'question' in s and not _names_kept(s, kept)]
+    if asking and not _model_missing(gateway):   # the person's hourly allowance for every section that will ask, before any model call: past it the whole run is a 429
+        taken = 0
+        try:
+            for _ in asking:
+                ask_budget.take(conn, user)
+                taken += 1
+        except ask_budget.AskBudgetSpent:
+            for _ in range(taken):   # nothing was asked, so nothing is charged
+                ask_budget.give_back(conn, user)
+            raise
     sections = [_query_section(conn, user, s) if 'query' in s else _question_section(conn, gateway, user, s, editor, kept) for s in record['spec']['sections']]
     return {'template': {'id': record['id'], 'name': record['name'], 'version': record['version']}, 'read_at': _now(), 'sections': sections}
