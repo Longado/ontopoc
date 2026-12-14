@@ -171,7 +171,7 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
 
 def _form_line(value, label: str, most: int, required: bool = True) -> str:
     text = value.strip() if isinstance(value, str) else ''
-    if (required and not text) or len(text) > most or '\n' in text or (value is not None and not isinstance(value, str)):
+    if (required and not text) or len(text) > most or '\n' in text or '\r' in text or (value is not None and not isinstance(value, str)):
         raise TypeRefused(tr(f'{label}要写 {1 if required else 0} 到 {most} 个字，不能换行', f'{label} must be {1 if required else 0} to {most} characters, on one line'))
     return text
 
@@ -185,14 +185,14 @@ def check_form(raw, columns: list[str]) -> dict:
     if not isinstance(raw, dict) or set(raw) - set(FORM_KEYS):
         raise TypeRefused(tr('表单设置要写成 {groups, extra, submit_label, success_message}', 'The form settings must be {groups, extra, submit_label, success_message}'))
     out: dict = {}
-    groups = raw.get('groups') or []
+    groups = raw.get('groups', [])
     if not isinstance(groups, list) or len(groups) > MAX_FORM_GROUPS or not all(isinstance(g, dict) for g in groups):
         raise TypeRefused(tr(f'参数分组最多 {MAX_FORM_GROUPS} 组', f'At most {MAX_FORM_GROUPS} groups of parameters'))
     placed: set = set()
     clean = []
     for g in groups:
         title = _form_line(g.get('title'), tr('分组的标题', 'A group title'), MAX_FORM_TEXT)
-        cols = g.get('columns') or []
+        cols = g.get('columns', [])
         if not isinstance(cols, list) or not all(isinstance(c, str) for c in cols):
             raise TypeRefused(tr('分组里要列出参数的列', 'A group lists the columns of its parameters'))
         for c in cols:
@@ -201,14 +201,18 @@ def check_form(raw, columns: list[str]) -> dict:
             if c in placed:
                 raise TypeRefused(tr(f'“{c}”在两个分组里：一个参数只放进一组', f'"{c}" is in two groups: a parameter goes in one group only'))
             placed.add(c)
-        clean.append({'title': title, 'columns': list(cols), 'open': bool(g.get('open'))})
+        if not isinstance(g.get('open', False), bool):
+            raise TypeRefused(tr('分组的 open 要写 true 或 false', 'A group\'s open must be true or false'))
+        clean.append({'title': title, 'columns': list(cols), 'open': g.get('open', False)})
     if clean:
         out['groups'] = clean
-    extra = raw.get('extra') or []
+    extra = raw.get('extra', [])
     if not isinstance(extra, list) or len(extra) > MAX_FORM_EXTRA or not all(isinstance(e, dict) for e in extra):
         raise TypeRefused(tr(f'额外的参数最多 {MAX_FORM_EXTRA} 个', f'At most {MAX_FORM_EXTRA} extra parameters'))
     if extra:
-        out['extra'] = [{'label': _form_line(e.get('label'), tr('额外参数的名字', 'An extra parameter name'), MAX_FORM_TEXT), 'required': bool(e.get('required'))} for e in extra]
+        if not all(isinstance(e.get('required', False), bool) for e in extra):
+            raise TypeRefused(tr('额外参数的 required 要写 true 或 false', 'An extra parameter\'s required must be true or false'))
+        out['extra'] = [{'label': _form_line(e.get('label'), tr('额外参数的名字', 'An extra parameter name'), MAX_FORM_TEXT), 'required': e.get('required', False)} for e in extra]
     for key, label, most in (('submit_label', tr('提交按钮的字', 'The submit label'), MAX_FORM_TEXT), ('success_message', tr('成功提示', 'The success message'), MAX_FORM_MESSAGE)):
         text = _form_line(raw.get(key), label, most, required=False)
         if text:
