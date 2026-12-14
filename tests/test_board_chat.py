@@ -1,0 +1,237 @@
+"""A board made from the chat (board_chat): "make this a board" on a Q&A answer, refined over turns with the model's proposed changes (each shown, each
+accepted by the person), then saved by the person as an ordinary board.
+
+Walked through the real service on the planted tables with a fake model that replays recorded replies (no real model is called here). The first reply is the
+Q&A answer's query; the others are the board changes proposed in the next turns."""
+import json
+import sqlite3
+
+import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
+from ontology_poc_generator import model_text
+from ontology_poc_generator.recognition import ModelCompletion
+from tests.test_explorer import ORDERS, UseLayerCase
+
+START = '/api/workspace/dashboards/chat/start'
+PROPOSE = '/api/workspace/dashboards/chat/propose'
+APPLY = '/api/workspace/dashboards/chat/apply'
+QUESTION = '订单按状态各有多少？'
+BY_STATUS_TEXT = 'SELECT o.状态码, count(o) FROM (o:订单) GROUP BY o.状态码'
+MINE = 'KH026'
+
+
+class ChatModel:
+    """Replays its recorded replies in order (the last again once they run out) and keeps every request it was sent."""
+
+    def __init__(self, *replies):
+        self.replies, self.requests = list(replies), []
+
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None, **limits):
+        self.requests.append(json.loads(user_prompt))
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return ModelCompletion('test', 'test-model', reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False))
+
+
+ANSWER = {'reasoning': '按状态数订单', 'query': BY_STATUS_TEXT}
+ADD_AMOUNT = {'op': 'add_tile', 'kind': 'number', 'query': 'SELECT sum(o.金额) FROM (o:订单)', 'caption': '订单金额合计'}
+ADD_COUNT = {'op': 'add_tile', 'kind': 'number', 'query': 'SELECT count(o) FROM (o:订单)', 'caption': '订单总数'}
+AS_PIE = {'op': 'set_kind', 'tile': 'c1', 'kind': 'pie'}
+RENAME = {'op': 'rename_tile', 'tile': 'c1', 'caption': '各状态的订单'}
+RENAME_BOARD = {'op': 'rename_board', 'title': '订单概览'}
+REMOVE = {'op': 'remove_tile', 'tile': 'c2'}
+FILTER = {'op': 'filter', 'tile': 'c1', 'query': "SELECT o.状态码, count(o) FROM (o:订单) WHERE o.金额 > 50000 GROUP BY o.状态码"}
+
+
+def changes(*ops):
+    return {'changes': list(ops)}
+
+
+class BoardChatTests(UseLayerCase):
+    def asked(self, client):
+        status, body = client.post('/api/workspace/ask', {'question': QUESTION, 'writes': 'query'})
+        self.assertEqual((status, body['status']), (200, 'answered'), body)
+        return body['id']
+
+    def start(self, client, question_id, expect=200):
+        status, body = client.post(START, {'question_id': question_id})
+        self.assertEqual(status, expect, body)
+        return body
+
+    def propose(self, client, state, message, expect=200):
+        status, body = client.post(PROPOSE, {'spec': state['spec'], 'title': state['title'], 'marked': state['marked'], 'message': message})
+        self.assertEqual(status, expect, body)
+        return body
+
+    def accept(self, client, state, proposal, expect=200):
+        status, body = client.post(APPLY, {'spec': state['spec'], 'title': state['title'], 'marked': state['marked'], 'change': proposal['change']})
+        self.assertEqual(status, expect, body)
+        return body
+
+    def save(self, client, state):
+        status, saved = client.post('/api/workspace/dashboards', {'name': state['title'], 'spec': state['spec']})
+        self.assertEqual(status, 200, saved)
+        return saved
+
+    def count(self, out, table='dashboard'):
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            return conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_make_this_a_board_takes_the_answers_query_as_the_first_tile_with_its_sources_and_asks_the_model_nothing(self):
+        model = ChatModel(ANSWER)
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            question = self.asked(ann)
+            state = self.start(ann, question)
+            self.assertEqual(len(model.requests), 1)   # the Q&A's own call only
+            self.assertEqual(state['title'], QUESTION)   # the person's own words
+            (tile,) = state['tiles']
+            self.assertEqual((tile['title'], tile['drawn_as'], tile['model_written']), (QUESTION, 'bar', False))
+            self.assertEqual(tile['sources']['types'], ['订单'])
+            self.assertIn('状态码', tile['sources']['properties'])
+            self.assertIn('GROUP BY', tile['query_text'])
+            self.assertEqual(state['marked'], [])
+            self.assertEqual({c['title']: c['status'] for c in state['preview']['components']}, {QUESTION: 'ok'})
+            self.assertEqual(self.count(out), 0)   # nothing is saved before the person saves
+
+    def test_a_board_made_in_three_chat_turns_opens_on_the_boards_page_with_its_sources(self):
+        model = ChatModel(ANSWER, changes(ADD_AMOUNT, ADD_COUNT), changes(AS_PIE, RENAME, RENAME_BOARD))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))   # turn 1: the question, made a board
+            body = self.propose(ann, state, '再加订单金额合计和订单总数')   # turn 2
+            self.assertEqual([p['op'] for p in body['proposals']], ['add_tile', 'add_tile'])
+            self.assertEqual(body['refused'], [])
+            self.assertEqual(self.count(out), 0)
+            self.assertEqual(len(state['tiles']), 1)   # shown, not applied
+            for p in body['proposals']:   # the person accepts each one
+                state = self.accept(ann, state, p)
+            self.assertEqual([t['title'] for t in state['tiles']], [QUESTION, '订单金额合计', '订单总数'])
+            self.assertEqual([t['model_written'] for t in state['tiles']], [False, True, True])   # the model's captions keep the mark
+            body = self.propose(ann, state, '第一块改成饼图，改个名字，看板也起个名')   # turn 3
+            self.assertEqual([p['op'] for p in body['proposals']], ['set_kind', 'rename_tile', 'rename_board'])
+            self.assertEqual(len(model.requests), 3)   # one call per turn
+            for p in body['proposals']:
+                state = self.accept(ann, state, p)
+            self.assertEqual((state['title'], state['tiles'][0]['title'], state['tiles'][0]['drawn_as']), ('订单概览', '各状态的订单', 'pie'))
+            self.assertTrue(state['tiles'][0]['model_written'])
+            self.assertTrue(state['title_model_written'])
+            self.assertEqual(self.count(out), 0)
+            saved = self.save(ann, state)   # the person saves: the ordinary board
+            self.assertEqual(self.count(out), 1)
+            opened = ann.get(f'/api/workspace/dashboards/{saved["id"]}')[1]
+            self.assertEqual(opened['name'], '订单概览')
+            self.assertEqual([s['title'] for s in opened['sources']], ['各状态的订单', '订单金额合计', '订单总数'])
+            self.assertEqual([s['types'] for s in opened['sources']], [['订单']] * 3)
+            self.assertTrue(all(s['query_text'].startswith('SELECT') for s in opened['sources']))
+            data = ann.post('/api/workspace/dashboards/data', {'id': saved['id']})[1]
+            cards = {c['title']: c for c in data['components']}
+            self.assertEqual({c['status'] for c in cards.values()}, {'ok'})
+            self.assertEqual(cards['订单总数']['result']['value'], len(ORDERS))
+            self.assertEqual(cards['订单金额合计']['result']['value'], sum(float(r['金额']) for r in ORDERS))
+
+    def test_a_person_editing_a_title_takes_off_the_model_mark_and_a_filter_and_a_removal_are_proposals_too(self):
+        model = ChatModel(ANSWER, changes(ADD_COUNT, FILTER), changes(REMOVE))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '加订单总数，状态只看大额的')
+            self.assertEqual([p['op'] for p in body['proposals']], ['add_tile', 'filter'])
+            for p in body['proposals']:
+                state = self.accept(ann, state, p)
+            self.assertIn('50000', state['tiles'][0]['query_text'])
+            self.assertEqual([t['model_written'] for t in state['tiles']], [False, True])
+            edit = {'op': 'rename_tile', 'tile': 'c2', 'caption': '全部订单'}   # the person's own edit: no from_model
+            state = self.accept(ann, state, {'change': edit})
+            self.assertEqual([t['model_written'] for t in state['tiles']], [False, False])
+            self.assertEqual(state['marked'], [])
+            body = self.propose(ann, state, '去掉第二块')
+            state = self.accept(ann, state, body['proposals'][0])
+            self.assertEqual([t['id'] for t in state['tiles']], ['c1'])
+
+    def test_a_row_limited_person_makes_the_board_over_their_own_rows_only(self):
+        model = ChatModel(ANSWER, changes(ADD_COUNT), ANSWER, changes(ADD_COUNT))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            rules = [{'column': '客户编号', 'value': MINE, 'user_ids': [ids['ann']]}, {'column': '', 'value': '', 'user_ids': [ids['bob']]}]   # Ann reads one customer's orders, Bob all
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rules})[0], 200)
+            mine = [r for r in ORDERS if r['客户编号'] == MINE]
+            for person, rows in ((ann, mine), (bob, ORDERS)):
+                state = self.start(person, self.asked(person))
+                body = self.propose(person, state, '加订单总数')
+                state = self.accept(person, state, body['proposals'][0])
+                shown = {c['title']: c for c in state['preview']['components']}
+                self.assertEqual(shown['订单总数']['result']['value'], len(rows))
+                self.assertEqual(sum(g['value'] for g in shown[QUESTION]['result']['groups']), len(rows))
+                saved = self.save(person, state)
+                data = person.post('/api/workspace/dashboards/data', {'id': saved['id']})[1]
+                self.assertEqual({c['title']: c['result']['value'] for c in data['components'] if c['title'] == '订单总数'}, {'订单总数': len(rows)})   # worked out again when opened
+
+    def test_a_tile_over_a_column_the_person_cannot_read_is_refused_without_naming_it_in_the_chat_or_on_the_board(self):
+        model = ChatModel(ANSWER, changes(ADD_AMOUNT, ADD_COUNT), changes({**ADD_AMOUNT, 'caption': '金额合计'}))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['bob']]})[0], 200)   # Ann may not read 金额
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '加金额合计和订单总数')
+            self.assertEqual([p['op'] for p in body['proposals']], ['add_tile'])
+            self.assertEqual(body['proposals'][0]['caption'], '订单总数')
+            self.assertEqual(len(body['refused']), 1)
+            self.assertNotIn('金额', json.dumps(body, ensure_ascii=False))   # not the column, not the model's caption for it
+            self.assertNotIn('amount', json.dumps(body).lower())
+            # the same change posted straight to Apply is refused the same way, and says nothing of the column
+            status, refused = ann.post(APPLY, {'spec': state['spec'], 'title': state['title'], 'marked': [], 'change': {**ADD_AMOUNT, 'from_model': True}})
+            self.assertEqual(status, 400, refused)
+            self.assertNotIn('金额', json.dumps(refused, ensure_ascii=False))
+            # Bob may read it: the same proposal stands for him
+            state_bob = self.start(bob, self.asked(bob))
+            self.assertEqual(self.propose(bob, state_bob, '加金额合计')['refused'], [])
+
+    def test_a_viewer_and_a_token_cannot_make_a_board_from_the_chat(self):
+        model = ChatModel(ANSWER, changes(ADD_COUNT))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann, vera = team['ann'], team['vera']
+            state = self.start(ann, self.asked(ann))
+            for path, body in ((START, {'question_id': 1}), (PROPOSE, {'spec': state['spec'], 'title': 'x', 'marked': [], 'message': 'x'}),
+                               (APPLY, {'spec': state['spec'], 'title': 'x', 'marked': [], 'change': ADD_COUNT})):
+                self.assertEqual(vera.post(path, body)[0], 403, path)
+            self.assertEqual(len(model.requests), 1)
+            self.assertEqual(self.count(out), 0)
+
+    def test_another_persons_question_cannot_be_started_from_and_a_list_answer_says_why(self):
+        model = ChatModel(ANSWER)
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann, bob = team['ann'], team['bob']
+            question = self.asked(ann)
+            self.assertEqual(self.start(bob, question, expect=404)['error'], '没有这条问题')
+            self.assertEqual(self.start(ann, 99999, expect=404)['error'], '没有这条问题')
+            self.assertEqual(ann.post(START, {})[0], 400)
+
+    def test_the_check_d1_lists_the_three_doors(self):
+        model = ChatModel(ANSWER, changes(ADD_COUNT))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '加订单总数')
+            self.accept(ann, state, body['proposals'][0])
+            seen = {w for e, w, _ in model_text.SEEN_ALLOWED if e == 'http'}
+            self.assertTrue({f'POST {START}', f'POST {PROPOSE}', f'POST {APPLY}'} <= seen, seen)
