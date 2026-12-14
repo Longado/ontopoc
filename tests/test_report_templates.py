@@ -446,7 +446,7 @@ class RoundFourTests(ReportCase):
         with self.service(gateway=model) as (base, out):
             team, users = self.team(base)
             ann, bob, admin = team['ann'], team['bob'], team['admin']
-            made = self.make(bob, sections=[{'heading': 'A', 'question': '订单的金额是多少？'}])
+            made = self.make(ann, sections=[{'heading': 'A', 'question': '订单的金额是多少？'}])   # Ann's template, run by Bob: not his words
             draft = {'type': 'customer', 'english_name': 'amt', 'name': '金额', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count'}
             status, body = ann.post('/api/workspace/types/derived', draft)
             self.assertEqual(status, 200, body)

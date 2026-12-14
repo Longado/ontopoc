@@ -393,7 +393,10 @@ def run(conn, gateway, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/report-templates/run {id}: the report for this person, each section answered under their own access, with what each read."""
     record = _found(conn, user, payload.get('id'))
     editor = _may_edit(user, record)
-    kept = _kept_names(conn, user) if any('question' in s for s in record['spec']['sections']) else []
+    # What is kept from the reader is held against the author's words only when the reader did not write them. Whoever may change a template wrote its text and is
+    # shown it, and a section is asked within their own visible scope anyway; closing a section for them would tell them, for free, which names are kept from them
+    # (an unknown name spends an ask, a kept one does not). For anyone else the text is not theirs to choose, so closing it tells them nothing they could probe.
+    kept = _kept_names(conn, user) if not editor and any('question' in s for s in record['spec']['sections']) else []
     asking = [s for s in record['spec']['sections'] if 'question' in s and not _names_kept(s, kept)]
     if asking and not _model_missing(gateway):   # the person's hourly allowance for every section that will ask, before any model call: past it the whole run is a 429
         taken = 0
