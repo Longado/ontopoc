@@ -1377,7 +1377,7 @@ def _types_read(row: dict, conn=None) -> list[str]:
     if row['element_id'].startswith(PROFILE_PREFIX):   # an agent profile (agent_profiles): the types its scope names
         return [type_id(t) for t in content['scope']['types']]
     if row['element_id'].startswith('skill:'):   # a library skill (skill_library): its script reads, per run, what the runner may read; confirming it quotes no count
-        return []
+        return list(dict.fromkeys(type_id(t) for t in _function_types({'inputs': (content.get('script') or {}).get('inputs') or []})))
     if row['element_id'].startswith('function:'):   # a published function (published_functions): the types its inputs read
         return list(dict.fromkeys(type_id(t) for t in _function_types(content)))
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map

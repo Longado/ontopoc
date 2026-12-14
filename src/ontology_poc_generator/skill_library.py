@@ -196,7 +196,7 @@ def _folder(value) -> dict:
         _refuse('files 写成 {path, text} 的列表，要有 SKILL.md', 'files is a list of {path, text}, with a SKILL.md')
     entries = []
     for f in value:
-        skill_import._path(f['path'])
+        _converted(skill_import._path, f['path'])
         entries.append((f['path'], f['text'].encode('utf-8')))
     if sum(len(b) for _, b in entries) > skill_import.MAX_ARCHIVE_BYTES:
         _refuse(f'技能最多 {skill_import.MAX_ARCHIVE_BYTES // 1024} KB', f'A skill may be at most {skill_import.MAX_ARCHIVE_BYTES // 1024} KB')
@@ -278,6 +278,8 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     policy = given.get('policy', 'off')
     if policy not in POLICIES:
         _refuse(f'policy 写 {"、".join(POLICIES)} 之一', f'policy is one of {", ".join(POLICIES)}')
+    if scope == 'personal' and policy == 'ask':
+        _refuse('个人技能的脚本不能设为 ask：没有第二个人能看到它，要么 off，要么 allowed', 'A personal skill\'s script cannot be set to ask: no second person may see it, so it is off or allowed', 400, 'personal_ask')
     if script is None and policy != 'off':
         _refuse('没有脚本的技能，policy 只能是 off', 'A skill with no script has the policy off')
     out = {'kind': KIND, 'name': folder['name'], 'description': folder['description'], 'scope': scope, 'files': folder['files'], 'policy': policy}
@@ -314,6 +316,10 @@ def propose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse('写技能要搭建者', 'Writing a skill needs a builder', 403)
     if not isinstance(payload, dict):
         _refuse('要写成一个对象', 'Send an object')
+    if payload.get('scope', 'space') == 'space':
+        verdict = rights.may(conn, user, 'edit_profiles')   # as an edit of one: the person's custom role
+        if not verdict.ok:
+            raise SkillRefused(verdict.text, 403, verdict.code)
     with published_functions._writing(conn):
         content = _check(conn, user, payload)
         element = element_of(content['scope'], content['name'], content.get('owner'))
@@ -699,7 +705,8 @@ def _claim(conn, user: dict | None, row: dict, content: dict, given) -> dict:
         _refuse(f'这个申请现在是“{rec["state"]}”，不能运行：要先等另一位批准，且一次批准只运行一次', f'This request is {rec["state"]}, so it cannot run: another person must approve it first, and one approval is for one run', 409, 'not_approved')
     if rec['script_sha256'] != _script_sha256(content['script']):
         _refuse('技能的脚本在批准之后改过了，批准只对当时的脚本有效，请重新申请', 'The skill\'s script changed after the approval, which was for the script as it was: ask again', 409, 'changed')
-    conn.execute("UPDATE skill_run SET state = 'running' WHERE id = ?", (rec['id'],))
+    if conn.execute("UPDATE skill_run SET state = 'running' WHERE id = ? AND state = 'approved'", (rec['id'],)).rowcount != 1:   # the one claim: a second run of the same approval finds it gone
+        _refuse('这次批准已经被用过了', 'This approval was already used', 409, 'not_approved')
     return _record(conn, rec['id'])
 
 
@@ -722,6 +729,8 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         rec = _record(conn, payload.get('request'))
         if rec is None:
             _refuse('没有这个申请', 'There is no such request', 404, 'no_request')
+        if rec['scope'] == 'personal':   # a personal skill's runs are its owner's: nobody else decides on them or sees them
+            _refuse('没有这个申请', 'There is no such request', 404, 'no_request')
         if rec['state'] != 'waiting':
             _refuse(f'这个申请已经是“{rec["state"]}”', f'This request is already {rec["state"]}', 409, 'decided')
         if rec['requester_user_id'] is not None and rec['requester_user_id'] == _me(user):
@@ -734,7 +743,10 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
 
 
 def _seen_record(rec: dict, user: dict | None) -> bool:
-    """A run record is its requester's; a builder at the page also reads one that waits for a decision (what they decide on), an admin every one."""
+    """A run record is its requester's. A builder at the page also reads one of a space skill that waits for a decision (what they decide on), an admin every one of
+    a space skill. A personal skill's runs are its owner's alone, an admin's too not."""
+    if rec['scope'] == 'personal':
+        return rec['requester_user_id'] == _me(user)
     if user is None or user.get('role') == 'admin':
         return True
     return rec['requester_user_id'] == _me(user) or (_builder(user) and not _token(user) and rec['state'] in ('waiting', 'approved', 'rejected'))
@@ -773,7 +785,7 @@ def waiting_cards(conn, user: dict | None) -> list[dict]:
     if not _table(conn) or not _builder(user) or _token(user):
         return []
     out = []
-    found = conn.execute("SELECT * FROM skill_run WHERE state = 'waiting' ORDER BY id")
+    found = conn.execute("SELECT * FROM skill_run WHERE state = 'waiting' AND scope = 'space' ORDER BY id")
     names = [c[0] for c in found.description]
     for r in found.fetchall():
         rec = dict(zip(names, r))

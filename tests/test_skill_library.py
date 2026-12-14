@@ -358,3 +358,85 @@ class ScriptWritingTests(SkillCase):
             self.make(ann, 404, script={**SCRIPT, 'inputs': [{'name': 'x', 'type': 'no_such_type'}]}, policy='off')
             made = self.make(ann, script=SCRIPT, policy='ask')
             self.assertEqual((made['policy'], made['script']['code']), ('ask', CODE))
+
+
+class ReviewFixTests(SkillCase):
+    """The review of the first build (Antigravity, 2026-12-14): each item a test that failed before its fix."""
+
+    def test_the_types_a_script_reads_are_the_types_the_gates_see(self):
+        from ontology_poc_generator.object_types import _types_read, element_row
+        from ontology_poc_generator.workspace_store import open_workspace
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.make(team['ann'], script=SCRIPT, policy='off')
+            conn = open_workspace(out / 'workspace.sqlite')
+            try:
+                self.assertEqual(_types_read(element_row(conn, 'skill:order-desk-tone'), conn), ['objtype:order'])
+            finally:
+                conn.close()
+
+    def test_two_runs_at_once_cannot_both_use_one_approval(self):
+        import threading
+        from tests.test_access import Client
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.publish(team['bob'], self.make(team['ann'], script=SCRIPT, policy='ask'))   # the sandbox is off: a claimed run then fails, which is enough to tell who got the claim
+            number = self.ok(team['ann'].post(f'{URL}/run', {'skill': 'order-desk-tone'}))['record']['id']
+            self.ok(team['bob'].post(f'{URL}/decide', {'request': number, 'decision': 'approve'}))
+            clients = []
+            for _ in range(4):
+                c = Client(base)
+                clients.append(c)
+            answers = []
+
+            def go(client):
+                answers.append(client.post(f'{URL}/run', {'skill': 'order-desk-tone', 'request': number}))
+            for c in clients:   # separate sessions of Ann: log in as her with the password the harness gave
+                c.cookie, c.cookie_name = team['ann'].cookie, team['ann'].cookie_name
+            threads = [threading.Thread(target=go, args=(c,)) for c in clients]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            codes = sorted(body.get('code') for _, body in answers)
+            self.assertEqual(codes.count('not_approved'), 3, answers)   # exactly one took the approval
+
+    def test_a_personal_skill_may_not_ask_and_is_never_decided_on(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.make(team['ann'], 400, scope='personal', script=SCRIPT, policy='ask')
+            self.make(team['ann'], scope='personal', script=SCRIPT, policy='allowed')
+
+    def test_a_personal_skill_and_its_runs_are_its_owners_even_for_an_admin(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            self.make(ann, scope='personal', script=SCRIPT, policy='allowed')
+            self.ok(ann.post(f'{URL}/run', {'skill': '~order-desk-tone'}), 409)   # the sandbox is off here: the attempt is kept, failed
+            mine = self.ok(ann.get(f'{URL}/runs'))['runs']
+            self.assertEqual(len(mine), 1)
+            number = mine[0]['id']
+            for who in (admin, bob):
+                self.assertEqual(self.ok(who.get(f'{URL}/runs'))['runs'], [])
+                self.ok(who.get(f'{URL}/runs/{number}'), 404)
+                self.ok(who.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 404)
+            self.ok(ann.get(f'{URL}/runs/{number}'))
+            self.assertFalse([i for i in self.ok(admin.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run'])
+
+    def test_personal_ids_are_not_tracked_and_space_ids_are(self):
+        from ontology_poc_generator.workspace_store import tracked
+        self.assertTrue(tracked('skill:tone'))
+        self.assertFalse(tracked('skill:u7:tone'))
+
+    def test_a_bad_path_in_a_skill_is_a_400_not_a_crash(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.make(team['ann'], 400, files=[{'path': 'SKILL.md', 'text': TONE}, {'path': '../x.md', 'text': 'x'}])
+
+    def test_putting_a_space_skill_forward_needs_the_right_to_edit_profiles(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            role = self.ok(admin.post('/api/users/roles', {'name': 'No profiles', 'base': 'builder', 'caps': [c for c in self.ok(admin.get('/api/users/roles'))['caps']['builder'] if c != 'edit_profiles']}))['role']
+            self.ok(admin.post('/api/users/update', {'id': self.user_id(admin, 'ann'), 'custom_role': role['id']}))
+            self.make(team['ann'], 403)

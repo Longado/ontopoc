@@ -617,6 +617,8 @@ def tracked(element_id: str) -> bool:
     (relation:<run>:<name>) share a prefix with the workspace's (relation:<English name>) and are not covered."""
     if element_id.startswith('relation:'):
         return ':' not in element_id[len('relation:'):]
+    if element_id.startswith('skill:'):   # a library skill is tracked; a personal one (skill:u<owner>:<name>) is its owner's alone, confirmed by no one
+        return ':' not in element_id[len('skill:'):]
     return element_id.startswith(TRACKED)
 CONTENT_WRITES = ('proposed', 'checked', 'edited')   # the log lines of a write that put a definition's content forward or changed it
 SINCE = ('confirmed', 'restored')   # the log lines after which a definition is again what a second person confirmed
