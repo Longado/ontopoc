@@ -21,7 +21,7 @@ import { State } from "./TypesPage.jsx";
 import { formatDate, useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { answerFromDocuments } from "./documentModel.js";
-import { pickable, profileLine } from "./profileModel.js";
+import { followUpsOf, functionLine, hintFor, modelMark, pickable, presetsOf, profileLine } from "./profileModel.js";
 import { linkLine } from "./linkModel.js";
 import { isFromOutside, outsideView } from "./outsideModel.js";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -125,6 +125,7 @@ export function Answer({ record }) {
       <div className="big">{then && <span className="small muted">{t("ask.answer.then")} </span>}{view.big}</div>
       {numberSource(record, record.answer?.total ?? record.answer?.measure?.value) && <p className="muted small step-source">{t("ask.steps.from", { step: numberSource(record, record.answer?.total ?? record.answer?.measure?.value).step })}</p>}
       {view.note && <p className="muted">{view.note}</p>}
+      {functionLine(record) && <p className="muted small function-line">{functionLine(record)}</p>}
       {carriedNote(record) && <p className="muted small">{carriedNote(record)}</p>}
       {view.note && reasonSource(record, "above") && <p className="muted small">{reasonSource(record, "above")}</p>}
       {beside && (
@@ -474,7 +475,10 @@ function FollowUps({ list, onAsk, disabled }) {
   return (
     <div className="followups">
       <span className="muted small">{t("ask.chat.followUp")}</span>
-      <div className="chips">{list.map((q) => <button key={q} className="chip" disabled={disabled} onClick={() => onAsk(q)}>{q}</button>)}</div>
+      <div className="chips">{list.map((item) => {
+        const q = typeof item === "string" ? item : item.text;   // a code-made suggestion is text; the model's carries its mark
+        return <button key={q} className="chip" disabled={disabled} title={item.model ? modelMark(true) : undefined} onClick={() => onAsk(q)}>{q}{item.model && <span className="chip-mark small muted"> · {modelMark(true)}</span>}</button>;
+      })}</div>
     </div>
   );
 }
@@ -492,7 +496,7 @@ function SavedTurn({ turn, mayBuild, onEdit, followUps, onAsk, last, onLoaded })
   return (
     <>
       <UserBubble text={r.question} />
-      <AssistantMsg><AnswerCard record={r} mayBuild={mayBuild} onEdit={onEdit} /><FollowUps list={last && !isAnswer(r) && !answerFromDocuments(r) ? followUps : []} onAsk={onAsk} /></AssistantMsg>
+      <AssistantMsg><AnswerCard record={r} mayBuild={mayBuild} onEdit={onEdit} /><FollowUps list={last && !isAnswer(r) && !answerFromDocuments(r) ? followUps : last ? followUpsOf(r) : []} onAsk={onAsk} /></AssistantMsg>
     </>
   );
 }
@@ -529,6 +533,7 @@ function TurnView({ turn, mayBuild, admin, onEdit, followUps, onAsk, busy, last,
           {(turn.causes ?? []).map((c) => <p className="warn" key={c}>{c}</p>)}
           <AnswerCard record={r} mayBuild={mayBuild} onEdit={onEdit} />
           {last && unanswered && turn.kind === "ask" && <FollowUps list={followUps} onAsk={onAsk} disabled={busy} />}
+          {last && !unanswered && turn.kind === "ask" && <FollowUps list={followUpsOf(r)} onAsk={onAsk} disabled={busy} />}
         </AssistantMsg>
       )}
     </>
@@ -699,8 +704,16 @@ function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQue
     else onSend(mode, text);
   };
   const empty = textOptional(mode) ? false : !value.trim();
+  const presets = mode === "ask" ? presetsOf(profiles, profile) : [];   // the questions the picked agent offers, each with what to change in it
+  const hint = hintFor(presets, text);
   return (
     <form className="composer" onSubmit={submit}>
+      {presets.length > 0 && (
+        <div className="presets" role="group" aria-label={t("profiles.presets.aria")}>
+          {presets.map((p) => <button type="button" key={p.question} className="chip" disabled={busy} title={p.hint || undefined} onClick={() => setText(p.question)}>{p.question}</button>)}
+        </div>
+      )}
+      {hint && <p className="preset-hint muted small">{t("profiles.presets.hint", { hint })}</p>}
       {names.length > 0 && (
         <div className="composer-params" role="group" aria-label={t("ask.query.params")}>
           {names.map((n) => (

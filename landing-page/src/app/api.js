@@ -404,6 +404,7 @@ export const updateFunction = (fields) => send("/api/workspace/functions/update"
 export const publishFunction = (fn) => send("/api/workspace/functions/confirm", { id: fn.id, version: fn.version });
 export const debugFunction = (id) => send("/api/workspace/functions/debug", { id });
 export const callFunction = (id) => send("/api/workspace/functions/call", { function: id });
+export const getPublishedFunctions = () => request("/api/workspace/functions");   // the functions a profile may grant (the ones published now); profileModel.grantSet
 export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
 export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
 export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });

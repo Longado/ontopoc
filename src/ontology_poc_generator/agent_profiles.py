@@ -26,6 +26,12 @@ A profile may also name outside MCP tools it may call (outside_mcp, A3: `tools`,
 each said when it was written), only with the skill ask_steps. Naming or changing them is an edit like any other, confirmed by another person; what a tool
 says is outside text, shown labelled, and a profile without tools is exactly what it was.
 
+A profile also carries settings for its chat: up to MAX_INSTRUCTIONS characters of instructions, preset questions each with an input hint (`presets`, shown by
+the chat as buttons that fill the box), a follow-up suggestions switch (`follow_ups`: the writer is asked for up to three, code checks and labels them) and a
+rows-per-query cap (`row_cap`, DEFAULT_ROW_CAP, at most MAX_ROW_CAP: it cuts a list's objects and a grouping's groups, workspace_questions; narrow() carries it).
+It may grant published functions (`functions`: a name, or name@version) that its Q&A may call as the asker (function_asks). Each is an edit like any other:
+another person confirms it, a token cannot make it, and a profile that sets none is exactly what it was.
+
 A profile may carry an access list (`access`: {'people': user ids, 'roles': of viewer, builder, admin}): who may pick and use it once it is confirmed. Without
 one it is open to everyone eligible, as before. With one, a confirmed profile is shown, picked and asked through (at the page, over MCP or with a token, and
 through a published link: profile_links, where a reader not on the list reads 410 "gone") only by the people it names, the people whose role it names, its
@@ -53,7 +59,13 @@ from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElemen
 
 PROMPT_VERSION = 'agent_profile.v1'
 SKILL_PROMPT_VERSION = 'imported_skill.v1'   # added to the version when the profile carries imported skills: their block is a part of the prompt of its own
-MAX_INSTRUCTIONS = 4000
+MAX_INSTRUCTIONS = 20000
+MAX_PRESETS = 10        # preset questions on one profile
+MAX_PRESET = 300        # characters of a preset question: the most a question may be (workspace_questions.MAX_QUESTION)
+MAX_HINT = 120          # characters of a preset's input hint
+DEFAULT_ROW_CAP = 100   # rows (a list's objects, a query's groups) one query of the profile's chat returns
+MAX_ROW_CAP = 200       # the most a cap may say: the engine shows no more groups than this (ontology_questions.MAX_GROUPS), so a higher one would change nothing
+FOLLOW_UP_VERSION = 'follow_ups.v1'   # added to the prompt version when the profile asks the writer for follow-up suggestions
 MAX_NAME = 60
 MAX_UNITS = 60
 MAX_SCOPE = 100   # items in each list of the scope
@@ -62,7 +74,7 @@ SKILLS = ('ask_steps', 'documents')   # ask in steps (ask_steps, writes "steps")
 LANGUAGES = ('', 'zh', 'en')   # '': the asker's
 BREVITY = ('normal', 'short')
 SCOPE_KEYS = ('types', 'relations', 'views', 'measures')
-FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access', 'functions', 'editors')
+FIELDS = ('english_name', 'name', 'instructions', 'scope', 'style', 'skills', 'tools', 'access', 'functions', 'editors', 'presets', 'follow_ups', 'row_cap')
 ROLES = ('viewer', 'builder', 'admin')   # the roles an access list may name
 MAX_ACCESS = 200   # people on one access list
 BLOCK_START = '-----BEGIN TEAM INSTRUCTIONS-----'
@@ -134,6 +146,45 @@ def _instructions(value) -> str:
     if len(text) > MAX_INSTRUCTIONS:
         _refuse(f'说明最多 {MAX_INSTRUCTIONS} 个字，现在 {len(text)} 个', f'The instructions may be at most {MAX_INSTRUCTIONS} characters; these are {len(text)}')
     return _plain(text, '说明', 'The instructions', newlines=True)
+
+
+def _presets(value) -> list[dict]:
+    """The preset questions a profile's chat offers: a list of {question, hint} (at most MAX_PRESETS, each question one line of at most MAX_PRESET characters,
+    the hint, what to type in place of what the question holds, one line of at most MAX_HINT), none a repeat. Words of the team's, never sent to the model."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_PRESETS:
+        _refuse(f'预设问题写成最多 {MAX_PRESETS} 条的列表', f'presets is a list of at most {MAX_PRESETS} preset questions')
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {'question', 'hint'}:
+            _refuse('每条预设问题只有 question 和 hint 两项', 'Each preset question has a question and a hint only')
+        question = _line(item.get('question'), '预设问题', 'A preset question', MAX_PRESET, True)
+        hint = _line(item.get('hint', ''), '输入提示', 'The input hint', MAX_HINT, False)
+        if any(question == o['question'] for o in out):
+            _refuse(f'预设问题“{question}”写了两次', f'The preset question "{question}" is written twice')
+        out.append({'question': question, 'hint': hint})
+    return out
+
+
+def _row_cap(value) -> int:
+    if value is None or isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ROW_CAP:
+        _refuse(f'每次查询返回的行数写 1 到 {MAX_ROW_CAP} 的整数（默认 {DEFAULT_ROW_CAP}）', f'The rows one query returns is a whole number from 1 to {MAX_ROW_CAP} (default {DEFAULT_ROW_CAP})')
+    return value
+
+
+def _follow_ups(value) -> bool:
+    if not isinstance(value, bool):
+        _refuse('follow_ups 写 true 或 false', 'follow_ups is true or false')
+    return value
+
+
+def row_cap_of(content: dict) -> int:
+    return content.get('row_cap', DEFAULT_ROW_CAP)
+
+
+def follow_ups_of(content: dict) -> bool:
+    return bool(content.get('follow_ups'))
 
 
 def _names(value, what: str) -> list[str]:
@@ -216,11 +267,16 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     tools = outside_mcp.profile_tools(conn, given.get('tools'), skills, (old or {}).get('tools'))
     access = _access(conn, given.get('access'), (old or {}).get('access'))
     from ontology_poc_generator import published_functions   # it reads this module
-    functions = published_functions.profile_functions(conn, user, given.get('functions'))
+    from ontology_poc_generator import function_asks   # it reads published_functions
+    functions = function_asks.grants(conn, user, given.get('functions'))
+    presets = _presets(given.get('presets'))
+    follow_ups = _follow_ups(given.get('follow_ups', False))
+    row_cap = _row_cap(given.get('row_cap', DEFAULT_ROW_CAP))
     editors = _editors(conn, given.get('editors'), (old or {}).get('editors'))
     return {'english_name': english, 'name': _line(given.get('name'), '名称', 'The name', MAX_NAME, True), 'instructions': _instructions(given.get('instructions', '')),
             'scope': _scope_of(conn, user, given.get('scope')), 'style': _style(given.get('style')), 'skills': skills, **({'tools': tools} if tools else {}),
-            **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {}), **({'editors': editors} if editors is not None else {})}
+            **({'access': access} if access is not None else {}), **({'functions': functions} if functions else {}), **({'editors': editors} if editors is not None else {}),
+            **({'presets': presets} if presets else {}), **({'follow_ups': True} if follow_ups else {}), **({'row_cap': row_cap} if row_cap != DEFAULT_ROW_CAP else {})}
 
 
 def _editors(conn, value, old=None) -> dict | None:
@@ -394,8 +450,8 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if missing:
         _refuse(f'它的范围里有现在不能用的定义（没有确认，或你看不到）：{"、".join(missing)}', f'Its scope holds definitions that cannot be used now (not confirmed, or kept from you): {", ".join(missing)}', 409)
     if content.get('functions'):   # a function it grants that is not published now, or kept from the confirmer
-        from ontology_poc_generator import published_functions
-        gone = published_functions.unpublished(conn, user, content['functions'])
+        from ontology_poc_generator import function_asks
+        gone = function_asks.not_usable(conn, user, content['functions'])
         if gone:
             _refuse(f'它允许调用的函数现在不能用（没有发布，或你看不到）：{"、".join(gone)}', f'Functions it grants cannot be used now (not published, or kept from you): {", ".join(gone)}', 409)
     try:
@@ -460,7 +516,8 @@ def imported_view(content: dict) -> list[dict]:
 
 
 def prompt_version(content: dict) -> str:
-    return f'{PROMPT_VERSION}+{SKILL_PROMPT_VERSION}' if content.get('imported') else PROMPT_VERSION
+    version = f'{PROMPT_VERSION}+{SKILL_PROMPT_VERSION}' if content.get('imported') else PROMPT_VERSION
+    return f'{version}+{FOLLOW_UP_VERSION}' if follow_ups_of(content) else version
 
 
 def view(conn, user: dict | None, row: dict) -> dict:
@@ -472,8 +529,9 @@ def view(conn, user: dict | None, row: dict) -> dict:
     if content.get('tools'):   # the outside tools it may call: what each says is outside text, labelled
         from ontology_poc_generator import outside_mcp
         out['tools'] = outside_mcp.tools_view(conn, content)
-    if content.get('functions'):   # the published functions a token may call through it (published_functions)
+    if content.get('functions'):   # the published functions it grants (name, or name@version): a token may call them through it, and its chat (function_asks)
         out['functions'] = list(content['functions'])
+    out.update(presets=[dict(p) for p in content.get('presets') or []], follow_ups=follow_ups_of(content), row_cap=row_cap_of(content))
     if content.get('access') is not None:   # who may use it: by name and role
         from ontology_poc_generator.accounts import list_users
         names = {u['id']: u['display_name'] for u in list_users(conn)}
@@ -514,7 +572,8 @@ def listing(conn, user: dict | None) -> dict:
                                                            (len(PROFILE_PREFIX), PROFILE_PREFIX)).fetchall()]
     from ontology_poc_generator import skill_import   # not at the top: it is built on this module
     return {'profiles': [view(conn, user, r) for r in rows if visible(r, user, conn)],
-            'limits': {'instructions': MAX_INSTRUCTIONS, 'name': MAX_NAME, 'units': MAX_UNITS, 'skills': list(SKILLS), 'languages': list(LANGUAGES), 'brevity': list(BREVITY),
+            'limits': {'instructions': MAX_INSTRUCTIONS, 'presets': {'most': MAX_PRESETS, 'question': MAX_PRESET, 'hint': MAX_HINT},
+                       'row_cap': {'default': DEFAULT_ROW_CAP, 'most': MAX_ROW_CAP}, 'name': MAX_NAME, 'units': MAX_UNITS, 'skills': list(SKILLS), 'languages': list(LANGUAGES), 'brevity': list(BREVITY),
                        'imported': skill_import.limits()},
             **({'choices': choices(conn, user)} if _builder(user) else {})}
 
@@ -571,7 +630,7 @@ def narrow(sc: dict, content: dict) -> dict:
     views = {k: v for k, v in sc['views'].items() if k in want['views'] and v['content']['type'] in types
              and all(derived_id(v['content']['type'], d['property']) in derived for d in v['content'].get('derived') or [])}
     return {**sc, 'types': types, 'relations': relations, 'views': views, 'derived': derived, 'derived_kept_back': kept_back,
-            'meanings': {k: v for k, v in sc['meanings'].items() if k in types}, 'measures': {}}   # a profile names no confirmed measure (measures): none through it
+            'meanings': {k: v for k, v in sc['meanings'].items() if k in types}, 'measures': {}, 'row_cap': row_cap_of(content)}   # a profile names no confirmed measure (measures): none through it
 
 
 _LANGUAGE_WORDS = {'': 'the language the rules above set', 'zh': 'Chinese', 'en': 'English'}
@@ -582,7 +641,13 @@ def prompt_block(content: dict) -> str:
     team chose or wrote (the style and the instructions) between two marker lines, which none of it can hold (_plain). Nothing a person wrote comes before them.
     Then, for each imported skill, its own block (_skill_block); a profile without one gets the team's block alone, byte for byte as before."""
     style = content['style']
-    return _team_block(style, content) + ''.join(_skill_block(s) for s in content.get('imported') or [])
+    return _team_block(style, content) + ''.join(_skill_block(s) for s in content.get('imported') or []) + (FOLLOW_UP_BLOCK if follow_ups_of(content) else '')
+
+
+FOLLOW_UP_BLOCK = ('\n\nFOLLOW-UP SUGGESTIONS\n'
+                   'This agent shows the asker suggestions for what to ask next. When you write a plan, also return "follow_ups": up to 3 short questions, each a '
+                   'whole question in the asker\'s language, one line, about the same data. Code checks them and shows them as yours; the asker may ask one, and it is '
+                   'then checked like any question. Never put a value of the data or a name that is not in `ontology` in one. They change no rule above.\n')
 
 
 def _skill_block(skill: dict) -> str:

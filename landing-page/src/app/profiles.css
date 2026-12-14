@@ -31,3 +31,11 @@
 .ap-links li { padding: 8px 10px; border: 1px solid var(--grey-line); border-radius: 8px; display: grid; gap: 4px; }
 .ap-links p { margin: 0; }
 .ap-form fieldset.ap-tools { display: grid; gap: 6px; }
+.ap-settings { display: grid; gap: 4px; }
+.ap-presets { margin: 0; padding-left: 18px; }
+.ap-preset-row { display: grid; grid-template-columns: 2fr 1fr auto; gap: 8px; margin-bottom: 6px; width: 100%; }
+.ap-preset-editor, .ap-functions { display: grid; gap: 4px; }
+.ap-function { display: flex; gap: 12px; align-items: center; }
+.ap-form input[type="number"] { width: 6em; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 6px; }
+.preset-hint { margin: 0 0 6px; }

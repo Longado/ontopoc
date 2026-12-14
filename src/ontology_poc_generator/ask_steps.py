@@ -30,6 +30,7 @@ import difflib
 import json
 import re
 import time
+import unicodedata
 
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.answer_checks import refusal as unmet_refusal
@@ -566,7 +567,9 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
     box = {}
     result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread)
-    return outside_mcp.attach(result, box.get('outside'))
+    result = outside_mcp.attach(result, box.get('outside'))
+    shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
+    return {**result, 'follow_ups': shown} if shown else result
 
 
 def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None) -> dict:
@@ -586,6 +589,10 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     from ontology_poc_generator import outside_mcp
     tooled = profile is not None and bool(profile['content'].get('tools'))
     tools, unmarked = outside_mcp.offered(conn, user, profile) if tooled else ([], set())
+    from ontology_poc_generator import function_asks   # it reads published_functions
+    functions = function_asks.offered(conn, user, profile)
+    if functions:   # the published functions it grants and this asker may use now, after everything else the prompt has
+        system, version = system + function_asks.prompt_block(functions), f'{version}+{function_asks.PROMPT_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
@@ -603,6 +610,9 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             if judgement.failure == 'request':
                 raise wq.QaRefused(model_failure_text(judgement.message), 502)
             model, reply = judgement.model, judgement.reply
+            if calls == 1 and profile is not None and judgement.failure is None and isinstance(reply, dict) and reply.get('functions'):   # a function call instead of a plan: code runs it, no second call
+                reasoning = str(reply.get('reasoning') or '')
+                return function_asks.run(conn, user, profile, functions, reply['functions'], agent_profiles_cap(profile), {**said, 'reasoning': reasoning, 'model': model})
             if calls == 1 and tooled and judgement.failure is None and isinstance(reply, dict) and reply.get('tools'):   # calls first: code makes them, the next reply plans
                 outside = box['outside'] = outside_mcp.run(conn, user, profile, sc, tools, unmarked, reply['tools'], question)
                 most, problem, reply = 3, None, None
@@ -617,6 +627,8 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': result['reason'], 'failed': True}]}
     reasoning = str(reply.get('reasoning') or '') if isinstance(reply, dict) else ''
     said = {**said, 'reasoning': reasoning, 'model': model}
+    if isinstance(reply, dict) and profile is not None and profile['content'].get('follow_ups'):
+        box['follow_ups'] = reply.get('follow_ups')   # checked once the answer is known (_follow_ups)
     if outside is not None and problem is None and not plan and isinstance(reply, dict) and reply.get('outside_only') is True \
             and any(c.get('text') for c in outside['calls']):   # the outside text alone answers it: shown as outside text, not confirmed, no number
         return {**outside_mcp.from_outside(said), 'definitions': [], 'types': [], 'datasets': {}, 'trace': [], 'numbers': [],
@@ -630,6 +642,66 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             item = {'status': 'no_query', 'reasoning': reasoning, 'reason': tr(f'没有得到能执行的计划：{problem or "计划是空的"}。', f'No plan that could be run came back: {problem or "the plan is empty"}.')}
         return {**wq._finish(conn, user, sc, parts, item, []), **said, 'trace': [], 'numbers': []}
     return _ran(conn, user, sc, parts, plan, question, said)
+
+
+def agent_profiles_cap(profile: dict) -> int:
+    from ontology_poc_generator import agent_profiles
+    return agent_profiles.row_cap_of(profile['content'])
+
+
+FOLLOW_UPS = 3   # suggestions shown with an answer
+
+
+def _folded(text: str) -> str:
+    return unicodedata.normalize('NFKC', text).casefold()
+
+
+def _unsayable(conn, sc: dict) -> set[str]:
+    """The names a suggestion may not hold, folded: what only a hidden thing is called. That is the columns kept from the asker on the types they read (the column,
+    its display name and its other names) and every name (English, display and other names, and the properties') of each object type that is not in this asker's
+    scope for this profile (hidden from them, not confirmed for them, or outside the profile), less any name that is also a visible one in scope (订单号, the key
+    of order, is also a property of ticket). A name of one character is left out: it would match everything."""
+    from ontology_poc_generator import other_names
+    from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row
+
+    def words(item: dict) -> set:
+        return {item.get('column') or '', item.get('name') or '', item.get('english_name') or '', *other_names.of(item)}
+
+    shown, only = set(), set()
+    for t in sc['types'].values():
+        shown |= words(t['content'])
+        shown.update(x for p in t['content']['properties'] for x in words(p))   # the scope's own content has no property kept from the asker: read those as stored
+        stored = element_row(conn, t['row']['element_id'])
+        only |= set(t['hidden']) | {x for p in (_content(stored).get('properties') or []) if p['column'] in t['hidden'] for x in words(p)}
+    for (element,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
+        if element[len(TYPE_PREFIX):] in sc['types']:
+            continue
+        row = element_row(conn, element)
+        content = _content(row) if row is not None and row['content_json'] else {}
+        only |= {element[len(TYPE_PREFIX):], *words(content), *(x for p in content.get('properties') or [] for x in words(p))}
+    seen = {_folded(n) for n in shown if isinstance(n, str)}
+    return {_folded(n) for n in only if isinstance(n, str) and len(n.strip()) >= 2} - seen
+
+
+def _follow_ups(conn, sc: dict, profile: dict | None, given) -> list[dict]:
+    """The follow-up questions the writer offered (a profile that asked for them), checked by code: text, one line, at most MAX_QUESTION characters, no marker
+    words, none that names a column kept from the asker, none twice, the first FOLLOW_UPS. Each is labelled as the model's; none for a profile without the switch."""
+    if profile is None or not profile['content'].get('follow_ups') or not isinstance(given, list):
+        return []
+    from ontology_poc_generator.marker_text import hidden, marker_found
+    kept = _unsayable(conn, sc)
+    out = []
+    for text in given:
+        if not isinstance(text, str):
+            continue
+        text = text.strip()
+        if not text or len(text) > wq.MAX_QUESTION or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text) or hidden(text) or marker_found(text) \
+                or any(c in _folded(text) for c in kept) or any(text == o['text'] for o in out):
+            continue
+        out.append({'text': text, 'from_model': True})
+        if len(out) == FOLLOW_UPS:
+            break
+    return out
 
 
 def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict) -> dict:
