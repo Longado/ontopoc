@@ -60,6 +60,10 @@ def has_schema(conn) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ask_schedule_sub'").fetchone() is not None
 
 
+def has_read_table(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ask_schedule_read'").fetchone() is not None
+
+
 def ensure_schema(conn) -> None:
     """Made the first time a schedule is, inside the caller's write (never committing it)."""
     for statement in SCHEMA:
@@ -415,7 +419,8 @@ def delete(conn, user: dict | None, payload: dict) -> dict:
     def write():
         conn.execute('DELETE FROM ask_schedule WHERE id = ?', (s['id'],))
         conn.execute('DELETE FROM ask_schedule_sub WHERE schedule_id = ?', (s['id'],))
-        conn.execute('DELETE FROM ask_schedule_read WHERE schedule_id = ?', (s['id'],))
+        if has_read_table(conn):
+            conn.execute('DELETE FROM ask_schedule_read WHERE schedule_id = ?', (s['id'],))
         log_line(conn, _signer(user), f'ask_schedule:{s["id"]}', 'ask_schedule_deleted', {'name': s['name']}, None, user_id=(user or {}).get('id'))
     _write(conn, write)
     return {'ok': True}
@@ -477,6 +482,8 @@ def notice_link(conn, name: str, user: dict | None, notice_id: int | None = None
         return None
     if user is None or user.get('id') is None:
         return {'id': s['id'], 'name': s['name']}
+    if not has_read_table(conn):   # nothing was kept for any push: none can be shown
+        return None
     row = conn.execute('SELECT reads_json FROM ask_schedule_read WHERE notice_id = ? AND user_id = ?', (notice_id, user['id'])).fetchone() if notice_id is not None else None
     if row is None:
         return None
@@ -495,19 +502,19 @@ def _reads_hold(conn, user: dict, s: dict, reads: dict) -> bool:
             return False
     if s['kind'] == 'board' and reads.get('tiles'):
         record = _board(conn, user, s['target_id'])
-        if record is None or not set(reads['tiles']) <= {c['id'] for c in record['spec']['components']}:
+        if record is None or not set(reads['tiles']) <= {c['id'] for c in record['spec']['components']} or record['version'] != reads.get('version'):   # edited since, even in place
             return False
     return True
 
 
-def _read_of(conn, person: dict, english_types, tiles=None) -> dict:
+def _read_of(conn, person: dict, english_types, tiles=None, version=None) -> dict:
     """What a push read for this person: each type with the columns kept from them and their row rule now, and the tiles of a board it showed."""
     from ontology_poc_generator import workspace_questions as wq
     from ontology_poc_generator.object_types import type_id
     from ontology_poc_generator.row_rules import restriction
     from ontology_poc_generator.type_access import hidden_columns
     types = {e: {'hidden': sorted(hidden_columns(conn, type_id(e), person)), 'rule': wq._limit_list(restriction(conn, type_id(e), person))} for e in sorted(set(english_types))}
-    return {'types': types, 'tiles': sorted(tiles or [])}
+    return {'types': types, 'tiles': sorted(tiles or []), 'version': version}
 
 
 # --- one person's answer ---------------------------------------------------------------------------------------------------------------------------
@@ -591,6 +598,40 @@ def _component_lines(component: dict) -> tuple[str, list[tuple[str, object]]] | 
     return component['title'], facts
 
 
+def _tile_types(conn, tile: dict, result: dict) -> list[str]:
+    """The English names of every type a board tile read: its type, a pivot's source and the other end of its relation, the other end of a grouping through a relation,
+    and the types behind its views and derived properties (and, for a query card, those of the definitions its answer stood on)."""
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.derived_properties import derived_id
+    from ontology_poc_generator.object_relations import relation_id
+    from ontology_poc_generator.object_types import _content, element_row
+    from ontology_poc_generator.object_views import view_id
+    out, ids, relations = [], [], []
+    query, chart = tile.get('query'), tile.get('chart') or {}
+    if query:
+        out.append(query['type'])
+        queries = [query, *([query['pivot']['source']] if query.get('pivot') else [])]
+        for q in queries:
+            out.append(q['type'])
+            if q.get('view'):
+                ids.append(view_id(q['view']))
+        if query.get('pivot'):
+            relations.append(query['pivot']['relation'])
+        for field in (chart.get('group'), chart.get('measure')):
+            if isinstance(field, str) and field.startswith('via:'):
+                relations.append(field.split(':')[1])
+            elif isinstance(field, str) and field.startswith('derived:'):
+                ids.append(derived_id(query['type'], field[len('derived:'):]))
+    else:
+        out += [t['id'] for t in result.get('types') or [] if isinstance(t, dict) and t.get('id')]
+        ids += [d['id'] for d in result.get('definitions') or [] if isinstance(d, dict) and d.get('id')]
+    for name in relations:
+        row = element_row(conn, relation_id(name))
+        if row is not None and row.get('content_json'):
+            out += [_content(row)['from'], _content(row)['to']]
+    return list(dict.fromkeys([*out, *wq.walked_types(conn, ids)]))
+
+
 def _board_answer(conn, person: dict, s: dict) -> tuple[str, list] | str:
     from ontology_poc_generator import dashboards
     record = _board(conn, person, s['target_id'])
@@ -600,9 +641,10 @@ def _board_answer(conn, person: dict, s: dict) -> tuple[str, list] | str:
     shown = [c for c in (_component_lines(c) for c in components) if c is not None]
     if not shown:
         return 'no_answer'
-    types = [c['query']['type'] for c in record['spec']['components'] if 'query' in c]
-    types += [t['id'] for c in components if c.get('status') == 'ok' and c['chart'].get('kind') == 'query' for t in c['result'].get('types') or [] if isinstance(t, dict) and t.get('id')]
-    return record['name'], shown, _read_of(conn, person, types, [c['id'] for c in components if c.get('status') == 'ok'])
+    by_id = {c['id']: c for c in record['spec']['components']}
+    done = [c for c in components if c.get('status') == 'ok']   # only the tiles that were read: a tile that was not is not what the notice holds
+    types = [t for c in done for t in _tile_types(conn, by_id[c['id']], c.get('result') or {})]
+    return record['name'], shown, _read_of(conn, person, types, [c['id'] for c in done], record['version'])
 
 
 def _text(kind: str, title: str, body) -> str:
@@ -626,6 +668,7 @@ def run(conn, s: dict, slot: datetime | None, now: datetime | None = None, trigg
     subject = f'OntoPoc: {s["name"]}'
 
     def write():
+        ensure_schema(conn)   # a workspace made before the table of what a push read gets it now
         run_id = open_run(conn, 'watch', f'{SUBJECT}{s["id"]}', None, trigger)
         if now is not None:
             conn.execute('UPDATE notify_run SET at = ? WHERE id = ?', (now.astimezone(timezone.utc).isoformat(timespec='seconds'), run_id))
