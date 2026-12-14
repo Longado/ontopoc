@@ -304,3 +304,69 @@ class BoardChatTests(UseLayerCase):
             after = self.accept(ann, after, second)
             self.assertIn(literal, after['tiles'][0]['query_text'])
             self.assertEqual(after['tiles'][0]['model_written'], False)
+
+    # stage 3 review, part 3: one rule, the model's text is marked until the person accepts it; accepting a change and saving counts as accepting all of it
+    def test_every_proposal_that_returns_a_query_says_whether_a_value_in_it_is_the_models(self):
+        share = {'op': 'add_tile', 'kind': 'number', 'query': "SELECT share(o.状态码 = '已取消') FROM (o:订单)", 'caption': '已取消订单占比，一个会算出份额的数'}
+        model = ChatModel(ANSWER, changes(AS_PIE), changes(AS_PIE, share))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            plain = self.propose(ann, state, '第一块改成饼图')   # the model's next reply is read below; here the first tile has no condition
+            state = self.accept(ann, state, plain['proposals'][0])
+            self.assertFalse(state['query_model_written'])
+            body = self.propose(ann, state, '第一块改成饼图，再加已取消的占比')
+            kind, added = body['proposals']
+            self.assertEqual((kind['op'], kind['query_model_written']), ('set_kind', False))   # set_kind returns query_text too, and says so
+            self.assertEqual((added['op'], added['query_model_written']), ('add_tile', True))   # share(ref = value) holds a value
+            self.assertIn('query_text', kind)
+
+    def test_a_filtered_tile_that_is_kept_and_saved_shows_its_values_on_the_saved_board_routes_only(self):
+        literal = '模型写在条件里的第三个很长的订单号字面值'
+        narrow = {'op': 'filter', 'tile': 'c1', 'query': f"SELECT o.状态码, count(o) FROM (o:订单) WHERE o.订单号 = '{literal}' GROUP BY o.状态码"}
+        model = ChatModel(ANSWER, changes(narrow), changes(AS_PIE))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            body = self.propose(ann, state, '只看一张订单')
+            self.assertTrue(body['proposals'][0]['query_model_written'])
+            state = self.accept(ann, state, body['proposals'][0])
+            self.assertTrue(state['query_model_written'])
+            body = self.propose(ann, state, '改成饼图')   # set_kind over the filtered tile: marked too
+            self.assertTrue(body['proposals'][0]['query_model_written'])
+            saved = self.save(ann, state)
+            self.assertEqual(ann.get(f'/api/workspace/dashboards/{saved["id"]}')[0], 200)
+            self.assertEqual(ann.post('/api/workspace/dashboards/data', {'id': saved['id']})[0], 200)
+            status, got = ann.get(f'/api/workspace/dashboards/{saved["id"]}/sources')
+            self.assertEqual(status, 200, got)
+            self.assertIn(literal, got['sources'][0]['query_text'])
+
+    def test_the_saved_board_allowance_is_exactly_the_accepted_fields(self):
+        import re
+        hits = lambda where, key: [a for a in model_text.ALLOWED if a[0] == 'http' and re.fullmatch(a[1], where) and re.fullmatch(a[2], key)]
+        self.assertTrue(hits('GET /api/workspace/dashboards/3/sources', 'sources[0].query_text'))
+        self.assertTrue(hits('GET /api/workspace/dashboards/3', 'spec.components[0].query.filters[0].value'))
+        self.assertTrue(hits('POST /api/workspace/dashboards/data', 'components[0].result.query.filters[0].value'))
+        self.assertEqual(hits('GET /api/workspace/dashboards/3/sources', 'sources[0].types[0]'), [])
+        self.assertEqual(hits('GET /api/workspace/dashboards/3', 'spec.components[0].text'), [])
+        self.assertEqual(hits('POST /api/workspace/dashboards/data', 'components[0].result.text'), [])
+        self.assertEqual(hits('POST /api/workspace/dashboards/preview', 'components[0].result.query.filters[0].value'), [])
+
+    def test_a_refused_propose_gives_the_hourly_ask_back(self):
+        model = ChatModel(ANSWER, changes(ADD_COUNT))
+        with self.service(gateway=model) as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            state = self.start(ann, self.asked(ann))
+            used = lambda: self.count(out, 'ask_budget')
+            before = used()
+            status, _ = ann.post(PROPOSE, {'spec': state['spec'], 'title': state['title'], 'marked': [], 'message': ''})   # refused before any model call
+            self.assertEqual(status, 400)
+            self.assertEqual(used(), before)
+            self.propose(ann, state, '加订单总数')
+            self.assertEqual(used(), before + 1)   # a real turn is one ask

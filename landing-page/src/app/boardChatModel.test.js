@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { acceptPayload, canMakeBoard, carry, editTilePayload, leftToDecide, markedTiles, proposalRows, proposePayload, refusedLines, saveBoardPayload, sourceRows, startPayload, stateAfter } from "./boardChatModel.js";
+import { acceptPayload, canMakeBoard, carry, editTilePayload, leftToDecide, markedTiles, proposalRows, proposePayload, queryMarked, refusedLines, saveBoardPayload, sourceRows, startPayload, stateAfter, tileReads } from "./boardChatModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("en");
@@ -73,4 +73,25 @@ test("the sources of a saved board are listed per tile with the types and proper
     [{ key: "c1", title: "Orders by status", query: "SELECT 1", types: "order, customer", properties: "status, name" }]);
   assert.deepEqual(sourceRows({ sources: [] }), []);
   assert.deepEqual(sourceRows(null), []);
+});
+
+test("a proposal whose query holds a value the model wrote shows the AI mark on its query", () => {
+  const rows = proposalRows({ proposals: [
+    { n: 1, op: "filter", summary: "Filter it", query_text: "SELECT 1 WHERE x = 'v'", query_model_written: true, sources: { types: ["order"], properties: ["id"] }, change: {} },
+    { n: 2, op: "set_kind", summary: "Draw it as a pie", query_text: "SELECT 2", query_model_written: false, change: {} },
+  ] });
+  assert.deepEqual(rows.map((r) => [r.queryByAi, r.byAi]), [[true, false], [false, false]]);
+});
+
+test("a tile's reads are listed only when it has sources", () => {
+  assert.equal(tileReads({ unreadable: false, sources: { types: ["order"], properties: ["amount", "status"] } }), "order: amount, status");
+  assert.equal(tileReads({ unreadable: true, sources: { types: [], properties: [] } }), "");
+  assert.equal(tileReads({ unreadable: false }), "");   // a text tile or one without sources
+  assert.equal(tileReads({}), "");
+});
+
+test("a draft tile shows the mark on its query when the board holds values the model may have written", () => {
+  assert.equal(queryMarked({ query_model_written: true }), true);
+  assert.equal(queryMarked({ query_model_written: false }), false);
+  assert.equal(queryMarked(null), false);
 });

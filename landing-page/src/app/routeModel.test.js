@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readFileSync } from "node:fs";
-import { ADMIN_NAV, NAV, PAGES, PLANNED, afterSignIn, hrefFor, keptInRecents, mayOpen, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
+import { ADMIN_NAV, NAV, PAGES, PLANNED, afterSignIn, hrefFor, keptInRecents, mayOpen, scheduleDrawerFor, navFor, navKeyOf, navLabelOf, parseRoute } from "./routeModel.js";
 import { setLocale, t } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -339,4 +339,11 @@ test("scheduled questions have an address, one has its history under it, and the
   for (const route of [{ page: "scheduled" }, { page: "scheduled", id: 4 }, { page: "scheduled", make: { kind: "board", id: 3 } }]) assert.deepEqual(parseRoute(hrefFor(route)), route);
   assert.equal(navKeyOf({ page: "scheduled", id: 4 }), "scheduled");
   for (const role of ["viewer", "builder", "admin"]) assert.equal(mayOpen("scheduled", { role }), true, role);   // the service decides who may make and change one
+});
+
+test("the schedule drawer follows the route: open for a make route, closed for the list and for one schedule's history", () => {
+  assert.equal(scheduleDrawerFor({ page: "scheduled", make: { kind: "board", id: 3 } }), "new");
+  assert.equal(scheduleDrawerFor({ page: "scheduled" }), null);
+  assert.equal(scheduleDrawerFor({ page: "scheduled", id: 4 }), null);
+  assert.equal(scheduleDrawerFor(undefined), null);
 });
