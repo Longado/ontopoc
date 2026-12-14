@@ -452,6 +452,85 @@ class ReviewTests(ScheduleCase):
             self.assertNotIn('Vera', [p['name'] for p in body['subscribers']])
 
 
+class WriteTests(ScheduleCase):
+    """The version check and the write are one transaction: a change that loses the race changes nothing and logs nothing. (The service already runs these POSTs under
+    runs_lock: use_layer.WRITES lists them and use_route takes the lock for them; this holds without it.)"""
+
+    def made(self, base, out):
+        team, users, question = self.world(base)
+        made = self.make(team['ann'], question)
+        conn = open_workspace(out / 'workspace.sqlite')
+        self.addCleanup(conn.close)
+        return made, conn
+
+    def lines(self, conn, ident):
+        return conn.execute('SELECT COUNT(*) FROM log WHERE element_id = ?', (f'ask_schedule:{ident}',)).fetchone()[0]
+
+    def test_a_change_made_on_an_out_of_date_row_is_refused_and_logs_nothing(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            made, conn = self.made(base, out)
+            ident, real = made['id'], ask_schedules._owned
+            stale = real(conn, None, {'id': ident})
+            conn.execute('UPDATE ask_schedule SET version = version + 1 WHERE id = ?', (ident,))   # another change committed after this one read the row
+            conn.commit()
+            before = self.lines(conn, ident)
+            for call, payload in ((ask_schedules.update, {'id': ident, 'version': stale['version'], 'name': 'Late'}), (ask_schedules.pause, {'id': ident})):
+                with mock.patch.object(ask_schedules, '_owned', lambda *a, **k: stale):
+                    with self.assertRaises(ask_schedules.TypeRefused) as caught:
+                        call(conn, None, payload)
+                self.assertEqual(caught.exception.status, 409)
+            self.assertEqual((self.lines(conn, ident), conn.execute('SELECT name, paused FROM ask_schedule WHERE id = ?', (ident,)).fetchone()), (before, (made['name'], 0)))
+
+    def test_a_change_made_on_a_row_deleted_meanwhile_is_a_404_and_logs_nothing(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            made, conn = self.made(base, out)
+            ident = made['id']
+            stale = ask_schedules._owned(conn, None, {'id': ident})
+            conn.execute('DELETE FROM ask_schedule WHERE id = ?', (ident,))
+            conn.commit()
+            for call, payload in ((ask_schedules.update, {'id': ident, 'version': stale['version'], 'name': 'Late'}), (ask_schedules.pause, {'id': ident}),
+                                  (ask_schedules.delete, {'id': ident})):
+                with mock.patch.object(ask_schedules, '_owned', lambda *a, **k: stale):
+                    with self.assertRaises(ask_schedules.TypeRefused) as caught:
+                        call(conn, None, payload)
+                self.assertEqual(caught.exception.status, 404, call.__name__)
+            self.assertEqual(self.lines(conn, ident), 1)   # only the line of its making
+
+    def test_a_write_inside_an_outer_transaction_still_has_its_tables(self):
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                ask_schedules._write(conn, lambda: conn.execute('SELECT COUNT(*) FROM ask_schedule_sub').fetchone())
+                self.assertTrue(ask_schedules.has_schema(conn) and ask_schedules.has_read_table(conn))
+                conn.execute('ROLLBACK')
+            finally:
+                conn.close()
+
+    def test_a_tile_with_no_result_and_a_reopened_answer_with_no_definitions_do_not_crash(self):
+        self.assertEqual(ask_schedules._component_lines({'status': 'ok', 'title': 'T', 'chart': {'kind': 'query'}, 'result': None}), ('T', []))
+        self.assertEqual(ask_schedules._component_lines({'status': 'ok', 'title': 'T', 'chart': {'kind': 'number'}, 'result': None}), ('T', []))
+
+    def test_a_reopened_answer_without_definitions_falls_back_to_the_kept_record(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, question = self.world(base)
+            made = self.make(team['ann'], question)
+            conn = open_workspace(out / 'workspace.sqlite')
+            self.addCleanup(conn.close)
+            ann = {**dict(zip(('id', 'role'), conn.execute("SELECT id, role FROM user WHERE username = 'ann'").fetchone())), 'username': 'ann', 'display_name': 'Ann', 'provider': 'local', 'disabled': 0}
+            from ontology_poc_generator import ask_threads, workspace_questions as wq
+            seen = []
+            real = wq.walked_types
+            with mock.patch.object(ask_threads, '_again', lambda *a: {'status': 'answered', 'answer': {'total': 1}}), \
+                    mock.patch.object(wq, 'walked_types', lambda c, ids: (seen.append(list(ids)), real(c, ids))[1]):
+                got = ask_schedules.answer_for(conn, ann, ask_schedules._one(conn, made['id']))
+            self.assertFalse(isinstance(got, str), got)
+            self.assertTrue(seen and seen[0], seen)   # walked from the kept record's definitions
+
+
 class PauseTests(ScheduleCase):
     def test_a_paused_schedule_does_not_run_and_resuming_does_not_backfill(self):
         model = PlanModel(CHAIN)
