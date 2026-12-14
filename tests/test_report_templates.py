@@ -1,0 +1,219 @@
+"""Stage 4.3: report templates. A template is an outline of sections: each has a heading and either a question (asked through the normal Q&A) or a query
+(the board's own query path, no model), and a question section may carry dimensions (group by, a period, filters). A person fills a template in; each
+section is answered under that person's own access (row rules, hidden columns, confirmed definitions), and the report lists, per section, the types, the
+properties and the query it read. What a model wrote in a section stays marked. Only a person at the page makes, changes or deletes a template, and each
+change is a line of the log; a template made private is a draft nobody else reads.
+
+Walked through the real service with the recorded-plan fake model; the data is the invented planted workspace."""
+import json
+import sqlite3
+from datetime import timedelta
+
+from ontology_poc_generator import ask_budget
+from tests.test_ask_schedules import BASE, URL as SCHEDULES, ScheduleCase
+from tests.test_ask_in_steps import CHAIN, QUESTION, PlanModel
+from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION
+
+URL = '/api/workspace/report-templates'
+CUSTOMERS = 'SELECT count(c) FROM (c:客户)'
+ORDERS = 'SELECT count(o) FROM (o:订单)'
+AMOUNT_TEXT = 'SELECT sum(o.金额) FROM (o:订单)'
+
+
+def template(**more):
+    return {'name': 'Desk report', 'scope': 'everyone',
+            'sections': [{'heading': 'Customers', 'query': CUSTOMERS}, {'heading': 'Orders', 'query': ORDERS}], **more}
+
+
+class ReportCase(ScheduleCase):
+    def team(self, base):
+        """The planted team with Walt (a viewer); row rules on customer: Vera 宁波, Walt 苏州, the builders every row."""
+        team = self.planted_team(base)
+        admin = team['admin']
+        admin.post('/api/users', {'username': 'walt', 'display_name': 'Walt', 'role': 'viewer', 'password': 'first password 1'})
+        walt = self.signed_in_as(base, 'walt')
+        users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+        rules = [{'column': '城市', 'value': '宁波', 'user_ids': [users['vera']]}, {'column': '城市', 'value': '苏州', 'user_ids': [users['walt']]},
+                 {'column': '', 'value': '', 'user_ids': [users['ann'], users['bob']]}]
+        self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
+        return {**team, 'walt': walt}, users
+
+    def make(self, client, **more):
+        status, body = client.post(URL, template(**more))
+        self.assertEqual(status, 200, body)
+        return body
+
+    def run_report(self, client, made, expect=200, **more):
+        status, body = client.post(f'{URL}/run', {'id': made['id'], **more})
+        self.assertEqual(status, expect, body)
+        return body
+
+
+class FillTests(ReportCase):
+    def test_each_section_is_answered_under_the_readers_own_rows_and_lists_what_it_read(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann, vera, walt = team['ann'], team['vera'], team['walt']
+            made = self.make(ann)
+            mine, hers, his = (self.run_report(c, made) for c in (ann, vera, walt))
+            totals = [[f['value'] for s in r['sections'] for f in s['facts'] if f['kind'] == 'total'] for r in (mine, hers, his)]
+            self.assertEqual(len({t[0] for t in totals}), 3, totals)   # three people, three customer counts: nobody gets the whole-data one
+            self.assertEqual(totals[0][1], totals[1][1])   # orders carry no row rule
+            first = hers['sections'][0]
+            self.assertEqual((first['id'], first['heading'], first['kind'], first['status']), ('s1', 'Customers', 'query', 'answered'))
+            self.assertEqual(first['sources']['types'], ['客户'])
+            self.assertEqual(first['sources']['query_text'], CUSTOMERS)
+            self.assertEqual(hers['template'], {'id': made['id'], 'name': 'Desk report', 'version': made['version']})
+
+    def test_a_column_kept_from_the_reader_closes_the_section_and_names_nothing(self):
+        with self.service(gateway=PlanModel(AMOUNT)) as (base, out):
+            team, users = self.team(base)
+            ann, vera = team['ann'], team['vera']
+            made = self.make(ann, sections=[{'heading': 'Money', 'query': AMOUNT_TEXT}, {'heading': 'Customers', 'query': CUSTOMERS}])
+            self.assertEqual(team['admin'].post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            mine, hers = self.run_report(ann, made), self.run_report(vera, made)
+            self.assertEqual([s['status'] for s in mine['sections']], ['answered', 'answered'])
+            self.assertIn('金额', mine['sections'][0]['sources']['properties'])
+            self.assertEqual([s['status'] for s in hers['sections']], ['closed', 'answered'])
+            self.assertEqual(hers['sections'][0]['sources'], {'types': [], 'properties': [], 'query_text': None})
+            self.assertNotIn('金额', json.dumps([hers, vera.get(f'{URL}/{made["id"]}')[1]], ensure_ascii=False))   # not in her report, nor in what she may read of the template
+
+    def test_a_question_section_is_asked_through_the_qa_under_the_readers_rows_and_its_prose_stays_marked(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, vera = team['ann'], team['vera']
+            made = self.make(ann, sections=[{'heading': 'Tickets', 'question': QUESTION, 'dimensions': {'group_by': None, 'period': None, 'filters': []}}, {'heading': 'Customers', 'query': CUSTOMERS}])
+            mine, hers = self.run_report(ann, made), self.run_report(vera, made)
+            self.assertEqual(len(model.requests), 2)   # one ask per question section and run
+            self.assertEqual((mine['sections'][0]['kind'], mine['sections'][0]['status']), ('question', 'answered'))
+            total = lambda r: next(f['value'] for f in r['sections'][0]['facts'] if f['kind'] == 'total')
+            self.assertEqual((total(mine), total(hers)), (36, 11))   # the hand-counted whole and Vera's 宁波 rows
+            prose = mine['sections'][0]['prose']
+            self.assertEqual((prose['text'], prose['from_model']), (CHAIN['reasoning'], True))   # the model's words, marked
+            self.assertTrue(mine['sections'][0]['sources']['query_model_written'])
+            self.assertIn('售后工单', mine['sections'][0]['sources']['types'])
+            self.assertNotIn('prose', mine['sections'][1])   # a query section holds no model text
+            history = ann.get('/api/workspace/ask')[1]['history']
+            self.assertEqual(history, [])   # a section's question is not kept as the person's own
+
+    def test_dimensions_go_into_the_question_the_model_is_asked(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            dims = {'group_by': '城市', 'period': {'field': '下单日期', 'from': '2026-01-01', 'to': '2026-03-31'}, 'filters': [{'field': '客户等级', 'value': 'A'}]}
+            made = self.make(team['ann'], sections=[{'heading': 'By city', 'question': QUESTION, 'dimensions': dims}])
+            self.run_report(team['ann'], made)
+            asked = model.requests[0]['question'] if 'question' in model.requests[0] else json.dumps(model.requests[0], ensure_ascii=False)
+            for word in (QUESTION, '城市', '2026-01-01', '2026-03-31', '客户等级'):
+                self.assertIn(word, asked)
+
+    def test_a_spent_ask_allowance_stops_the_question_sections_and_keeps_the_query_ones(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            made = self.make(team['ann'], sections=[{'heading': 'Tickets', 'question': QUESTION}, {'heading': 'Customers', 'query': CUSTOMERS}])
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            conn.execute('CREATE TABLE IF NOT EXISTS ask_budget (who TEXT NOT NULL, at REAL NOT NULL)')
+            import time
+            conn.executemany('INSERT INTO ask_budget VALUES (?, ?)', [(f'user:{users["ann"]}', time.time()) for _ in range(ask_budget.PERSON_LIMIT)])
+            conn.commit()
+            conn.close()
+            report = self.run_report(team['ann'], made)
+            self.assertEqual([s['status'] for s in report['sections']], ['failed', 'answered'])
+            self.assertEqual(len(model.requests), 0)
+
+
+class WhoTests(ReportCase):
+    def test_a_private_template_is_a_draft_only_its_owner_and_admins_read(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, scope='private')
+            self.assertEqual(vera.get(f'{URL}/{made["id"]}')[0], 404)
+            self.assertEqual(vera.get(URL)[1]['templates'], [])
+            self.run_report(vera, made, 404)
+            self.assertEqual(admin.get(f'{URL}/{made["id"]}')[0], 200)
+            status, body = ann.post(f'{URL}/update', {**template(scope='everyone'), 'id': made['id'], 'version': made['version']})
+            self.assertEqual(status, 200, body)
+            self.assertEqual([t['name'] for t in vera.get(URL)[1]['templates']], ['Desk report'])
+            seen = vera.get(f'{URL}/{made["id"]}')[1]
+            self.assertEqual([s['heading'] for s in seen['sections']], ['Customers', 'Orders'])
+            self.assertNotIn(CUSTOMERS, json.dumps(seen, ensure_ascii=False))   # a reader is given the headings and the report, not the queries
+
+    def test_a_viewer_makes_none_and_a_builder_changes_only_their_own(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            self.assertEqual(vera.post(URL, template())[0], 403)
+            made = self.make(ann)
+            self.assertEqual(bob.post(f'{URL}/update', {**template(name='Bob renamed'), 'id': made['id'], 'version': made['version']})[0], 403)
+            self.assertEqual(bob.post(f'{URL}/delete', {'id': made['id']})[0], 403)
+            self.assertEqual(admin.post(f'{URL}/delete', {'id': made['id']})[0], 200)
+
+    def test_a_token_reads_and_never_makes_changes_deletes_or_fills_one_in(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            made = self.make(ann)
+            token = ann.post('/api/auth/tokens', {'label': 'ann agent', 'scope': 'all'})[1]['token']
+            agent = ann.__class__(base)
+            headers = {'headers': {'Authorization': f'Bearer {token}', 'Accept-Language': 'en'}, 'origin': None}
+            for route, payload in ((URL, template()), (f'{URL}/update', {**template(), 'id': made['id'], 'version': made['version']}), (f'{URL}/delete', {'id': made['id']}), (f'{URL}/run', {'id': made['id']})):
+                self.assertEqual(agent.post(route, payload, **headers)[0], 403, route)
+            self.assertEqual(agent.get(URL, **headers)[0], 200)
+            self.assertEqual(ann.get(f'{URL}/{made["id"]}')[0], 200)
+
+    def test_every_change_is_a_line_of_the_log_under_the_person_who_made_it(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            made = self.make(ann)
+            status, changed = ann.post(f'{URL}/update', {**template(name='Renamed'), 'id': made['id'], 'version': made['version']})
+            self.assertEqual(status, 200, changed)
+            self.assertEqual(ann.post(f'{URL}/delete', {'id': made['id']})[0], 200)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            lines = conn.execute('SELECT change, who, user_id FROM log WHERE element_id = ? ORDER BY rowid', (f'report_template:{made["id"]}',)).fetchall()
+            conn.close()
+            self.assertEqual(lines, [('report_template_created', 'Ann', users['ann']), ('report_template_changed', 'Ann', users['ann']), ('report_template_deleted', 'Ann', users['ann'])])
+
+    def test_a_change_on_an_out_of_date_version_is_refused_and_logs_nothing(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            made = self.make(ann)
+            self.assertEqual(ann.post(f'{URL}/update', {**template(name='One'), 'id': made['id'], 'version': made['version']})[0], 200)
+            self.assertEqual(ann.post(f'{URL}/update', {**template(name='Two'), 'id': made['id'], 'version': made['version']})[0], 409)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE element_id = ? AND change = 'report_template_changed'", (f'report_template:{made["id"]}',)).fetchone()[0], 1)
+            conn.close()
+
+
+class ShapeTests(ReportCase):
+    def test_a_section_is_a_question_or_a_query_and_the_outline_is_bounded(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            bad = [
+                {'sections': []},
+                {'sections': [{'heading': 'None'}]},
+                {'sections': [{'heading': 'Both', 'question': QUESTION, 'query': CUSTOMERS}]},
+                {'sections': [{'heading': '', 'query': CUSTOMERS}]},
+                {'sections': [{'heading': 'x', 'query': CUSTOMERS, 'dimensions': {'group_by': '城市'}}]},   # a query holds its own dimensions
+                {'sections': [{'heading': f'S{i}', 'query': CUSTOMERS} for i in range(11)]},
+                {'sections': [{'heading': 'Gone', 'query': 'SELECT count(x) FROM (x:没有这个类型)'}]},   # a query the author cannot work out is refused here
+                {'sections': [{'heading': 'Dim', 'question': QUESTION, 'dimensions': {'period': {'field': 'd', 'from': '2026-13-01', 'to': '2026-01-01'}}}]},
+                {'sections': [{'heading': 'Dim', 'question': QUESTION, 'dimensions': {'filters': [{'field': 'a', 'value': 'b'}] * 5}}]},
+                {'name': ''},
+            ]
+            for payload in bad:
+                status, body = ann.post(URL, template(**payload))
+                self.assertEqual(status, 400, (payload, body))
+            self.assertEqual(ann.get(URL)[1]['templates'], [])
+
+    def test_a_scheduled_question_cannot_target_a_template_yet(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            made = self.make(team['ann'])
+            status, body = team['ann'].post(SCHEDULES, {'kind': 'template', 'target': made['id'], 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', 'channel': 'in_app'})
+            self.assertEqual(status, 400, body)
