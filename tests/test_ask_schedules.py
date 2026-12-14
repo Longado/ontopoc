@@ -11,6 +11,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from ontology_poc_generator import accounts, ask_schedules, ontology_server
 from ontology_poc_generator.workspace_store import open_workspace
@@ -21,7 +22,7 @@ from tests.test_notify_more import Sink
 
 URL = '/api/workspace/ask-schedules'
 UTC = timezone.utc
-BASE = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)   # this hour: a schedule made now counts its slots from here
+BASE = datetime(2026, 12, 14, 8, 0, tzinfo=UTC)   # the test's one clock: the service reads it through ask_schedules._now, so a schedule counts its slots from here whatever the wall clock says
 
 
 def bearer(token):
@@ -60,6 +61,12 @@ class ClockTests(StepsCase):
 
 
 class ScheduleCase(StepsCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(ask_schedules, '_now', lambda: BASE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @contextmanager
     def service(self, first_admin=True, gateway=None, **more):
         """The service with its server kept, so a test can run the schedules at a time of its own."""
@@ -115,13 +122,15 @@ class ScheduleCase(StepsCase):
         return [n for n in body['notices'] if 'schedule' in n]
 
     def db(self, out):
-        return sqlite3.connect(out / 'workspace.sqlite')
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        self.addCleanup(conn.close)
+        return conn
 
     def drained(self, out, within=15.0):
         import time
         end = time.monotonic() + within
         while time.monotonic() < end:
-            conn = self.db(out)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
             try:
                 left = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE outcome IN ('queued', 'sending')").fetchone()[0]
             finally:
@@ -238,6 +247,51 @@ class AnswersTests(ScheduleCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE user_id = ? AND outcome = 'sent'", (users['vera'],)).fetchone()[0], 1)
             self.assertEqual(conn.execute('SELECT outcome, reason FROM notify_delivery WHERE user_id = ? ORDER BY id DESC LIMIT 1', (users['vera'],)).fetchone(), ('skipped', 'no_access'))
             self.assertEqual(made['kind'], 'board')
+
+
+class ReviewTests(ScheduleCase):
+    def test_a_skipped_subscriber_is_not_told_the_run_sent_something_to_others(self):
+        model = PlanModel(AMOUNT)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, ticket_confirmed=False)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            status, asked = ann.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'thread': 'new'})
+            made = self.make(ann, asked['id'], [users['vera']])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            (run,) = ann.get(f'{URL}/{made["id"]}')[1]['runs']
+            self.assertEqual(run['outcome'], 'sent')   # Ann was told
+            status, mine = vera.get(f'{URL}/{made["id"]}')
+            (hers,) = mine['runs']
+            self.assertEqual((hers['outcome'], [p['outcome'] for p in hers['pushes']]), ('nobody', ['skipped']))
+            self.assertEqual(vera.get(URL)[1]['schedules'][0]['last']['outcome'], 'nobody')
+
+    def test_an_old_notice_goes_when_a_column_it_came_from_is_kept_from_the_reader(self):
+        model = PlanModel(AMOUNT)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, ticket_confirmed=False)
+            admin, ann = team['admin'], team['ann']
+            users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            status, asked = ann.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'thread': 'new'})
+            self.make(ann, asked['id'])
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(len(self.notices(ann)), 1)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['bob']]})[0], 200)
+            self.assertEqual(self.notices(ann), [])   # the asker no longer reads the column its values came from
+
+    def test_an_admin_cannot_schedule_what_is_not_there_and_a_disabled_subscriber_can_be_removed(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, question = self.world(base)
+            ann, admin = team['ann'], team['admin']
+            self.assertEqual(admin.post(URL, {'kind': 'question', 'target': 999999, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'})[0], 404)
+            self.assertEqual(admin.post(URL, {'kind': 'board', 'target': 999999, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'})[0], 404)
+            made = self.make(ann, question, [users['vera']])
+            self.assertEqual(admin.post('/api/users/disable', {'id': users['vera'], 'disabled': True})[0], 200)
+            status, body = ann.post(f'{URL}/subscribe', {'id': made['id'], 'on': False, 'user_id': users['vera']})
+            self.assertEqual(status, 200, body)
+            self.assertNotIn('Vera', [p['name'] for p in body['subscribers']])
 
 
 class PauseTests(ScheduleCase):
