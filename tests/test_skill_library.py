@@ -193,6 +193,24 @@ class PersonalTests(SkillCase):
             self.make(team['ann'], 409)   # the space name is taken
 
 
+class AskWithoutSandboxTests(SkillCase):
+    def test_an_ask_request_waits_and_is_decided_whether_or_not_the_sandbox_is_here(self):
+        """The request and the decision are records and log lines of their own: they need no sandbox (only the run of an approved request does)."""
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            self.publish(bob, self.make(ann, script=SCRIPT, policy='ask'))
+            waiting = self.ok(ann.post(f'{URL}/run', {'skill': 'order-desk-tone'}))
+            self.assertEqual(waiting['record']['state'], 'waiting')
+            number = waiting['record']['id']
+            self.ok(ann.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 403)
+            self.assertEqual(self.ok(bob.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}))['record']['state'], 'approved')
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                changes = [c for (c,) in conn.execute("SELECT change FROM log WHERE element_id = 'skill:order-desk-tone' ORDER BY rowid")]
+            self.assertIn('skill_run_requested', changes)
+            self.assertIn('skill_run_approved', changes)
+
+
 @NEEDS_SANDBOX
 class ScriptTests(SkillCase):
     def scripted(self, team, policy, **more):
