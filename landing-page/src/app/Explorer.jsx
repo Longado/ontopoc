@@ -13,7 +13,7 @@ import { useSettled } from "./useSettled.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { SetBar } from "./SetActions.jsx";
-import { emptySelection, pageState, selectAll, togglePage, toggleOne } from "./actionSetModel.js";
+import { emptySelection, pageState, selectAll, togglePage, toggleOne, uncheckFromAll } from "./actionSetModel.js";
 
 function FilterRow({ filter, fields, onChange, onRemove }) {
   const field = fields.find((f) => f.key === filter.field);
@@ -108,7 +108,7 @@ function TableView({ id, result, page, setPage, selection, onPick, onPickPage })
           <tbody>
             {result.rows.map((row, r) => (
               <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button,input")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
-                {selectable && <td className="keep"><input type="checkbox" checked={selection.all || selection.picked.has(result.numbers[r])} aria-label={t("actions.set.pickAria")} onChange={(e) => onPick(result.numbers[r], e.target.checked)} /></td>}
+                {selectable && <td className="keep"><input type="checkbox" checked={selection.all || selection.picked.has(result.numbers[r])} disabled={selection.all && (result.numbers.length !== result.total || result.total > 100)} title={selection.all && result.numbers.length !== result.total ? t("actions.set.rowsLocked") : undefined} aria-label={t("actions.set.pickAria")} onChange={(e) => onPick(result.numbers[r], e.target.checked)} /></td>}
                 {row.map((v, i) => {
                   const e = result.enums[result.columns[i].column];
                   if (!e) return <td key={i} className="cell" title={v ?? undefined}>{v == null ? <span className="faint">—</span> : <SourceValue value={v} />}</td>;
@@ -209,7 +209,7 @@ export function Explorer({ id, route }) {
           <Standing standing={result.data.standing} />
           {mayBuild && <SetBar typeId={id} query={query} selection={selection} total={result.data.total} limited={result.data.rows_limited} onAll={() => setSelection(selectAll(selection, true))} onClear={() => setSelection(emptySelection())} onSubmitted={() => setSelection(emptySelection())} />}
           <TableView id={id} result={result.data} page={page} setPage={setPage} selection={mayBuild ? selection : null}
-            onPick={(n, on) => setSelection(toggleOne(selection, n, on))} onPickPage={(numbers, on) => setSelection(selection.all && !on ? emptySelection() : togglePage(selection.all ? emptySelection() : selection, numbers, on))} />
+            onPick={(n, on) => setSelection(selection.all && !on ? uncheckFromAll(selection, n, result.data.numbers, result.data.total) : toggleOne(selection, n, on))} onPickPage={(numbers, on) => setSelection(selection.all && !on ? emptySelection() : togglePage(selection.all ? emptySelection() : selection, numbers, on))} />
         </>
       )}
       {result.data && mode === "chart" && !missing && <ChartResult result={result.data} />}

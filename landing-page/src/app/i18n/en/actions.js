@@ -266,4 +266,9 @@ export default {
   "set.failed": "Not submitted. {error}",
   "set.open": "Run an action on a set",
   "settings.stepName": "Step {n} · {name}",
+  "settings.problem.groupLong": "The group title is at most 40 characters",
+  "settings.problem.groupSame": "Two groups have the same title",
+  "settings.problem.extraSame": "Two extra parameters have the same name",
+  "chain.problem.copyTwice": "Step {n}: a property is copied into twice",
+  "set.rowsLocked": "Clear the selection to pick single rows",
 };

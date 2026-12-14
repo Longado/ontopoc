@@ -1,5 +1,6 @@
 // An action over a set of objects, picked in the explorer: the selection, the count, the check before it is sent and the batch the service takes
 // (POST /api/workspace/actions/batch). The service reads the set as the submitter's own rows, so a count here is only ever of rows this person may see.
+import { composeReason, extraProblem } from "./actionSettingsModel.js";
 import { t } from "./i18n/index.js";
 
 export const MAX_BATCH = 1000;
@@ -26,6 +27,12 @@ export function togglePage(sel, numbers, on) {
     else if (picked.size < MAX_PICKED) picked.add(n);
   }
   return { all: false, picked };
+}
+
+/** With all matching on, a row is let go: only when the whole set is on this page (and fits a picked set) can the others be named; else nothing changes. */
+export function uncheckFromAll(sel, n, numbers, total) {
+  if (!sel.all || numbers.length !== total || total > MAX_PICKED) return sel;
+  return { all: false, picked: new Set(numbers.filter((x) => x !== n)) };
 }
 
 export const selectAll = (sel, on) => (on ? { all: true, picked: new Set() } : emptySelection());
@@ -56,21 +63,22 @@ export function countText(count, total, limited) {
 export const batchActions = (actions) => actions.filter((a) => ["edit", "delete"].includes(a.kind) && a.state === "confirmed" && a.can_submit !== false);
 
 /** The first thing missing before the batch can be sent; "" when it can. */
-export function batchProblem(action, sel, total, values, reason) {
+export function batchProblem(action, sel, total, values, reason, extra = []) {
   if (!action) return t("actions.set.problem.action");
   const count = setCount(sel, total);
   if (count === 0) return t("actions.set.problem.none");
   if (count > MAX_BATCH) return t("actions.set.problem.many");
-  if (action.kind === "delete") return String(reason ?? "").trim() ? "" : t("actions.set.problem.reason");
-  return action.parameters.some((p) => !String(values[p.column] ?? "").trim()) ? t("actions.set.problem.fill") : "";
+  if (action.kind === "delete" && !String(reason ?? "").trim()) return t("actions.set.problem.reason");
+  if (action.kind !== "delete" && action.parameters.some((p) => !String(values[p.column] ?? "").trim())) return t("actions.set.problem.fill");
+  return extraProblem(extra, action.form, reason);
 }
 
 /** The batch the service takes: the same values for every object, a reason, and what to do when an object fails a check ("all": none goes in; "each": the ones that pass). */
-export const batchPayload = (action, query, sel, values, reason, mode = "all") => ({
+export const batchPayload = (action, query, sel, values, reason, mode = "all", extra = []) => ({
   action: action.id,
   object_set: selectionQuery(query, sel),
   params: action.kind === "delete" ? {} : Object.fromEntries(action.parameters.map((p) => [p.column, String(values[p.column] ?? "").trim()])),
-  reason: String(reason ?? "").trim(),
+  reason: composeReason(reason, extra, action.form),
   mode,
 });
 

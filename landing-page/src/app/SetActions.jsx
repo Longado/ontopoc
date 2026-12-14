@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { getActions, submitBatch } from "./api.js";
 import { MAX_BATCH, batchActions, batchPayload, batchProblem, batchResultText, countText, setCount } from "./actionSetModel.js";
+import { groupedParameters } from "./actionSettingsModel.js";
 import { t } from "./i18n/index.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
@@ -13,15 +14,16 @@ function RunOnSet({ typeId, query, selection, total, limited, onDone, onClose })
   const [values, setValues] = useState({});
   const [reason, setReason] = useState("");
   const [mode, setMode] = useState("all");
+  const [extra, setExtra] = useState([]);   // the extra parameters the action's form asks for, kept with the reason
   const [state, setState] = useState({ busy: false, error: "", done: null });
   const count = setCount(selection, total);
   const list = batchActions(actions.data?.actions ?? []);
   const action = list.find((a) => a.id === pick) ?? null;
-  const problem = batchProblem(action, selection, total, values, reason);
+  const problem = batchProblem(action, selection, total, values, reason, extra);
   const send = async () => {
     setState({ busy: true, error: "", done: null });
     try {
-      const result = await submitBatch(batchPayload(action, query, selection, values, reason, mode));
+      const result = await submitBatch(batchPayload(action, query, selection, values, reason, mode, extra));
       setState({ busy: false, error: "", done: result });
       onDone();
     } catch (e) {
@@ -35,33 +37,42 @@ function RunOnSet({ typeId, query, selection, total, limited, onDone, onClose })
         <>
           {problem && !done && <span className="save-reason" role="status">{problem}</span>}
           <button className="secondary" onClick={onClose}>{t("actions.set.close")}</button>
-          {!done && <button className="primary" disabled={state.busy || !!problem} onClick={send}>{t("actions.set.send", { count })}</button>}
+          {!done && <button className="primary" disabled={state.busy || !!problem} onClick={send}>{action?.form?.submit_label ? `${action.form.submit_label} (${count})` : t("actions.set.send", { count })}</button>}
         </>
       )}>
       <p><strong>{countText(count, total, limited)}</strong>{count > MAX_BATCH && <span className="warn small"> {t("actions.set.problem.many")}</span>}</p>
       {done ? (
         <>
-          <p role="status">{t("actions.set.doneBefore", { count: done.count ?? count })}<a href="#/confirm">{t("actions.run.doneLink")}</a>{t("actions.set.doneAfter")}</p>
+          <p role="status">{action?.form?.success_message && <><strong>{action.form.success_message}</strong>{" "}</>}{t("actions.set.doneBefore", { count: done.count ?? count })}<a href="#/confirm">{t("actions.run.doneLink")}</a>{t("actions.set.doneAfter")}</p>
           {batchResultText(done) && <p className="muted small">{batchResultText(done)}</p>}
         </>
       ) : (
         <>
           {actions.status === "ready" && !list.length && <p className="muted">{t("actions.set.noActions")}</p>}
-          <Select label={t("actions.set.action")} value={pick} onChange={(v) => { setPick(v); setValues({}); }}>
+          <Select label={t("actions.set.action")} value={pick} onChange={(v) => { setPick(v); setValues({}); setExtra(((list.find((a) => a.id === v)?.form?.extra) ?? []).map(() => "")); }}>
             <option value="">{t("actions.set.pickAction")}</option>
             {list.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </Select>
           {action?.says && <p className="muted small">{action.says}</p>}
-          {action?.kind === "edit" && action.parameters.map((p) => (
-            <div className="field" key={p.column}>
-              <span className="caption">{t("actions.set.value", { name: p.name })}</span>
-              {p.options ? (
-                <Select label={t("actions.set.value", { name: p.name })} value={values[p.column] ?? ""} onChange={(v) => setValues({ ...values, [p.column]: v })}>
-                  <option value="">{t("actions.run.pick")}</option>
-                  {p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </Select>
-              ) : <input type="text" aria-label={t("actions.set.value", { name: p.name })} value={values[p.column] ?? ""} onChange={(e) => setValues({ ...values, [p.column]: e.target.value })} />}
-            </div>
+          {action?.kind === "edit" && groupedParameters(action.parameters, action.form).map((g) => {
+            const fields = g.params.map((p) => (
+              <div className="field" key={p.column}>
+                <span className="caption">{t("actions.set.value", { name: p.name })}</span>
+                {p.options ? (
+                  <Select label={t("actions.set.value", { name: p.name })} value={values[p.column] ?? ""} onChange={(v) => setValues({ ...values, [p.column]: v })}>
+                    <option value="">{t("actions.run.pick")}</option>
+                    {p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </Select>
+                ) : <input type="text" aria-label={t("actions.set.value", { name: p.name })} value={values[p.column] ?? ""} onChange={(e) => setValues({ ...values, [p.column]: e.target.value })} />}
+              </div>
+            ));
+            return g.title ? <details key={`g:${g.title}`} className="trace" open={g.open}><summary>{g.title}</summary>{fields}</details> : <React.Fragment key="\u0000loose">{fields}</React.Fragment>;
+          })}
+          {(action?.form?.extra ?? []).map((e, i) => (
+            <label className="field" key={e.label}>
+              <span className="caption">{e.label}{e.required ? "" : ` ${t("actions.run.optional")}`}</span>
+              <input type="text" aria-label={e.label} value={extra[i] ?? ""} maxLength={100} onChange={(ev) => setExtra(action.form.extra.map((_, j) => (j === i ? ev.target.value : extra[j] ?? "")))} />
+            </label>
           ))}
           {action && (
             <label className="field">

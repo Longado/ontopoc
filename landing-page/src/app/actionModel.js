@@ -74,9 +74,9 @@ const conditionPayload = (c) => {
   return { column: c.column, op: c.op, value: String(c.value ?? "").trim() };
 };
 
-export const actionPayload = (type, form) => {
+export const actionPayload = (type, form, options = null) => {
   const kind = form.kind ?? "edit";
-  const live = new Set(parameterColumns(form, null).map((p) => p.column));   // a group never names a parameter the action no longer asks for
+  const live = new Set(parameterColumns(form, options).map((p) => p.column));   // a group never names a parameter the action no longer asks for
   const settings = settingsPayload(form.settings && { ...form.settings, groups: form.settings.groups.map((g) => ({ ...g, columns: g.columns.filter((c) => live.has(c)) })) });
   return {
     name: form.name.trim(), type, kind, description: form.description.trim(), properties: kind === "delete" || kind === "chain" ? [] : form.properties,
@@ -84,7 +84,7 @@ export const actionPayload = (type, form) => {
     ...(kind === "chain" ? { steps: chainSteps(form.steps ?? []) } : {}),
     ...(kind !== "delete" && kind !== "chain" && Object.keys(choicesPayload(form)).length ? { choices: choicesPayload(form) } : {}),
     ...(form.submitters?.length ? { submitters: form.submitters } : {}),
-    ...(Object.keys(settings).length ? { form: settings } : {}),
+    form: settings,   // always sent, {} when nothing is set: that is how a saved form is cleared
   };
 };
 

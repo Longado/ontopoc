@@ -88,7 +88,7 @@ export function batchObjectLines(item) {
   const all = item.kind === "batch_approval" ? item.objects ?? [] : [];
   const line = (o) => {
     const key = Object.values(o.key ?? {}).join(" + ");
-    const changes = Object.keys(o.after ?? {}).map((c) => `${c} ${o.before?.[c] ?? ""} \u2192 ${o.after[c]}`);
+    const changes = Object.keys(o.after ?? {}).map((c) => `${c} ${o.before?.[c] ?? ""} \u2192 ${o.after[c] ?? ""}`);
     return changes.length ? `${key}: ${changes.join(", ")}` : key;
   };
   return { shown: all.slice(0, SHOWN_OBJECTS).map(line), more: Math.max(0, all.length - SHOWN_OBJECTS) };

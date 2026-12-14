@@ -18,8 +18,9 @@ import { isAdmin } from "./authModel.js";
 import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
 import { useReadiness } from "./useReadiness.js";
 import { ChainEditor } from "./ChainEditor.jsx";
+import { writableRoot } from "./chainModel.js";
 import { ActionSettings } from "./ActionSettings.jsx";
-import { composeReason, groupedParameters, parameterColumns, runWords, settingsLine } from "./actionSettingsModel.js";
+import { composeReason, groupedParameters, parameterColumns, remapGroups, runWords, settingsLine } from "./actionSettingsModel.js";
 
 /** The notice conditions as rows: a property of the row compared as in the action's own conditions, or an aggregate over one relation (count, sum, average,
  * smallest or largest of a column at the other end) compared with a number. All must hold. */
@@ -322,7 +323,7 @@ function NewAction({ type, form: options, onSaved, onClose }) {
     setBusy(true);
     setError("");
     try {
-      await createAction(actionPayload(type, form));
+      await createAction(actionPayload(type, form, options));
       onSaved(form.name.trim());
     } catch (e) {
       setError(e.message);
@@ -355,7 +356,8 @@ function NewAction({ type, form: options, onSaved, onClose }) {
         <span className="caption">{t("actions.new.name")}</span>
         <input type="text" value={form.name} maxLength={40} placeholder={t("actions.new.namePlaceholder")} onChange={(e) => setForm({ ...form, name: e.target.value })} />
       </label>
-      {form.kind === "chain" && <ChainEditor typeId={type} rootProps={options.condition_properties ?? options.properties} steps={form.steps} onChange={(steps) => setForm({ ...form, steps })} />}
+      {form.kind === "chain" && <ChainEditor typeId={type} rootProps={options.condition_properties ?? options.properties} setProps={writableRoot(options)} steps={form.steps}
+        onChange={(steps, map) => setForm({ ...form, steps, settings: map ? { ...form.settings, groups: remapGroups(form.settings.groups, map) } : form.settings })} />}
       {form.kind !== "delete" && form.kind !== "chain" && <div className="field">
         <span className="caption">{form.kind === "create" ? t("actions.new.propsCreate") : t("actions.new.propsEdit")}</span>
         <div className="inline wide" style={{ flexWrap: "wrap" }}>
@@ -575,7 +577,7 @@ export function RunAction({ action, objectKey, objectText, onDone, onCancel, pre
             {!p.options && <span className="muted small">{p.type_name}</span>}
           </div>
         ));
-        return g.title ? <details key={g.title} className="trace" open={g.open}><summary>{g.title}</summary>{fields}</details> : <React.Fragment key="loose">{fields}</React.Fragment>;
+        return g.title ? <details key={`g:${g.title}`} className="trace" open={g.open}><summary>{g.title}</summary>{fields}</details> : <React.Fragment key="\u0000loose">{fields}</React.Fragment>;
       })}
       {(action.form?.extra ?? []).map((e, i) => (
         <label className="field" key={e.label}>

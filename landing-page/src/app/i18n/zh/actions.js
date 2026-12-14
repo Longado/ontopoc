@@ -266,4 +266,9 @@ export default {
   "set.failed": "没有提交。{error}",
   "set.open": "对一批对象运行行为",
   "settings.stepName": "第 {n} 步 · {name}",
+  "settings.problem.groupLong": "分组的标题最多 40 个字",
+  "settings.problem.groupSame": "有两个分组标题相同",
+  "settings.problem.extraSame": "有两个额外参数名字相同",
+  "chain.problem.copyTwice": "第 {n} 步：同一个属性被抄了两次",
+  "set.rowsLocked": "要单选行，请先清除选择",
 };

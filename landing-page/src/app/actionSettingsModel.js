@@ -26,12 +26,17 @@ export function settingsPayload(s) {
   return out;
 }
 
+const repeated = (names) => { const seen = new Set(names.map((n) => String(n ?? "").trim().toLowerCase()).filter(Boolean)); return seen.size < names.filter((n) => String(n ?? "").trim()).length; };
+
 /** The first thing wrong with the settings; "" when they can be saved. */
 export function settingsProblem(s) {
   if ((s.groups ?? []).length > MAX_GROUPS) return t("actions.settings.problem.groups");
   if ((s.groups ?? []).some((g) => !String(g.title ?? "").trim())) return t("actions.settings.problem.groupTitle");
+  if ((s.groups ?? []).some((g) => String(g.title).trim().length > MAX_TEXT)) return t("actions.settings.problem.groupLong");
+  if (repeated((s.groups ?? []).map((g) => g.title))) return t("actions.settings.problem.groupSame");
   if ((s.extra ?? []).length > MAX_EXTRA) return t("actions.settings.problem.extra");
   if ((s.extra ?? []).some((e) => String(e.label ?? "").length > MAX_TEXT || (e.required && !String(e.label ?? "").trim()))) return t("actions.settings.problem.extraLabel");
+  if (repeated((s.extra ?? []).map((e) => e.label))) return t("actions.settings.problem.extraSame");
   if (String(s.submit_label ?? "").trim().length > MAX_TEXT) return t("actions.settings.problem.submit");
   if (String(s.success_message ?? "").trim().length > MAX_MESSAGE) return t("actions.settings.problem.success");
   return "";
@@ -59,6 +64,29 @@ export const runWords = (form) => ({ submit: form?.submit_label || t("actions.ru
 const extras = (settings) => settings?.extra ?? [];
 
 /** The reason with the extra parameters kept beside it on one line: "price fix · Ticket: T-9". */
+/** Where each old step number goes when a step moves by `delta` (moveMap) or goes (removeMap): {oldNumber: newNumber | null}. */
+export function moveMap(count, i, delta) {
+  const map = Object.fromEntries(Array.from({ length: count }, (_, k) => [k + 1, k + 1]));
+  const to = i + delta;
+  if (i < 0 || i >= count || to < 0 || to >= count) return map;
+  map[i + 1] = to + 1;
+  map[to + 1] = i + 1;
+  return map;
+}
+export const removeMap = (count, i) => Object.fromEntries(Array.from({ length: count }, (_, k) => [k + 1, k === i ? null : k < i ? k + 1 : k]));
+
+/** The groups with each chain parameter "<step>:<column>" renumbered by the map; one whose step is gone leaves its group. */
+export const remapGroups = (groups, map) =>
+  groups.map((g) => ({
+    ...g,
+    columns: g.columns.map((c) => {
+      const m = /^(\d+):(.*)$/.exec(c);
+      if (!m) return c;
+      const to = map[Number(m[1])];
+      return to == null ? null : `${to}:${m[2]}`;
+    }).filter((c) => c !== null),
+  }));
+
 export const composeReason = (reason, values, settings) =>
   [String(reason ?? "").trim(), ...extras(settings).map((e, i) => (String(values?.[i] ?? "").trim() ? `${e.label}: ${String(values[i]).trim()}` : ""))].filter(Boolean).join(" · ");
 
