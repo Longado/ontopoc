@@ -298,19 +298,34 @@ NOTHING = {'types': [], 'properties': [], 'query_text': None}
 
 
 def _kept_names(conn, user: dict | None) -> list[str]:
-    """What this person may not read, by name: the names of the types kept from them and the columns kept from them on the types they may read."""
-    from ontology_poc_generator import workspace_questions as wq
-    from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row
+    """What this person may not read, by every name it has (its name, its English name, its other names): the types kept from them, the columns kept from them on
+    the types they may read (the column, its display name and its other names), and the views, relations, derived properties and measures they may not see.
+    Each is judged by the helper that already says so for that kind of definition; nothing here is a rule of its own."""
+    from ontology_poc_generator import measures, other_names, workspace_questions as wq
+    from ontology_poc_generator.derived_properties import derived_visible
+    from ontology_poc_generator.object_relations import _relation_visible
+    from ontology_poc_generator.object_types import DERIVED_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, element_row
+    from ontology_poc_generator.object_views import view_visible
     from ontology_poc_generator.type_access import hidden_columns
     names = []
-    for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
-        if not wq._may_see(conn, user, element_id):
+
+    def own(content):
+        names.extend([content.get('name'), content.get('english_name'), *other_names.of(content)])
+
+    kinds = ((TYPE_PREFIX, None), (VIEW_PREFIX, view_visible), (RELATION_PREFIX, _relation_visible), (DERIVED_PREFIX, derived_visible), (measures.PREFIX, measures.visible))
+    for prefix, may in kinds:
+        for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(prefix), prefix)).fetchall():
             row = element_row(conn, element_id)
-            content = _content(row) if row else {}
-            names += [content.get('name'), content.get('english_name')]
-        else:
-            names += list(hidden_columns(conn, element_id, user))
-    return [n for n in names if isinstance(n, str) and n]
+            content = _content(row) if row is not None and row['content_json'] else {}
+            if (may is None and not wq._may_see(conn, user, element_id)) or (may is not None and row is not None and not may(conn, row, user)):
+                own(content)
+            elif may is None:
+                kept = hidden_columns(conn, element_id, user)
+                names.extend(kept)
+                for p in content.get('properties') or []:
+                    if isinstance(p, dict) and p.get('column') in kept:
+                        own(p)
+    return [n for n in dict.fromkeys(names) if isinstance(n, str) and n]
 
 
 def _names_kept(section: dict, kept: list[str]) -> bool:
