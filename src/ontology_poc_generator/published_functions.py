@@ -862,12 +862,21 @@ def rerun(conn, user: dict | None, payload: dict, gateway=None) -> dict:
             _person_writes(user, ('重跑试运行', 'Re-running a trial'))
             profile = None
         else:
-            _, out = _callable(conn, user, content['english_name'])
-            if _token(user) and then['function_version'] != out['version']:
-                _refuse(f'这条记录是第 {then["function_version"]} 版的，现在发布的是第 {out["version"]} 版：令牌只能重跑现在发布的版本的记录，旧版本的记录由本人登录页面来重跑',
-                        f'This record ran version {then["function_version"]}, and version {out["version"]} is published now: a token re-runs only records of the version published now; a person signed in to the page re-runs an older one',
-                        409, 'superseded')
-            profile = _granted(conn, user, content['english_name'], payload.get('profile'))
+            from ontology_poc_generator import function_asks
+            pinned = function_asks.pinned_call(conn, user, content['english_name'], payload.get('profile'))   # a profile that pins a version: that one, as a call does
+            if pinned is not None:
+                profile, out = pinned
+                if then['function_version'] != out['version']:
+                    _refuse(f'这条记录是第 {then["function_version"]} 版的，这个智能体配置只允许第 {out["version"]} 版：用它只能重跑那一版的记录',
+                            f'This record ran version {then["function_version"]}, and this agent profile grants version {out["version"]} only: through it, only records of that version are re-run',
+                            409, 'superseded')
+            else:
+                _, out = _callable(conn, user, content['english_name'])
+                if _token(user) and then['function_version'] != out['version']:
+                    _refuse(f'这条记录是第 {then["function_version"]} 版的，现在发布的是第 {out["version"]} 版：令牌只能重跑现在发布的版本的记录，旧版本的记录由本人登录页面来重跑',
+                            f'This record ran version {then["function_version"]}, and version {out["version"]} is published now: a token re-runs only records of the version published now; a person signed in to the page re-runs an older one',
+                            409, 'superseded')
+                profile = _granted(conn, user, content['english_name'], payload.get('profile'))
     return _run(conn, user, content, 'rerun', then['function_version'], profile, then, granted=not trial, gateway=gateway)
 
 
