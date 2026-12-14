@@ -1,3 +1,4 @@
+import { citedLines } from "./reportModel.js";
 import React, { useEffect, useRef, useState } from "react";
 import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
@@ -284,6 +285,7 @@ export function Basis({ record, onEdit }) {
           </>
         )}
         {profileLine(record.profile) && <><dt>{t("profiles.answer.title")}</dt><dd>{profileLine(record.profile)}{linkLine(record.link) && <span className="muted small block">{linkLine(record.link)}</span>}</dd></>}
+        {citedLines(record.profile).length > 0 && <><dt>{t("reports.cited.title")}</dt><dd>{citedLines(record.profile).map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
         {read.length > 0 && <><dt>{t("ask.basis.read")}</dt><dd>{read.map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
         {record.limited_by_rule?.length > 0 && (
           <>

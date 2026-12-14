@@ -34,6 +34,7 @@ import { QaPage } from "./QaPage.jsx";
 import { SchedulesPage } from "./SchedulesPage.jsx";
 import { WatchesPage } from "./WatchesPage.jsx";
 import { AskSchedulesPage } from "./AskSchedulesPage.jsx";
+import { ReportsPage } from "./ReportsPage.jsx";
 import { SourcePage } from "./SourcePage.jsx";
 import { SourcesPage } from "./SourcesPage.jsx";
 import { RelationForm } from "./RelationForm.jsx";
@@ -342,6 +343,7 @@ const VIEWS = {
   watches: (route) => <WatchesPage route={route} />,
   watch: (route) => <WatchesPage route={route} />,
   scheduled: (route) => <AskSchedulesPage route={route} />,
+  reports: (route) => <ReportsPage route={route} />,
   planned: (route) => <Planned route={route} />,
 };
 
