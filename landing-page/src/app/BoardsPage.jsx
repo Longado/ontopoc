@@ -10,6 +10,7 @@ import { useT } from "./i18n/index.js";
 import { Answer, Basis } from "./QaPage.jsx";
 import { queryRecord } from "./qaModel.js";
 import { timeText } from "./format.js";
+import { scheduleThisHref } from "./scheduleModel.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { Icon } from "./ui/Icon.jsx";
@@ -338,6 +339,7 @@ export function BoardsPage() {
                   <span className="bh-chip">{expiryText(b)}</span>
                 </span>
               </a>
+              {b.may_change && <a className="small" href={scheduleThisHref("board", b.id)}>{t("asksched.scheduleThis")}</a>}
             </li>
           ))}
         </ul>

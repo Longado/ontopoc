@@ -11,6 +11,7 @@ import { MeaningsCard, NoModel, PlanCard, ProposalCard } from "./AssistantCards.
 import { filterByMode, filterModes, pastTurn, railItems, scopeOf } from "./assistantHistoryModel.js";
 import { PastTurn, modeLabel } from "./PastTurn.jsx";
 import { timeText } from "./format.js";
+import { scheduleThisHref } from "./scheduleModel.js";
 import { answerDownloads, answerView, basisConfirmedText, besideView, carriedNote, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, reasonSource, refusalBranch, staleHeading, staleLines, standingText, stepSource, timeWarning, todayNote } from "./qaModel.js";
 import { groupByDay, isThinking, newTurn, savedTurn, sendsOn, settle, suggestions, threadTitle } from "./chatModel.js";
 import { ObjectGraph } from "./ObjectGraph.jsx";
@@ -419,6 +420,7 @@ function AnswerCardBody({ record, mayBuild, onEdit }) {
           {answerDownloads(record).length > 0 && (
             <p className="downloads small">{answerDownloads(record).map((d) => <a key={d.format} className="download" href={d.href} download>{d.label}</a>)}</p>
           )}
+          {record.id != null && isAnswer(record) && <p className="small"><a href={scheduleThisHref("question", record.id)}>{t("asksched.scheduleThis")}</a></p>}
           <details className="basis">
             <summary>{t("ask.card.basis")}</summary>
             <Basis record={record} onEdit={onEdit} />

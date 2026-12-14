@@ -2,6 +2,8 @@
 // noCjk.test.js fails when one of these still holds Chinese characters outside comments.
 // A builder who converts a file adds it here, one line per file, in the same commit.
 export const CONVERTED = [
+  "scheduleModel.js",
+  "AskSchedulesPage.jsx",
   "rightsModel.js",
   "WhoCanEdit.jsx",
   "AppPages.jsx",

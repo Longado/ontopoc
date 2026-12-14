@@ -347,6 +347,16 @@ export const deleteWatch = (id) => send("/api/workspace/watches/delete", { id })
 export const runWatch = (id) => send("/api/workspace/watches/run", { id }).then((b) => b.run);
 export const subscribeWatch = (id, on) => send("/api/workspace/watches/subscribe", { id, on });
 
+// scheduled questions and boards: a saved question or a board worked out again on a clock for each subscriber under their own access
+export const getAskSchedules = () => request("/api/workspace/ask-schedules");
+export const getAskSchedule = (id) => request(`/api/workspace/ask-schedules/${encodeURIComponent(id)}`);
+export const createAskSchedule = (fields) => send("/api/workspace/ask-schedules", fields);
+export const updateAskSchedule = (fields) => send("/api/workspace/ask-schedules/update", fields);
+export const deleteAskSchedule = (id) => send("/api/workspace/ask-schedules/delete", { id });
+export const pauseAskSchedule = (id) => send("/api/workspace/ask-schedules/pause", { id });
+export const resumeAskSchedule = (id) => send("/api/workspace/ask-schedules/resume", { id });
+export const subscribeAskSchedule = (id, on) => send("/api/workspace/ask-schedules/subscribe", { id, on });
+
 export const getSchedules = () => request("/api/workspace/schedules").then((b) => b.schedules);
 export const getScheduleRuns = (id) => request(`/api/workspace/schedules/${id}/runs`).then((b) => b.runs);
 export const createSchedule = (fields) => send("/api/workspace/schedules", fields);

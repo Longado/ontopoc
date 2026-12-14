@@ -5,6 +5,7 @@ export default {
   "boards": "Boards",
   "pages": "Pages",
   "watches": "Watches",
+  "scheduled": "Scheduled",
   "audit": "Audit log",
   "notices": "Notifications",
   "group.data": "Data",
