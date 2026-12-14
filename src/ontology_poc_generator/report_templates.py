@@ -307,25 +307,33 @@ def _kept_names(conn, user: dict | None) -> list[str]:
     from ontology_poc_generator.object_types import DERIVED_PREFIX, RELATION_PREFIX, TYPE_PREFIX, VIEW_PREFIX, _content, element_row
     from ontology_poc_generator.object_views import view_visible
     from ontology_poc_generator.type_access import hidden_columns
-    names = []
+    hidden, shown = [], set()
 
-    def own(content):
-        names.extend([content.get('name'), content.get('english_name'), *other_names.of(content)])
+    def own(content, into):
+        into.extend([content.get('name'), content.get('english_name'), content.get('reverse_name'), *other_names.of(content)])
 
     kinds = ((TYPE_PREFIX, None), (VIEW_PREFIX, view_visible), (RELATION_PREFIX, _relation_visible), (DERIVED_PREFIX, derived_visible), (measures.PREFIX, measures.visible))
     for prefix, may in kinds:
         for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(prefix), prefix)).fetchall():
             row = element_row(conn, element_id)
-            content = _content(row) if row is not None and row['content_json'] else {}
-            if (may is None and not wq._may_see(conn, user, element_id)) or (may is not None and row is not None and not may(conn, row, user)):
-                own(content)
-            elif may is None:
+            if row is None or not row['content_json']:   # no content, no names (and the visibility helpers read it)
+                continue
+            content = _content(row)
+            if (may is None and not wq._may_see(conn, user, element_id)) or (may is not None and not may(conn, row, user)):
+                own(content, hidden)
+                continue
+            visible = []
+            own(content, visible)
+            if may is None:
                 kept = hidden_columns(conn, element_id, user)
-                names.extend(kept)
+                hidden.extend(kept)
                 for p in content.get('properties') or []:
-                    if isinstance(p, dict) and p.get('column') in kept:
-                        own(p)
-    return [n for n in dict.fromkeys(names) if isinstance(n, str) and n]
+                    if isinstance(p, dict):
+                        (hidden if p.get('column') in kept else visible).extend([p.get('column'), p.get('name'), *other_names.of(p)])
+            shown.update(n.lower() for n in visible if isinstance(n, str))
+    # Careful rather than clever: a name that something the reader may read also has (a column of the same name on another type, a derived property called like a
+    # visible column) is not held against a section. The model is told only what the reader may read, so it cannot reach the hidden one by that name.
+    return [n for n in dict.fromkeys(hidden) if isinstance(n, str) and n and n.lower() not in shown]
 
 
 def _names_kept(section: dict, kept: list[str]) -> bool:
