@@ -8,7 +8,8 @@ keeps the rest with their codes (skipped). Each object that goes in is an ordina
 'action_submitted' line; the batch has one 'action_batch_submitted' line. A batch never reads the set again: a person approves what was submitted.
 
 Another builder approves the whole batch once (decide): the same guards as a single approval (not the submitter while two-person confirmation is on, never
-the owner of the token that asked), and the approver must read every object, or they are refused in words that name no row and no count and the batch waits.
+the owner of the token that asked), the approver must be allowed to write the dataset (rights.may_write_dataset: the edit list of every type it backs,
+403 with the code), and the approver must read every object, or they are refused in words that name no row and no count and the batch waits.
 Then, in one write under the upload lock: the action, its type and the dataset still as submitted (the version is pinned, so no single object can drift while
 the others stand) and every child's checks and order still holding; one new version of the dataset by key (an edit), or without the objects (a delete), or with
 them put back (the undo of a delete); a write-back queued, an approved state, a line and a notice per child (as its own approval tells it: its conditions
@@ -33,7 +34,7 @@ from ontology_poc_generator import object_actions as oa
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.object_types import TypeRefused, _content, _visible, element_row, recheck_after_write
-from ontology_poc_generator.rights import RightsRefused, withheld
+from ontology_poc_generator.rights import RightsRefused, refuse_dataset, withheld
 from ontology_poc_generator.row_rules import conflict_with_actions, keeps, restriction
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.workspace_store import _canonical, _key_of, apply_upload, carry_model_marks, current_dataset, dataset_records, log_line, now_text, plan_upload
@@ -482,6 +483,7 @@ def decide(conn, payload, who: str | None, user: dict | None) -> dict:
                  lambda c: tr(f'{who} 驳回了 #{c["id"]}（{c["submitted_by"]} 提交）：{shown(c)}', f'{who} rejected #{c["id"]} (submitted by {c["submitted_by"]}): {shown(c)}') + (tr(f'，{note}', f', {note}') if note else ''),
                  tr(f'{_unsigned(who)} 驳回了批量 #{batch["id"]}（{batch["submitted_by"]} 提交）：{batch["count"]} 个对象', f'{_unsigned(who)} rejected batch #{batch["id"]} (submitted by {batch["submitted_by"]}): {objects_en(batch["count"])}') + (tr(f'，{note}', f', {note}') if note else ''))
         return _read_back(conn, batch['id'], user)
+    refuse_dataset(conn, user, [batch['dataset']], BatchRefused, code=lambda code: code)   # the approver writes the rows: the edit list of every type on the dataset (rights.may_write_dataset)
     if action['state'] != 'confirmed':
         refuse(tr(f'这个行为现在{oa.STATE_WORDS.get(action["state"], action["state"])}，不能批准：先让它回到已确认', f'This action {oa.STATE_WORDS.get(action["state"], action["state"])}, so this cannot be approved: get it confirmed again first'))
     if type_row['state'] != 'confirmed':
@@ -499,6 +501,7 @@ def _approve(conn, batch: dict, children: list[dict], action: dict, content: dic
     conn.execute('BEGIN IMMEDIATE')   # one write: the new version, every child's state, the write-backs, the notice and the batch's state (the caller holds the upload lock)
     try:
         withheld('decide_actions')   # the approver's custom role, inside the write: nothing of it is kept when refused
+        refuse_dataset(conn, user, [batch['dataset']], BatchRefused, code=lambda code: code)   # again under the lock: an edit list set since decide looked holds
         dataset = current_dataset(conn, batch['dataset'])
         moved = []
         if action['version'] != batch['action_version']:

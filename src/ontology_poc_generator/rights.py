@@ -312,6 +312,7 @@ DATASET_WRITERS = {
     'workspace_sources.refresh_table': 'pull_table (and refresh_dataset through it) before the database is read; again under the lock; a schedule: _run_source',
     'workspace_pipelines._write_outputs': 'run_now and fill_answers before the run; again after BEGIN IMMEDIATE; editing, confirming and making the pipeline too',
     'object_actions.decide': 'the approver, on every dataset the approval writes (_datasets_written), before any row is written',
+    'action_batches._approve': 'the approver, on the dataset of the batch: in decide before the lock, again inside the write after BEGIN IMMEDIATE',
     'object_actions._write_step': "a chain's step, written inside decide after its approver was checked on every step's dataset",
     'case_drafter.draft': 'before the model is asked; again under the lock beside _name_free',
 }
