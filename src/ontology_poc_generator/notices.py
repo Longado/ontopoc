@@ -703,14 +703,30 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     return out
 
 
+def _handle(conn, run_id: int, delivery_id: int) -> str:
+    """What a page calls an e-mail of a run: "<run>.<its place among the run's e-mails>". Not the row's own number, which counts every delivery of the workspace, and so
+    every one to a person or about a row this reader cannot see."""
+    place = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' AND id <= ?", (run_id, delivery_id)).fetchone()[0]
+    return f'{run_id}.{place}'
+
+
+def _delivery_of(conn, handle) -> int | None:
+    """The row of a handle (_handle), or None when there is no such e-mail."""
+    found = re.fullmatch(r'([1-9][0-9]{0,15})\.([1-9][0-9]{0,6})', handle) if isinstance(handle, str) else None
+    if found is None:
+        return None
+    row = conn.execute("SELECT id FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT 1 OFFSET ?", (int(found[1]), int(found[2]) - 1)).fetchone()
+    return row[0] if row else None
+
+
 def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> list[dict]:
     """The e-mails of one run, each with every try, and whether this person may send it again."""
     out = []
     for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
                           (run_id, RUNS_SHOWN)).fetchall():
         who = people.get(d[1])
-        out.append({'id': d[0], 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
-                    'resend_of': d[7], 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
+        out.append({'id': _handle(conn, run_id, d[0]), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
+                    'resend_of': _handle(conn, run_id, d[7]) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
                     'tries': [{'attempt': n, 'at': when, 'outcome': result, 'reason': why, 'status': code}
                               for n, when, result, why, code in conn.execute('SELECT attempt, at, outcome, reason, smtp_status FROM notify_attempt WHERE delivery_id = ? ORDER BY attempt', (d[0],))]})
     return out
@@ -1116,7 +1132,7 @@ def test_send(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         conn.execute('ROLLBACK')
         raise
     notice_email.wake(conn)
-    return {'delivery': delivery, 'state': 'queued'}
+    return {'delivery': _handle(conn, run_id, delivery), 'state': 'queued'}
 
 
 def _resend_problem(conn, delivery_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> tuple[int, str] | None:
@@ -1148,8 +1164,8 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{delivery}: send an e-mail of a run again: the same subject, text and HTML part, to the person's address now, recorded as a new delivery of the same run
     (`resend_of`) with its own tries. Refused as _resend_problem says. The sender sends it."""
     _person(conn, user)
-    delivery_id = payload.get('delivery')
-    if not isinstance(delivery_id, int) or isinstance(delivery_id, bool):
+    delivery_id = _delivery_of(conn, payload.get('delivery')) if has_schema(conn) else None
+    if delivery_id is None:
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     found = conn.execute("SELECT r.subject FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone() if has_schema(conn) else None
     action = element_row(conn, found[0]) if found else None
@@ -1177,4 +1193,4 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
         conn.execute('ROLLBACK')
         raise
     notice_email.wake(conn)
-    return {'delivery': made, 'state': 'queued'}
+    return {'delivery': _handle(conn, old[0], made), 'state': 'queued'}

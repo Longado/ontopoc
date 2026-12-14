@@ -286,19 +286,20 @@ class DeliveryTests(TemplateCase):
             self.assertEqual(status, 200, made)
             token = TokenClient(base, made['token'])
             self.assertEqual(token.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 403)   # only people resend
-            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': 99999})[0], 404)
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': '99999.1'})[0], 404)
             self.assertEqual(sink.messages and len(sink.messages), 1)
             status, body = bob.post(NOTIFY + '/resend', {'delivery': shown['id']})
             self.assertEqual(status, 200, body)
             self.drained(out)
             self.assertEqual([m['to'] for m in sink.messages], [['vera@example.test']] * 2)
             rows = self.deliveries(out)
-            self.assertEqual([(r[3], r[6]) for r in rows], [('sent', None), ('sent', shown['id'])])
+            self.assertEqual([(r[3], r[6]) for r in rows], [('sent', None), ('sent', rows[0][0])])
             first, second = self.mails(sink)
             self.assertEqual([first['Subject'], first.get_body(preferencelist=('plain',)).get_content(), first.get_body(preferencelist=('html',)).get_content()],
                              [second['Subject'], second.get_body(preferencelist=('plain',)).get_content(), second.get_body(preferencelist=('html',)).get_content()])   # the same text
             again = self.runs(ann)[0]['deliveries']
             self.assertEqual(sorted(d['resend_of'] for d in again if d['resend_of']), [shown['id']])
+            self.assertEqual(sorted(d['id'] for d in again), [shown['id'], body['delivery']])   # a place in its run, not a number counting the whole workspace's e-mail
             self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': body['delivery']})[0], 200)   # a resend may itself be sent again
 
     def test_a_failed_mail_can_be_resent_and_a_resend_is_refused_once_the_person_may_no_longer_read_what_it_says(self):
@@ -331,9 +332,11 @@ class DeliveryTests(TemplateCase):
             self.change(bob, ann)
             self.drained(out)
             conn = sqlite3.connect(out / 'workspace.sqlite')
-            in_app = conn.execute("SELECT id FROM notify_delivery WHERE channel = 'in_app'").fetchone()[0]
-            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': in_app})[0], 404)
-            self.assertEqual(ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})[0], 200)
+            run = conn.execute("SELECT MIN(run_id) FROM notify_delivery WHERE channel = 'in_app'").fetchone()[0]
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': f'{run}.9'})[0], 404)   # an in-app notice is no e-mail of the run: nothing to send again
+            for bad in (3, None, '1', 'x.y', '0.1', f'{run}.0'):
+                self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': bad})[0], 404, bad)
+            status, made = ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})
+            self.assertEqual(status, 200, made)
             self.drained(out)
-            test = conn.execute("SELECT MAX(id) FROM notify_delivery").fetchone()[0]
-            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': test})[0], 409)
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': made['delivery']})[0], 409)

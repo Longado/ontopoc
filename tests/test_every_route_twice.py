@@ -61,7 +61,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from ontology_poc_generator import access, accounts, mcp_server, ontology_server, rule_items, sources_http, use_layer
+from ontology_poc_generator import access, accounts, mcp_server, notice_email, ontology_server, rule_items, sources_http, use_layer
 from ontology_poc_generator import ask_steps
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
@@ -442,6 +442,7 @@ POST_CLASSES = {
     '/api/workspace/relations(/(update|confirm|preview))?': TRACE + '; ' + WRITES + '; preview ' + DRAFT,
     '/api/workspace/queue/(confirm|confirm-group|send-back)': TRACE + '; ' + WRITES,
     '/api/workspace/actions(/(update|confirm|submit|decide|withdraw|undo|notify))?': TRACE + '; ' + WRITES,
+    '/api/workspace/actions/notify/(preview|test|resend)': TRACE + '; ' + WRITES + ' (test and resend queue an e-mail to a person); preview fills a notice for a chosen object and ' + DRAFT,
     '/api/workspace/actions/batch(/(decide|withdraw|undo))?': TRACE + '; ' + WRITES + ' (one action over an object set, read as her rows: a batch of pending records, decided, withdrawn and undone as a whole: action_batches)',
     '/api/workspace/agent-requests': TRACE + '; ' + WRITES + ' (an agent\'s action request: a pending record and a line of the append-only log, refused or not)',
     '/api/v1/objects/load': RUN_TWICE, '/api/v1/objects/aggregate': RUN_TWICE, '/api/v1/functions/call': RUN_TWICE + ' (each call keeps a run record of its own)',
@@ -772,7 +773,8 @@ def readout(variant: str) -> dict:
     def keep(*args, **kwargs):
         held['server'] = make(*args, **kwargs)
         return held['server']
-    with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), outside_server(variant) as fake, mock.patch.object(ontology_server, 'make_server', keep):
+    with (mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), outside_server(variant) as fake, mock.patch.object(ontology_server, 'make_server', keep),
+          mock.patch.object(notice_email, 'TRIES', 1)):   # one try: nothing listens at the mail port, and a try again would wait a minute (retries: tests/test_notice_templates.py)
         model = RecordingModel()
         with harness.service(gateway=model) as (base, out):
             team = harness.people(base, 'ann', 'bob', 'vera', 'lena', roles={'vera': 'viewer'})
@@ -1387,6 +1389,16 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     for action in TRACE_ACTIONS:
         view_of(action['name'])
     t('notify', lena, 'POST', '/api/workspace/actions/notify', {'action': NEW_ORDER['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['lena']]}], 'channel': 'in_app'})
+    # the notice's own text (notices: templates): saved, filled for each key as she reads it, test-sent to herself, an e-mail of its log sent again
+    t('notice template', lena, 'POST', '/api/workspace/actions/notify', {'action': NEW_ORDER['name'], 'recipients': [{'kind': 'people', 'user_ids': [ids['lena']]}], 'channel': 'both',
+                                                                         'template': {'subject': 'Order {{order_id}}', 'body': 'Amount {{amount}} for {{recipient}}', 'link': {'label': 'Open'}}})
+    for key in (EDITED, PROBE_KEY, REPEAT_KEY):
+        t(f'notice preview {key}', lena, 'POST', '/api/workspace/actions/notify/preview', {'action': NEW_ORDER['name'], 'key': {'order_id': key}})
+    t('notice test', lena, 'POST', '/api/workspace/actions/notify/test', {'action': NEW_ORDER['name'], 'key': {'order_id': EDITED}})
+    settled(out)
+    _, seen = view_of(NEW_ORDER['name'])
+    handles = [d['id'] for run in ((seen or {}).get('notify') or {}).get('runs', []) for d in run.get('deliveries', [])]
+    t('notice resend', lena, 'POST', '/api/workspace/actions/notify/resend', {'delivery': handles[0] if handles else '1.1'})
     # the undos: of each approved delete and of the create (lena), of the edit (her token); bob approves each at once
     records = {r['key'].get('order_id'): r for r in _json(raw(bob, 'GET', '/api/workspace/actions/' + quote(DROP['name']))).get('records', []) if r['state'] == 'approved'}
     for key in DELETED:
