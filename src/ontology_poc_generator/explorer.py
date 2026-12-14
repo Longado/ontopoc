@@ -14,7 +14,9 @@ module adds is the selection (which rows), and the standing of a result:
 """
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work
+from contextlib import contextmanager, nullcontext
+
+from ontology_poc_generator import derived_properties, heavy_work
 from ontology_poc_generator.lang import TrMap, tr
 import contextlib
 from contextvars import ContextVar
@@ -26,7 +28,7 @@ import sqlite3
 
 from ontology_poc_generator.caliber import grey_reasons, lines_of, root_reason
 from ontology_poc_generator.ai_properties import text_only_refusal
-from ontology_poc_generator.derived_properties import DOUBLED_FNS, confirmed_columns, doubled_over
+from ontology_poc_generator.derived_properties import DOUBLED_FNS, column_sql, confirmed_columns, derived_columns, doubled_over
 from ontology_poc_generator.entity_names import matches_name
 from ontology_poc_generator.named_views import ORDERED_TEXT
 from ontology_poc_generator.object_relations import _relation_visible, as_list, name_from, relation_id
@@ -37,7 +39,7 @@ from ontology_poc_generator.pipeline_funcs import register
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, _aggregate_sql, aggregation_options
 from ontology_poc_generator.row_rules import restriction
 from ontology_poc_generator import reader_rows
-from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, number_cmp, register as register_readings, row_text
+from ontology_poc_generator.row_sql import NAME_IS, canonical_sql, contains, inline, number_cmp, register as register_readings, row_text
 from ontology_poc_generator.type_access import hidden_columns
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.workspace_store import REPEAT_SAFE, fan_note, _canonical, _quote, current_dataset, fan_marks, fan_pipelines, fan_refusal, model_written_columns, not_measured, not_measured_refusal, shown_pipeline
@@ -106,10 +108,20 @@ def _frame(conn, user: dict | None, english: str) -> dict:
     name = _quote(dataset['table_name'])
     stored = [c[1] for c in conn.execute(f'PRAGMA main.table_info({name})').fetchall()]
     rid = table_row(conn, name)   # rowid, or its other name (sql_names)
-    rule = reader_rows.where(conn, dataset, reader_rows.reader_of(conn, user), stored, _quote)   # the rows this person reads, under their marker
+    reader = reader_rows.reader_of(conn, user)
+    rule = reader_rows.where(conn, dataset, reader, stored, _quote)   # the rows this person reads, under their marker
     # whether a row's place is its row number: the row numbers of every row, no cell of any (a place is a row's address, the same for everyone)
     total, low, high = conn.execute(f'SELECT COUNT(*), MIN({rid}), MAX({rid}) FROM {name} {reader_rows.whole_marker(dataset, "integrity")}').fetchone()
-    derived = confirmed_columns(conn, english, user)
+    from ontology_poc_generator import query_sql   # query_sql reads the workspace's modules this one is read by
+    guard = {}
+    if query_sql.ON:   # a per-row formula is worked out in the statement that reads the rows (_fetch, column_sql); the others by evaluate, counted
+        limited = reader.limit(conn, dataset['name']).clauses is not None
+        held = lambda: guard.setdefault('sql', (inline(conn, *rule) or False) if limited else None)   # the reader's rule written in, once a formula needs it
+        derived = derived_columns(conn, english, user, held, {c for c in stored if c not in hidden})
+        if any('sql' in d for d in derived):
+            derived_properties.register_text(conn)
+    else:
+        derived = confirmed_columns(conn, english, user)
     fields = [{'key': f'derived:{d["english_name"]}', 'column': None, 'name': d['name'], 'type': d['output_type'], 'code': False, 'derived': True, 'is_key': False,
                'confirmed': d['confirmed'], 'says': d['says'], 'element': d['id'], 'labels': {}, 'meaning': None, **({'ai_generated': True, 'model_written': True} if d.get('ai_generated') else {}), **({'ai_text': True} if d.get('ai_text') else {}),
                **({'doubled_rows': d['doubled_rows']} if d.get('doubled_rows') else {})} for d in derived]
@@ -121,7 +133,7 @@ def _frame(conn, user: dict | None, english: str) -> dict:
                        'meaning': {'state': held['state'] if held else None, 'element': held['element_id']} if p['enum'] else None, **({'model_written': True} if p['column'] in model else {})})
     return {'row': row, 'content': content, 'dataset': dataset, 'limit': limit, 'fields': fields, 'by_key': {f['key']: f for f in fields}, 'derived': derived,
             'sql': {'name': name, 'rid': rid, 'columns': [c for c in stored if c not in hidden], 'rule': rule, 'in_place': not total or (low == 1 and high == total),
-                    'places': reader_rows.whole_marker(dataset, 'integrity')}}
+                    'places': reader_rows.whole_marker(dataset, 'integrity'), 'distinct': {c: d['distinct'] for c, d in cols.items()}, 'guard': guard.get('sql')}}
 
 
 @_one_read
@@ -131,11 +143,28 @@ def _load(conn, user: dict | None, english: str) -> dict:
     return {**frame, 'rows': _fetch(conn, _picking(frame))}
 
 
-def _row(frame: dict, pos: int, n: int, rec: dict, rid: int) -> dict:
-    """A row as a page reads it: `pos` its place among every row, `n` among this person's, and its derived values, looked up by its row number `rid` (by which
-    derived_properties keys them: a place is the number of another row once the table has a gap)."""
+def _row(frame: dict, pos: int, n: int, rec: dict, rid: int, worked: dict | None = None) -> dict:
+    """A row as a page reads it: `pos` its place among every row, `n` among this person's, and its derived values: a formula's as the statement that read the
+    row worked it out (`worked`: by its key), the others looked up by its row number `rid` (by which derived_properties keys them: a place is the number of
+    another row once the table has a gap)."""
     derived = frame['derived']
-    return {'n': n, 'pos': pos, 'rid': rid, 'rec': rec, 'derived': {f'derived:{d["english_name"]}': d['values'].get(rid) for d in derived}}
+    return {'n': n, 'pos': pos, 'rid': rid, 'rec': rec,
+            'derived': {f'derived:{d["english_name"]}': (worked or {}).get(f'derived:{d["english_name"]}') if 'sql' in d else d['values'].get(rid) for d in derived}}
+
+
+@contextmanager
+def _every_row(conn):
+    """A read of every row this person may read that works a formula out (_fetch, _options): under Query's statement deadline (query_sql.statement_deadline);
+    past it the read is refused as Query refuses (409, its words: what to narrow, never how many rows), counted. Inside an outer deadline, that one holds."""
+    from ontology_poc_generator import query_sql   # as above
+    with query_sql.statement_deadline(conn) as outer:
+        try:
+            yield
+        except sqlite3.OperationalError as exc:
+            if outer is not None or 'interrupted' not in str(exc):
+                raise
+            query_sql._refused('derived_column', 'refused: statement past its time limit')
+            raise TypeRefused(query_sql.time_limit_words(), 409) from None
 
 
 def _picking(frame: dict) -> dict:
@@ -186,15 +215,19 @@ def _fetch(conn, sel: dict, offset: int | None = None, limit: int | None = None,
     """The rows a selection picks, in their order, as _row gives them; a page of them (offset, limit) when asked. `columns`: only these in 'rec' (a caller that
     reads no other, and a selection with no test in Python). Every row it picks, not a page: during a request, a slot of heavy_work first (need)."""
     frame, s = sel['frame'], sel['frame']['sql']
+    formulas = [d for d in frame['derived'] if 'sql' in d] if columns is None or sel['post'] else []   # worked out on the rows read (column_sql)
     columns = s['columns'] if columns is None or sel['post'] else [c for c in s['columns'] if c in columns]
     where, params = _condition(sel)
     page = f' LIMIT {int(limit)} OFFSET {int(offset)}' if limit is not None and not sel['post'] else ''
     if not page:
         heavy_work.need()
-    got = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in columns)} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}{page}', params).fetchall()
+    worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
+    with _every_row(conn) if formulas and not page else nullcontext():
+        got = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in columns)}{worked} FROM {s["name"]} WHERE {where} ORDER BY {s["rid"]}{page}', params).fetchall()
     rids = [g[0] for g in got]
     pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
-    rows = [_row(frame, pos[g[0]], num[g[0]], dict(zip(columns, g[1:])), g[0]) for g in got]
+    keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(columns)
+    rows = [_row(frame, pos[g[0]], num[g[0]], dict(zip(columns, g[1:cut])), g[0], dict(zip(keys, g[cut:]))) for g in got]
     if sel['post']:
         rows = [r for r in rows if all(test(r) for test in sel['post'])]
         if limit is not None:
@@ -221,10 +254,47 @@ def _by_size(text: str) -> tuple:
     return (number is None, number if number is not None else 0, text)
 
 
+def _option_pass(conn, frame: dict) -> dict[str, list | None]:
+    """The options of every stored field whose import profile says at most OPTION_LIMIT values, read in one statement over the rows this person may read
+    ({column: the values, or None when there are more than OPTION_LIMIT}). The profile ("column".distinct_count: the distinct stored values of the whole
+    table, written with the version by workspace_store.import_records, which every writer goes through) only chooses the fields: one this statement finds
+    more values in gets None, as _options gives it. A field holding a value read as NaN is left out: _options reads it in the order of its rows. Counted
+    (query_sql: field_list), as is each field read on its own."""
+    from ontology_poc_generator import query_sql   # query_sql reads the workspace's modules this one is read by
+    s = frame['sql']
+    few = [f['column'] for f in frame['fields'] if not f['derived'] and not f.get('ai_text') and f['column'] in s['columns']
+           and s['distinct'].get(f['column'], OPTION_LIMIT + 1) <= OPTION_LIMIT]
+    if not few:
+        return {}
+    texts = [row_text(_quote(c)) for c in few]
+    arrays = ', '.join(f'json_group_array(DISTINCT {t}) FILTER (WHERE {t} IS NOT NULL)' for t in texts)
+    got = conn.execute(f'SELECT {arrays} FROM {s["name"]} WHERE ({s["rule"][0]})', s['rule'][1]).fetchone()
+    out = {}
+    for column, array in zip(few, got):
+        seen = json.loads(array) if array else []
+        if len(seen) <= OPTION_LIMIT and any(math.isnan(n) for v in seen if (n := _number(v)) is not None):
+            query_sql.fell_back('field_list', 'a value read as NaN, listed in the order of the rows')
+            continue
+        out[column] = seen if len(seen) <= OPTION_LIMIT else None
+    query_sql._ran('field_list')
+    return out
+
+
 def _options(conn, frame: dict, field: dict) -> list[dict] | None:
     """The values a filter on this field can be picked from, read from the rows this person may read (so a limited person is not told what the whole data holds):
-    None when there are more than OPTION_LIMIT of them. They are sorted from the order they first come in, which decides where a value read as NaN goes."""
-    if field['derived']:   # worked out in Python: read on the rows this person may read
+    None when there are more than OPTION_LIMIT of them. They are sorted from the order they first come in, which decides where a value read as NaN goes.
+    A field _option_pass read (frame['options']) is taken from it."""
+    read = (frame.get('options') or {}).get(field['column'], ...) if not field['derived'] else ...
+    if read is not ...:
+        return None if read is None else [{'value': v, 'label': field['labels'].get(v)} for v in sorted(read, key=_by_size)]
+    formula = next((d for d in frame['derived'] if field['derived'] and f'derived:{d["english_name"]}' == field['key'] and 'sql' in d), None)
+    if formula is not None:   # worked out over the rows this person may read, in the order of their first row (as below)
+        s = frame['sql']
+        heavy_work.need()
+        with _every_row(conn):
+            seen = [v for v, _ in conn.execute(f'SELECT v, MIN(r) FROM (SELECT {s["rid"]} AS r, {row_text(column_sql(formula, s["guard"]))} AS v FROM {s["name"]} WHERE ({s["rule"][0]})) '
+                                               f'WHERE v IS NOT NULL GROUP BY v ORDER BY 2 LIMIT {OPTION_LIMIT + 1}', s['rule'][1])]
+    elif field['derived']:   # worked out in Python: read on the rows this person may read
         seen = list(dict.fromkeys(v for r in _fetch(conn, _picking(frame), columns=[]) if (v := _row_text(_value(r, field))) is not None))
     else:
         s, text = frame['sql'], row_text(_quote(field['column']))
@@ -484,22 +554,26 @@ def select_some(conn, user: dict | None, query: dict, enough) -> dict:
     sel = got['sel']
     frame, s = sel['frame'], sel['frame']['sql']
     where, params = _condition(sel)
+    formulas = [d for d in frame['derived'] if 'sql' in d]   # worked out on each page's rows, under the reader's rule (column_sql), as _fetch and page_after do
+    worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
+    keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(s['columns'])
     rows, last = [], None
-    while True:
-        after = f' AND {s["rid"]} > ?' if last is not None else ''
-        page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
-                            [*params, *([last] if last is not None else [])]).fetchall()
-        if not page:
-            return {'rows': rows, 'used': got['used'], 'complete': True}
-        last = page[-1][0]
-        rids = [g[0] for g in page]
-        pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
-        for g in page:
-            r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:])), g[0])
-            if all(test(r) for test in sel['post']):
-                rows.append(r)
-                if enough(rows):
-                    return {'rows': rows, 'used': got['used'], 'complete': False}
+    with _every_row(conn) if formulas else nullcontext():   # a set filtered on a formula may read every page: under one Query deadline, as _fetch
+        while True:
+            after = f' AND {s["rid"]} > ?' if last is not None else ''
+            page = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE ({where}){after} ORDER BY {s["rid"]} LIMIT {SOME_PAGE}',
+                                [*params, *([last] if last is not None else [])]).fetchall()
+            if not page:
+                return {'rows': rows, 'used': got['used'], 'complete': True}
+            last = page[-1][0]
+            rids = [g[0] for g in page]
+            pos, num = _numbers_of(conn, frame, 'pos', rids), _numbers_of(conn, frame, 'n', rids)
+            for g in page:
+                r = _row(frame, pos[g[0]], num[g[0]], dict(zip(s['columns'], g[1:cut])), g[0], worked=dict(zip(keys, g[cut:])))
+                if all(test(r) for test in sel['post']):
+                    rows.append(r)
+                    if enough(rows):
+                        return {'rows': rows, 'used': got['used'], 'complete': False}
 
 
 SOME_PAGE = 200   # the rows select_some reads at once
@@ -699,6 +773,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
 def explore_meta(conn, user: dict | None, english: str) -> dict:
     """What the explorer offers on a type: its fields (with the values a filter can be picked from), the views, and the relations a pivot can go through."""
     table = _frame(conn, user, english)
+    table['options'] = _option_pass(conn, table)   # the fields with few values, in one statement
     row = table['row']
     return {'type': _type_line(conn, user, row), 'dataset': table['dataset']['name'], 'dataset_version': table['dataset']['version'], 'rows': _count(conn, _picking(table)),
             'rows_limited': table['limit'] is not None, 'fields': [_field_view(conn, table, f) for f in table['fields']],
@@ -1230,9 +1305,12 @@ def page_after(conn, user: dict | None, query: dict, after: int | None, size: in
             heavy_work.need()
         where, params = _condition(sel)
         seek = f' AND {s["rid"]} > ?'
-        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
+        formulas = [d for d in frame['derived'] if 'sql' in d]   # worked out on the page's rows, under the reader's rule (column_sql), as _fetch does
+        worked = ''.join(f', {column_sql(d, s["guard"])}' for d in formulas)
+        got_rows = conn.execute(f'SELECT {s["rid"]}{"".join(", " + _quote(c) for c in s["columns"])}{worked} FROM {s["name"]} WHERE {where}{seek if after is not None else ""} '
                                 f'ORDER BY {s["rid"]} LIMIT {int(size)}', [*params, *([after] if after is not None else [])]).fetchall()
-        rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:]))) for g in got_rows]
+        keys, cut = [f'derived:{d["english_name"]}' for d in formulas], 1 + len(s['columns'])
+        rows = [_row(frame, rid=g[0], pos=None, n=None, rec=dict(zip(s['columns'], g[1:cut])), worked=dict(zip(keys, g[cut:]))) for g in got_rows]
         if len(rows) == size:   # whether a row follows: its row number alone, so a page hands Python no more than its own rows
             following = conn.execute(f'SELECT {s["rid"]} FROM {s["name"]} WHERE {where}{seek} ORDER BY {s["rid"]} LIMIT 1', [*params, rows[-1]['rid']]).fetchone()
             rows += [{'rid': following[0]}] if following else []

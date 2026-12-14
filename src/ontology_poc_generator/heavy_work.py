@@ -11,7 +11,7 @@ Python is let go when the slot is given back (workspace_questions._heavy).
 Every other read of a whole table during a request takes the same slot when it reads (need): a dataset's rows (workspace_store.dataset_records), a derived
 property over every object, the explorer's rows of a selection and a link table, an AI property's rows. The slot is kept until the request has its answer
 (request, around each request in ontology_server), so whatever reads again in that request keeps it: one slot per request at most, never one waited for
-while another is held. A thread holding the upload lock (Serial: the service's runs_lock) reads without one: those reads are one at a time already, and
+while another is held. A read that other threads of the request ask a model beside gives it back as it ends (for_the_read). A thread holding the upload lock (Serial: the service's runs_lock) reads without one: those reads are one at a time already, and
 waiting for a slot there could leave a request that holds a slot waiting for the lock. So at most SLOTS reads plus one hold rows in Python at once.
 The settings, read once from the environment at the first answer:
 
@@ -273,6 +273,20 @@ def before_model() -> None:
     and by the thread that hands a batch of calls to others (pipeline_llm.call_many), before it does: a slot is given back only by the thread holding it."""
     if getattr(HERE, 'held', None) is not None and getattr(HERE, 'pinned', False):
         give_back()
+
+
+@contextmanager
+def for_the_read():
+    """Around a read during a request that other threads of the request ask a model beside (workspace_store.key_errors: a build's extra runs ask while the
+    shown run checks its draft's keys): a slot need takes in it is given back at its end, an error's too, not kept until the request ends, because
+    before_model in those threads cannot give back a slot this thread holds. A slot held before it stays; the read still waits for the gate and counts
+    for its person (need)."""
+    before = getattr(HERE, 'held', None) is not None
+    try:
+        yield
+    finally:
+        if not before and getattr(HERE, 'held', None) is not None and getattr(HERE, 'pinned', False):
+            give_back()
 
 
 @contextmanager
