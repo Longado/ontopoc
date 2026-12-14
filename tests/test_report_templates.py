@@ -305,3 +305,47 @@ class KeptNamesTests(ReportCase):
                 self.assertEqual(rt._kept_names(conn, {'id': 1, 'role': 'viewer'}), [])
             finally:
                 conn.close()
+
+
+class KeptNamesRoundThreeTests(ReportCase):
+    def test_a_relation_view_or_derived_row_with_no_content_is_skipped_and_names_nothing(self):
+        from ontology_poc_generator import report_templates as rt
+        from ontology_poc_generator.workspace_store import open_workspace
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as out:
+            conn = open_workspace(Path(out) / 'workspace.sqlite')
+            conn.execute('BEGIN IMMEDIATE')
+            for element_id in ('relation:ghost', 'objview:ghost', 'derived:order:ghost', 'measure:ghost'):
+                conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES (?, 'checked', 1, NULL)", (element_id,))
+            conn.execute('COMMIT')
+            try:
+                self.assertEqual(rt._kept_names(conn, {'id': 1, 'role': 'viewer'}), [])
+            finally:
+                conn.close()
+
+    def test_the_reverse_name_of_a_relation_kept_from_the_reader_closes_a_section(self):
+        from tests import test_ask_in_steps as steps
+        relations = [{**r, 'reverse_name': '被工单指向'} if r['english_name'] == 'ticket_order' else r for r in steps.RELATIONS]
+        model = PlanModel(CHAIN)
+        with mock.patch.object(steps, 'RELATIONS', relations), self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, sections=[{'heading': 'A', 'question': '被工单指向的订单有多少？'}, {'heading': 'B', 'question': '订单有多少？'}])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            hers = self.run_report(vera, made)
+            self.assertEqual(hers['sections'][0]['status'], 'closed')
+            self.assertNotIn('被工单指向', ' '.join(r['asked'] for r in model.requests))
+
+    def test_a_hidden_name_that_a_visible_definition_also_has_does_not_close_a_section(self):
+        """Careful, not clever: a name the reader can read somewhere is not held against a section (the model is told only what they may read, so it cannot reach the
+        hidden one by that name). Here the order's 金额 is kept from Vera and the product has a visible property called 金额."""
+        from tests import test_ask_in_steps as steps
+        product = {**steps.PRODUCT, 'properties': [{'column': '产品名称'}, {'column': '品类'}, {'column': '单价', 'name': '金额'}]}
+        with mock.patch.object(steps, 'PRODUCT', product), self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, sections=[{'heading': 'A', 'question': '产品的金额是多少？'}, {'heading': 'B', 'question': '订单的金额是多少？'}])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            hers = self.run_report(vera, made)
+            self.assertNotEqual(hers['sections'][0]['status'], 'closed')
