@@ -591,9 +591,9 @@ def step_time(path: str, values) -> bool:
     return STEP_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
 
 
-# A function run's time in milliseconds (published_functions: a run record's ms) is the machine's speed too: skipped only at that path of a function route or
-# the call_function tool, and only while both values are whole numbers.
-RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.data)?(\.record)?\.ms')
+# A function run's time in milliseconds (published_functions: a run record's ms, and the ms of each read, step and model call in its trace) is the machine's
+# speed too: skipped only at those paths of a function route or the call_function tool, and only while both values are whole numbers.
+RUN_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>))?(\.data)?(\.record)?(\.trace(\.\w+(\[\d+\])?)*)?\.ms')   # and the times a trace keeps for each read, step and model call
 
 
 def run_time(key: str, path: str, values) -> bool:
