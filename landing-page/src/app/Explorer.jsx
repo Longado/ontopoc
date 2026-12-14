@@ -107,7 +107,7 @@ function TableView({ id, result, page, setPage, selection, onPick, onPickPage })
           </thead>
           <tbody>
             {result.rows.map((row, r) => (
-              <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
+              <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button,input")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
                 {selectable && <td className="keep"><input type="checkbox" checked={selection.all || selection.picked.has(result.numbers[r])} aria-label={t("actions.set.pickAria")} onChange={(e) => onPick(result.numbers[r], e.target.checked)} /></td>}
                 {row.map((v, i) => {
                   const e = result.enums[result.columns[i].column];
