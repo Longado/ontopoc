@@ -541,6 +541,7 @@ class ReviewFiveTests(ScheduleCase):
             made = self.make(ann, board['id'], [users['vera']], kind='board')
             self.run_at(BASE + timedelta(hours=1, minutes=1))
             self.assertEqual(admin.post('/api/users/update', {'id': users['ann'], 'role': 'viewer'})[0], 200)
+            self.assertEqual(ann.login('ann')[0], 200)   # a role change ends her session
             for route, payload in (('', {'kind': 'board', 'target': board['id'], 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}), ('/update', {'id': made['id'], 'version': made['version'], 'name': 'x'}),
                                    ('/pause', {'id': made['id']}), ('/resume', {'id': made['id']}), ('/delete', {'id': made['id']}),
                                    ('/subscribe', {'id': made['id'], 'on': True, 'user_id': users['vera']})):

@@ -157,6 +157,8 @@ def _may_edit_target(conn, user: dict | None, kind: str, target_id) -> bool:
         return row is not None and _same(user, row[1])
     from ontology_poc_generator import dashboards
     record = _board(conn, user, target_id)
+    if user.get('role') == 'viewer':   # a board's owner demoted to viewer edits nothing of it (_owns looks at the id only)
+        return False
     return record is not None and (dashboards._owns(user, record) or dashboards._editor(conn, user, record))
 
 
@@ -312,6 +314,12 @@ def _channel(payload: dict, old: dict | None = None) -> str:
     return channel
 
 
+def _clip(text: str) -> str:
+    """The words of a question or the name of a board as a schedule's name when none is typed: whitespace collapsed, clipped to MAX_NAME with an ellipsis."""
+    text = ' '.join(text.split())
+    return text if len(text) <= MAX_NAME else text[:MAX_NAME - 1].rstrip() + '…'
+
+
 def _name(payload: dict, fallback: str) -> str:
     name = payload.get('name') if payload.get('name') is not None else fallback
     name = name.strip() if isinstance(name, str) else ''
@@ -359,7 +367,7 @@ def create(conn, user: dict | None, payload: dict, now: datetime | None = None) 
         raise _refused(tr('没有这个问题或看板', 'There is no such question or board'), 404)
     if not _may_edit_target(conn, user, kind, target):
         raise _refused(tr('只有这个问题的提问人、看板的所有者或编辑者，或管理员，能给它定时', 'Only the asker of a question, the owner or an editor of a board, or an admin, can schedule it'), 403)
-    name = _name(payload, title_of(conn, draft) or '')
+    name = _name(payload, _clip(title_of(conn, draft) or ''))
     clock, channel = _clock(payload), _channel(payload)
     people = _people_to_add(conn, user, payload.get('subscribers'), draft)
     signer = _signer(user)
