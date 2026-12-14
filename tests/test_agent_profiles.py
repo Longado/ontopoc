@@ -179,7 +179,7 @@ class ConfirmingTests(ProfileCase):
             for field in ({'ask_budget': 1000}, {'max_calls': 10}, {'max_steps': 9}):
                 status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, **field})
                 self.assertEqual(status, 400, (field, body))
-            status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'instructions': 'x' * (20_000 + 1)}   # the limit was 4,000 before stage 2.5)
+            status, body = team['ann'].post('/api/workspace/profiles', {**PROFILE, 'instructions': 'x' * (20_000 + 1)})   # the limit was 4,000 before stage 2.5
             self.assertEqual(status, 400, body)
             made = self.confirmed(team)
             with mock.patch.object(ask_budget, 'PERSON_LIMIT', 1):

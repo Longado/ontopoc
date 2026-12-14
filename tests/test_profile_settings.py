@@ -93,8 +93,9 @@ class FollowUpTests(ProfileCase):
             self.assertEqual(texts, ['看看交付天数', '哪些订单已取消？', '按月看订单数'])   # the hidden column's one, blanks, non-text, too long and a repeat are dropped; three at most
             self.assertTrue(all(s['from_model'] for s in body['follow_ups']))
             self.assertNotIn('金额', json.dumps(body['follow_ups'], ensure_ascii=False))
-            kept = team['ann'].get(f'/api/workspace/questions/{body["id"]}')
+            kept = team['ann'].get(f'/api/workspace/ask/{body["id"]}')
             self.assertEqual(kept[0], 200, kept)
+            self.assertEqual([s['text'] for s in kept[1]['follow_ups']], texts)   # kept with the answer, still labelled
 
     def test_a_refused_or_unanswered_question_shows_no_follow_ups(self):
         model = PlanModel({'reasoning': '写不出', 'steps': [], 'missing': 'ontology', 'follow_ups': ['看看交付天数']})
