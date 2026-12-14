@@ -144,6 +144,9 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/watches(/[0-9]+)?', 'viewer', None),   # the watches a person may read (watches.readable): what they watch, and their own last number
     ('POST', r'/api/workspace/watches(/(update|delete|run))?', 'builder', 'manage_watches'),   # a builder defines a watch and names who hears; run: recompute now (a watcher never acts)
     ('POST', r'/api/workspace/watches/subscribe', 'viewer', 'subscribe'),   # anyone may subscribe to a watch they may read
+    ('GET', r'/api/workspace/ask-schedules(/[0-9]+)?', 'viewer', None),   # the scheduled questions and boards a person may read, with the counts of all, running and paused; the run history is theirs (or every push, for who may edit it)
+    ('POST', r'/api/workspace/ask-schedules(/(update|delete|pause|resume))?', 'viewer', 'ask'),   # made and changed by a person who may edit the question or board (checked on the row: ask_schedules); a token never
+    ('POST', r'/api/workspace/ask-schedules/subscribe', 'viewer', 'subscribe'),   # yourself if you may read it, someone else if you may edit it
     ('POST', r'/api/workspace/notices/read', 'viewer', None),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder', by_path('edit_pipelines', {'/api/workspace/pipelines/confirm': 'confirm'})),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
     ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder', 'manage_sources'),   # reading a table into a dataset is a builder's, like an upload (and the dataset's types' edit lists: rights.may_write_dataset)
@@ -307,6 +310,9 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # who hears of a change, how (in-app or e-mail) and when, and the watches that tell named people of a number: set by a person at the page (notices, watches)
                    '/api/workspace/actions/notify', '/api/workspace/actions/notify/preview', '/api/workspace/actions/notify/test', '/api/workspace/actions/notify/resend', '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run',
                    '/api/workspace/watches/subscribe', '/api/workspace/dashboards/draft',
+                   # a question or board worked out on a clock and pushed to its subscribers: made, changed, paused and subscribed by a person at the page (ask_schedules)
+                   '/api/workspace/ask-schedules', '/api/workspace/ask-schedules/update', '/api/workspace/ask-schedules/delete', '/api/workspace/ask-schedules/pause',
+                   '/api/workspace/ask-schedules/resume', '/api/workspace/ask-schedules/subscribe',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)

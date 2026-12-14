@@ -7,14 +7,16 @@ from ontology_poc_generator.lang import tr, unknown_endpoint
 import re
 from urllib.parse import unquote
 
-from ontology_poc_generator import agent_access, app_pages, change_preview, checked_numbers, dashboards, explorer, owl_export, watches, workspace_receipt
+from ontology_poc_generator import agent_access, app_pages, ask_schedules, change_preview, checked_numbers, dashboards, explorer, owl_export, watches, workspace_receipt
 from ontology_poc_generator.object_types import TypeRefused
 
 PREFIXES = ('/api/workspace/explore', '/api/workspace/dashboards', '/api/workspace/agent', '/api/workspace/impact', '/api/workspace/receipt', '/api/workspace/checked',
-            '/api/workspace/watches', '/api/workspace/pages')
+            '/api/workspace/watches', '/api/workspace/pages', '/api/workspace/ask-schedules')
 WRITES = ('/api/workspace/dashboards', '/api/workspace/dashboards/update', '/api/workspace/dashboards/delete', '/api/workspace/checked',   # the POSTs that change what is stored
           '/api/workspace/watches', '/api/workspace/watches/update', '/api/workspace/watches/delete', '/api/workspace/watches/run', '/api/workspace/watches/subscribe',
-          '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit')   # submit: an action record, under the lock actions take
+          '/api/workspace/pages', '/api/workspace/pages/update', '/api/workspace/pages/delete', '/api/workspace/pages/submit',
+          '/api/workspace/ask-schedules', '/api/workspace/ask-schedules/update', '/api/workspace/ask-schedules/delete', '/api/workspace/ask-schedules/pause', '/api/workspace/ask-schedules/resume',
+          '/api/workspace/ask-schedules/subscribe')   # submit: an action record, under the lock actions take
 SKILL_FILE = ('application/zip', 'ontopoc-definitions.zip')
 LIVE_SKILL_FILE = ('application/zip', f'{agent_access.LIVE_SKILL_NAME}.zip')
 
@@ -81,6 +83,11 @@ def get(conn, user: dict | None, path: str, query: dict[str, list[str]]):
             return watches.listing(conn, user)
         if len(parts) == 2:
             return watches.detail(conn, user, _whole(parts[1], tr('提醒的编号', 'The watch id')))
+    elif parts[0] == 'ask-schedules':
+        if len(parts) == 1:
+            return ask_schedules.listing(conn, user)
+        if len(parts) == 2:
+            return ask_schedules.detail(conn, user, _whole(parts[1], tr('定时问题的编号', 'The scheduled question id')))
     elif parts[0] == 'checked' and len(parts) == 3 and parts[1] == 'question':
         return checked_numbers.question_check(conn, user, _whole(parts[2], tr('问题的编号', 'The question id')))
     raise TypeRefused(unknown_endpoint(), 404)
@@ -129,6 +136,18 @@ def post(conn, user: dict | None, path: str, payload: dict):
         return watches.run_now(conn, user, payload)
     if route == '/api/workspace/watches/subscribe':
         return watches.subscribe(conn, user, payload)
+    if route == '/api/workspace/ask-schedules':
+        return ask_schedules.create(conn, user, payload)
+    if route == '/api/workspace/ask-schedules/update':
+        return ask_schedules.update(conn, user, payload)
+    if route == '/api/workspace/ask-schedules/delete':
+        return ask_schedules.delete(conn, user, payload)
+    if route == '/api/workspace/ask-schedules/pause':
+        return ask_schedules.pause(conn, user, payload)
+    if route == '/api/workspace/ask-schedules/resume':
+        return ask_schedules.pause(conn, user, payload, resume=True)
+    if route == '/api/workspace/ask-schedules/subscribe':
+        return ask_schedules.subscribe(conn, user, payload)
     if route == '/api/workspace/agent/derived':
         return agent_access.read_derived(conn, user, payload.get('type'), payload.get('name'), payload.get('key'), payload.get('page') or 1)
     if route == agent_access.LIVE_PATH:

@@ -115,7 +115,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, board_drafter, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, ask_schedules, board_drafter, lang, needed_questions, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -4490,7 +4490,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         """Run every schedule that is due (workspace_schedules.tick); main() calls it once a minute, a test calls it with the time it wants."""
         schedule_conn = open_workspace(output_dir / 'workspace.sqlite')
         try:
-            return schedule_tick(schedule_conn, runs_lock, readonly_workspace, llm, now)
+            ran = schedule_tick(schedule_conn, runs_lock, readonly_workspace, llm, now)
+            ask_schedules.tick(schedule_conn, now)   # the scheduled questions and boards: each subscriber's own answer, pushed (ask_schedules)
+            return ran
         finally:
             schedule_conn.close()
 
