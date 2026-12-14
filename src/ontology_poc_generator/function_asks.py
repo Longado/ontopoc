@@ -135,7 +135,7 @@ def _hidden_names(conn, user: dict | None, content: dict) -> set[str]:
 def _hit(text, kept: set[str]) -> bool:
     """Whether the text holds the name of a column kept from the reader, in any casing (a substring: 订单金额 holds 金额)."""
     folded = unicodedata.normalize('NFKC', str(text or '')).casefold()
-    return any(unicodedata.normalize('NFKC', k).casefold() in folded for k in kept if k)
+    return any(unicodedata.normalize('NFKC', k).casefold() in folded for k in kept if len(k.strip()) >= 2)   # a one-character alias would match everything
 
 
 def _runnable(conn, user: dict | None, grant: str) -> dict | None:
@@ -159,7 +159,8 @@ def pinned_call(conn, user: dict | None, function, profile) -> tuple[str, dict] 
         return None
     row, said = element_row(conn, pf.function_id(function)), element_row(conn, agent_profiles.profile_id(profile))
     out = pf.published(conn, row['element_id']) if row is not None else None
-    if out is None or said is None or not any(parts(g)[0] == function and parts(g)[1] is not None for g in pf._content(said).get('functions') or []):
+    if out is None or said is None or not said['content_json'] or said['state'] != 'confirmed' or not agent_profiles.visible(said, user, conn) \
+            or not any(parts(g)[0] == function and parts(g)[1] is not None for g in pf._content(said).get('functions') or []):
         return None
     granted = pf._granted(conn, user, function, profile)
     return granted, pinned(conn, user, granted, out)
