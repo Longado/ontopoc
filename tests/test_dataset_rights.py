@@ -113,7 +113,7 @@ class DatasetWriteTests(DatasetRightsCase):
                          text='The dataset "订单" holds the rows of the type "Order line". Only Ann (owner), Carl and admins edit this type.')
             self.ok(ann.post('/api/workspace/datasets/upload', overwrite))
 
-    def test_no_list_keeps_todays_rule_and_a_role_without_edit_types_is_refused_with_role(self):
+    def test_no_list_keeps_todays_rule_and_a_role_without_edit_types_still_writes_rows(self):
         with self.service() as (base, out):
             team, ids = self.world(base, listed=False)
             carl = team['carl']
@@ -129,8 +129,8 @@ class DatasetWriteTests(DatasetRightsCase):
             caps = self.ok(team['admin'].get('/api/users/roles'))['caps']['builder']
             loader = self.ok(team['admin'].post('/api/users/roles', {'name': 'Loader', 'base': 'builder', 'caps': [c for c in caps if c != 'edit_types']}))['role']
             self.ok(team['admin'].post('/api/users/update', {'id': ids['carl'], 'custom_role': loader['id']}))
-            self.refused(carl.post('/api/workspace/datasets/upload', {'files': [csv_part('x', NEW_ORDERS, target='订单', mode='overwrite')]}, **EN), code='role',
-                         text='The dataset "订单" holds the rows of the type "Order". Your role, Loader, does not include editing types.')
+            # the upload's own capability (manage_sources) gates it; the rows add Order's list, and it has none (review agy, exact head 605194cb, item 1)
+            self.ok(carl.post('/api/workspace/datasets/upload', {'files': [csv_part('x', NEW_ORDERS, target='订单', mode='overwrite')]}, **EN))
             self.ok(carl.post('/api/workspace/datasets/upload', {'files': [csv_part('notes', [{'a': '3'}], target='notes', mode='overwrite')]}))   # backs no type
 
     def test_a_type_the_writer_cannot_see_is_not_named(self):

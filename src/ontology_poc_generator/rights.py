@@ -17,7 +17,8 @@ may() answers in this order: no sign-in or an admin, yes; a token never confirms
 page shows in place of the Edit button and a refused POST answers with (EN and ZH).
 
 The rows behind a type follow its list too (may_write_dataset): writing a dataset (an upload, a pull or refresh, a pipeline's output, deleting it, a schedule
-that does one later, and each scheduled run, as its maker) needs the right to edit every type the dataset backs; one that backs no type keeps the builder's
+that does one later, and each scheduled run, as its maker) needs a place on the edit list of every type the dataset backs (the act's own capability gates the
+act); one that backs no type keeps the builder's
 rule. Every writer of a dataset version is listed in DATASET_WRITERS; groups on types and shared definitions have no list of their own yet (NOT_COVERED).
 
 withheld() is the same question asked where a confirmation, an approval or a checked number is written (workspace_store.element_state_writes,
@@ -279,7 +280,13 @@ def may(conn, user: dict | None, cap: str, asset: tuple[str, object] | None = No
         return Verdict(False, 'role', role_text(user, cap))
     if asset is None:
         return YES
-    asset_id = asset[1]
+    return on_list(conn, user, kind, asset[1])
+
+
+def on_list(conn, user: dict | None, kind: str, asset_id) -> Verdict:
+    """may()'s last steps alone: the edit list of the asset (no list: the kind's default; the owner, or a person or role on it), whatever the capability."""
+    if user is None or user.get('role') == 'admin':
+        return YES
     listed = edit_list(conn, kind, asset_id)
     if listed is None and kind != 'board':   # today's rule: every builder
         return YES
@@ -342,8 +349,9 @@ def _dataset_text(conn, user: dict | None, name: str, english: str, verdict: Ver
 def may_write_dataset(conn, user: dict | None, name: str) -> Verdict:
     """Whether this person may write the dataset `name`: upload to it (a new version, overwrite, update by key), pull or refresh it, write it as a pipeline's
     output (or write, edit or confirm the pipeline that does), approve an action that writes it, draft a case set into it, delete it, or make a schedule that
-    does one of these later. They must be allowed to edit every type that reads it (may, edit_types, on each); the
-    first refusal is the answer, with its code (base, role or list). A dataset no type reads keeps the builder's rule: the route's capability decides. A type
+    does one of these later. They must be on the edit list of every type that reads it (on_list, on each); the
+    first refusal is the answer, with its code (list). The act that writes the rows is gated by its own capability (manage_sources to upload,
+    decide_actions to approve, confirm to confirm...): the rows add the edit lists of their types (on_list), not edit_types on top. A dataset no type reads keeps the builder's rule: the route's capability decides. A type
     this person may not see is as one that is not there (its list would say it exists): a write that must not reach it is refused by dataset_hidden first."""
     if user is None or user.get('role') == 'admin':
         return YES
@@ -352,7 +360,7 @@ def may_write_dataset(conn, user: dict | None, name: str) -> Verdict:
         row = element_row(conn, type_id(english))
         if row is not None and not _visible(conn, row, user):
             continue
-        verdict = may(conn, user, 'edit_types', ('type', english))
+        verdict = on_list(conn, user, 'type', english)
         if not verdict.ok:
             return Verdict(False, verdict.code, _dataset_text(conn, user, name, english, verdict))
     return YES
