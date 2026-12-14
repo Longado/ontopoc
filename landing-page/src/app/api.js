@@ -380,6 +380,12 @@ export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/worksp
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
 /** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
 export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
+/** A board made from the chat (board_chat): start from a kept answer, ask for changes (one model call), accept one. Nothing is saved: saving is createBoard. */
+export const startChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/start", payload);
+export const proposeChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/propose", payload);
+export const applyChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/apply", payload);
+/** What each tile of a saved board reads, for the person who may edit it. */
+export const getBoardSources = (id) => request(`/api/workspace/dashboards/${id}/sources`);
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });

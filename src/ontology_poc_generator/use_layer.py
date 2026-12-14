@@ -50,6 +50,8 @@ def get(conn, user: dict | None, path: str, query: dict[str, list[str]]):
             return {'dashboards': dashboards.list_dashboards(conn, user), 'people': dashboards.people(conn, user), 'sign_in_note': dashboards.sign_in_note()}
         if len(parts) == 2:
             return dashboards.dashboard_detail(conn, user, _whole(parts[1], tr('看板的编号', 'The board id')))
+        if len(parts) == 3 and parts[2] == 'sources':   # what each tile reads, for the person who may edit the board (a board made from the chat opens with it)
+            return dashboards.board_sources(conn, user, _whole(parts[1], tr('看板的编号', 'The board id')))
     elif parts[0] == 'pages':
         if len(parts) == 1:
             return app_pages.list_pages(conn, user)

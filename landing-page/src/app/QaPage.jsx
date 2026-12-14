@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
+import { BoardFromChat } from "./BoardFromChat.jsx";
+import { canMakeBoard } from "./boardChatModel.js";
 import { DemoAskNote } from "./DemoAskNote.jsx";
 import { QUICK_START_URL, askOff, holdAsk } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
@@ -427,6 +429,7 @@ function AnswerCardBody({ record, mayBuild, onEdit }) {
           </details>
           {record.asked_at && <p className="muted small qa-when">{timeText(record.asked_at)}</p>}
           {mayBuild && <AnswerCheck record={record} />}
+          {canMakeBoard(record, mayBuild) && <BoardFromChat record={record} />}
         </>
       )}
     </section>

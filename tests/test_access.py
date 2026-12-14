@@ -538,6 +538,7 @@ class BuiltinRolesTests(unittest.TestCase):
 
 # Every route added after the frozen table (FROZEN_ROUTES): which built-in roles it lets in. Extend it with each new route: the test below fails until it is.
 NEW_ROUTES = {
+    ('POST', r'/api/workspace/dashboards/chat/(start|propose|apply)'): ('builder', 'admin'),   # a board made from the chat (board_chat): a builder at the page, nothing saved
     ('GET', r'/api/users/roles'): ('admin',),
     ('POST', r'/api/users/roles(/(update|delete))?'): ('admin',),
     ('GET', r'/api/workspace/editors'): ('builder', 'admin'),

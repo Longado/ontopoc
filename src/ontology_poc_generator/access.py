@@ -70,6 +70,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/dashboards(/.+)?', 'viewer', None),   # which boards a person may open follows the board's scope (dashboards._may_open)
     ('POST', r'/api/workspace/dashboards/data', 'viewer', None),   # a board worked out for whoever opens it, over what they may see
     ('POST', r'/api/workspace/dashboards(/(update|delete|preview))?', 'builder', 'edit_boards'),
+    ('POST', r'/api/workspace/dashboards/chat/(start|propose|apply)', 'builder', 'edit_boards'),   # a board made from the chat: start and apply ask no model, propose asks once; nothing is saved here; a person at the page only (board_chat; SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/dashboards/draft', 'builder', 'edit_boards'),   # a board drafted from one sentence: at most 3 model calls, nothing saved; a person at the page only (board_drafter; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/pages/parts', 'builder', None),   # what a page is composed from: the boards the builder opens, the confirmed actions they may see (app_pages.parts)
     ('GET', r'/api/workspace/pages(/[^/]+)?', 'viewer', None),   # low-code pages: which a person may open follows the page's scope; each part worked out for them, over what they may read (app_pages)
@@ -313,6 +314,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a question or board worked out on a clock and pushed to its subscribers: made, changed, paused and subscribed by a person at the page (ask_schedules)
                    '/api/workspace/ask-schedules', '/api/workspace/ask-schedules/update', '/api/workspace/ask-schedules/delete', '/api/workspace/ask-schedules/pause',
                    '/api/workspace/ask-schedules/resume', '/api/workspace/ask-schedules/subscribe',
+                   '/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
