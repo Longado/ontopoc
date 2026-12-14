@@ -53,6 +53,8 @@ LABELS = {
     'model_written': r'(verdicts|affected|unsure)\[\d+\]\.purpose|(values|raw|min|max|top|options|near_key|key_check)((\[\d+\])?(\..+)?)',
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
+    # a board change the model proposed in the chat (board_chat): code's own text of its query, which carries the values the model wrote in its conditions
+    'query_model_written': r'query_text|change\.query|spec\.components\[\d+\]\.query\.filters\[\d+\]\.value|tiles\[\d+\]\.query_text|preview\.components\[\d+\]\.result\.query\.filters\[\d+\]\.value',
     'outside_text': r'text|description|value',
 }
 

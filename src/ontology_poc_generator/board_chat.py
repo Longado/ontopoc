@@ -17,7 +17,7 @@ from ontology_poc_generator import dashboards
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.board_drafter import AGENT, KINDS, BoardDraftRefused, Calls, _Drop, _component, _drafting_catalog, _dry_run, _readable, _reads, _shape, _shown
 from ontology_poc_generator.lang import english, tr
-from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names
+from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names, to_text
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_questions import QaRefused, _catalog_for_model, _heavy, _inputs, reopen, scope
 
@@ -129,14 +129,17 @@ def _tile(component: dict, catalog: dict, derived: dict, marked: list[str]) -> d
             'model_written': component['id'] in marked}
     try:
         text = component['text'] if 'text' in component else _shown(component, catalog, derived)   # a text tile is its own query
-        return {**base, 'query_text': text, 'sources': _sources(compile_query(text, catalog), catalog), 'unreadable': False}
+        query = compile_query(text, catalog)
+        return {**base, 'query_text': text, 'sources': _sources(query, catalog), 'unreadable': False, 'has_values': bool(query['where'])}
     except (QueryError, KeyError, TypeError, AttributeError):
-        return {**base, 'query_text': None, 'sources': {'types': [], 'properties': []}, 'unreadable': True}
+        return {**base, 'query_text': None, 'sources': {'types': [], 'properties': []}, 'unreadable': True, 'has_values': False}
 
 
 def _state(conn, user: dict | None, catalog: dict, derived: dict, title: str, spec: dict, marked: list[str]) -> dict:
-    return {'title': title, 'title_model_written': TITLE in marked, 'spec': spec, 'marked': marked,
-            'tiles': [_tile(c, catalog, derived, marked) for c in spec['components']], 'preview': dashboards.preview(conn, user, {'spec': spec})}
+    tiles = [_tile(c, catalog, derived, marked) for c in spec['components']]   # a condition's value may be one the model wrote: query_model_written says so
+    return {'title': title, 'title_model_written': TITLE in marked, 'query_model_written': any(t['has_values'] for t in tiles),
+            'spec': spec, 'marked': marked,
+            'tiles': tiles, 'preview': dashboards.preview(conn, user, {'spec': spec})}
 
 
 def sources(conn, user: dict | None, spec: dict) -> list[dict]:
@@ -346,9 +349,15 @@ def propose(conn, gateway, user: dict | None, payload) -> dict:
             change = _clean({**raw, 'from_model': True}) if isinstance(raw, dict) else _clean(raw)
             after, spec_after, _, touched = _change(conn, user, sc, catalog, derived, title, spec, marked, change)
             old = next((c for c in spec['components'] if c['id'] == touched), None)
+            literals = False
+            if change['op'] in ('add_tile', 'filter'):   # what goes on is code's own text of the query it compiled, never the model's (an alias, a comment, its spacing)
+                compiled = compile_query(change['query'], catalog)
+                literals = bool(compiled['where'])   # a value in a condition is the model's: marked below
+                change = {**change, 'query': to_text(compiled, catalog)}
             shown = _tile(next(c for c in spec_after['components'] if c['id'] == touched), catalog, derived, []) if change['op'] in ('add_tile', 'set_kind', 'filter') else None
             proposals.append({'n': n, 'op': change['op'], 'change': change, 'summary': _summary(change['op'], change, old),
                               **({'query_text': shown['query_text'], 'sources': shown['sources']} if shown else {}),
+                              **({'query_model_written': literals} if change['op'] in ('add_tile', 'filter') else {}),
                               **({'caption': change['caption']} if change.get('caption') else {}), **({'title': change['title']} if change.get('title') else {})})
         except _Left as exc:
             refused.append({'n': n, 'reason': str(exc)})

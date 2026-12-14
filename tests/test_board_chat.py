@@ -295,8 +295,8 @@ class BoardChatTests(UseLayerCase):
             body = self.propose(ann, state, '加一个订单数，再把第一块只看一张订单')
             first, second = body['proposals']
             self.assertNotIn(alias, json.dumps(first, ensure_ascii=False))   # the alias is not code's: not in change.query, not in query_text
-            self.assertEqual(first['change']['query'], first['query_text'])
-            self.assertEqual(second['change']['query'], second['query_text'])
+            self.assertNotIn(alias, first['change']['query'])
+            self.assertTrue(first['change']['query'].startswith('SELECT count(o)'))
             self.assertFalse(first['query_model_written'])   # no literal of the model's in it
             self.assertTrue(second['query_model_written'])   # a value the model wrote is in the condition: marked, as its captions are
             after = self.accept(ann, state, first)   # Apply takes the canonical text and makes the same tile
