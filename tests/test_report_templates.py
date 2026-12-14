@@ -163,7 +163,7 @@ class WhoTests(ReportCase):
             for route, payload in ((URL, template()), (f'{URL}/update', {**template(), 'id': made['id'], 'version': made['version']}), (f'{URL}/delete', {'id': made['id']}), (f'{URL}/run', {'id': made['id']})):
                 self.assertEqual(agent.post(route, payload, **headers)[0], 403, route)
             self.assertEqual(agent.get(URL, **headers)[0], 200)
-            self.assertEqual(ann.get(f'{URL}/{made["id"]}')[0], 200)
+            self.assertEqual(agent.get(f'{URL}/{made["id"]}', **headers)[0], 200)   # the token reads one too
 
     def test_every_change_is_a_line_of_the_log_under_the_person_who_made_it(self):
         with self.service(gateway=PlanModel(CHAIN)) as (base, out):
@@ -342,10 +342,58 @@ class KeptNamesRoundThreeTests(ReportCase):
         hidden one by that name). Here the order's 金额 is kept from Vera and the product has a visible property called 金额."""
         from tests import test_ask_in_steps as steps
         product = {**steps.PRODUCT, 'properties': [{'column': '产品名称'}, {'column': '品类'}, {'column': '单价', 'name': '金额'}]}
-        with mock.patch.object(steps, 'PRODUCT', product), self.service(gateway=PlanModel(CHAIN)) as (base, out):
+        model = PlanModel(CHAIN)
+        with mock.patch.object(steps, 'PRODUCT', product), self.service(gateway=model) as (base, out):
             team, users = self.team(base)
             ann, vera, admin = team['ann'], team['vera'], team['admin']
             made = self.make(ann, sections=[{'heading': 'A', 'question': '产品的金额是多少？'}, {'heading': 'B', 'question': '订单的金额是多少？'}])
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
             hers = self.run_report(vera, made)
             self.assertNotEqual(hers['sections'][0]['status'], 'closed')
+            self.assertNotEqual(hers['sections'][1]['status'], 'closed')   # the name is one she may read, so it is not held against the section
+            self.assertEqual(hers['sections'][1]['status'], 'answered')   # asked, and answered under her own rows by the recorded plan
+            self.assertNotIn('金额', hers['sections'][1]['prose']['text'])
+            for request in model.requests:   # what the model was sent holds no column of the order that is kept from her
+                order = next(t for t in request['ontology']['object_types'] if t['key'] == 'order')
+                self.assertNotIn('金额', [a['path'] for a in order['attributes']])
+
+
+class StageFourReviewTests(ReportCase):
+    def test_a_column_of_a_type_kept_from_the_reader_closes_a_section_that_does_not_name_the_type(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            made = self.make(ann, sections=[{'heading': 'A', 'question': '问题类型有几种？'}, {'heading': 'B', 'question': '订单号有多少？'}])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            hers = self.run_report(vera, made)
+            self.assertEqual(hers['sections'][0]['status'], 'closed')   # 问题类型 is a column of the ticket type, kept from her
+            self.assertNotEqual(hers['sections'][1]['status'], 'closed')   # 订单号 is also a column of the order type she reads
+            self.assertNotIn('问题类型', ' '.join(r['asked'] for r in model.requests))
+
+    def test_a_plural_names_a_kept_definition_for_the_check_and_retrieval_is_unchanged(self):
+        from ontology_poc_generator import convention_sections as cs
+        from ontology_poc_generator import report_templates as rt
+        section = {'question': 'How many contracts closed this quarter?'}
+        self.assertTrue(rt._names_kept(section, ['contract']))
+        self.assertTrue(rt._names_kept({'question': 'Which boxes are late?'}, ['box']))
+        self.assertTrue(rt._names_kept({'question': 'grouped', 'dimensions': {'group_by': 'contracts'}}, ['contract']))
+        self.assertFalse(rt._names_kept({'question': 'a contractor was paid'}, ['contract']))
+        self.assertFalse(cs._mentions('how many contracts closed', 'contract'))   # retrieval keeps its exact word match
+
+    def test_a_body_that_is_not_an_object_is_a_400_on_every_template_route(self):
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+        import json as _json
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            for route in ('', '/update', '/delete', '/run'):
+                request = Request(base + URL + route, data=_json.dumps([]).encode(), method='POST',
+                                  headers={'Content-Type': 'application/json', 'Origin': base, 'Cookie': f'{ann.cookie_name}={ann.cookie}'})
+                try:
+                    with urlopen(request, timeout=30) as response:
+                        status = response.status
+                except HTTPError as exc:
+                    status = exc.code
+                self.assertEqual(status, 400, route)
