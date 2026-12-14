@@ -329,6 +329,29 @@ class SecondRoundTests(DatasetRightsCase):
                 self.assertEqual((status, said.get('code'), said.get('error')), (403, 'list', REFUSED), said)   # as in a workspace without 机密
                 self.assertNotIn('机密', said['error'])
 
+    def test_a_run_of_a_schedule_over_a_source_with_a_hidden_dataset_neither_writes_nor_names_it(self):
+        """Review (agy) part 2, item 2: Carl's schedule over 订单库, run while Order has no list: 订单 is refreshed, 机密 (kept from him) is neither written nor named
+        to him."""
+        with self.service() as (base, out):
+            self.db = FakeDb({'orders': (COLUMNS, orders()), 'secret': (['code', 'v'], [('S1', 'x'), ('S2', 'y')])})
+            team, ids = self.world(base, listed=False)
+            admin, carl = team['admin'], team['carl']
+            self.ok(admin.post('/api/workspace/sources/pull', {'source': '订单库', 'table': 'secret', 'name': '机密'}))
+            self.ok(admin.post('/api/workspace/types', {'english_name': 'secret_thing', 'name': 'Secret thing', 'dataset': '机密', 'key': ['code'],
+                                                         'properties': [{'column': 'code'}, {'column': 'v'}]}))
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'secret_thing', 'visible_to': [ids['ann']]}))
+            self.listing(admin, 'secret_thing', people=[])
+            self.ok(carl.post('/api/workspace/schedules', ScheduleRightsTests.SOURCE_SCHEDULE))
+            secret, ordered = self.versions(out, '机密'), self.versions(out)
+            self.db = FakeDb({'orders': (COLUMNS, orders(codes=(1,) * 12)), 'secret': (['code', 'v'], [('S1', 'changed'), ('S3', 'z')])})
+            this_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            self.server.run_schedules(this_hour + timedelta(hours=1, minutes=1))
+            self.assertEqual(self.versions(out, '机密'), secret)
+            self.assertEqual(self.versions(out), ordered + 1)
+            for path in ('/api/workspace/schedules', '/api/workspace/sources'):
+                for headers in ({}, EN):
+                    self.assertNotIn('机密', json.dumps(self.ok(carl.get(path, **headers)), ensure_ascii=False), path)
+
     def test_a_right_taken_away_while_the_run_computes_stops_its_write(self):
         from unittest import mock
         from ontology_poc_generator import workspace_pipelines
