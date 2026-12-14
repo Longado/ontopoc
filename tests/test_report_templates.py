@@ -109,20 +109,46 @@ class FillTests(ReportCase):
             for word in (QUESTION, '城市', '2026-01-01', '2026-03-31', '客户等级'):
                 self.assertIn(word, asked)
 
-    def test_a_spent_ask_allowance_stops_the_question_sections_and_keeps_the_query_ones(self):
+    def spend(self, out, who, count):
+        import time
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        conn.execute('CREATE TABLE IF NOT EXISTS ask_budget (who TEXT NOT NULL, at REAL NOT NULL)')
+        conn.executemany('INSERT INTO ask_budget VALUES (?, ?)', [(who, time.time()) for _ in range(count)])
+        conn.commit()
+        conn.close()
+
+    def used(self, out, who):
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            return conn.execute('SELECT COUNT(*) FROM ask_budget WHERE who = ?', (who,)).fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_a_run_past_the_hourly_allowance_is_a_429_with_when_to_come_back_and_asks_nothing(self):
         model = PlanModel(CHAIN)
         with self.service(gateway=model) as (base, out):
             team, users = self.team(base)
-            made = self.make(team['ann'], sections=[{'heading': 'Tickets', 'question': QUESTION}, {'heading': 'Customers', 'query': CUSTOMERS}])
-            conn = sqlite3.connect(out / 'workspace.sqlite')
-            conn.execute('CREATE TABLE IF NOT EXISTS ask_budget (who TEXT NOT NULL, at REAL NOT NULL)')
-            import time
-            conn.executemany('INSERT INTO ask_budget VALUES (?, ?)', [(f'user:{users["ann"]}', time.time()) for _ in range(ask_budget.PERSON_LIMIT)])
-            conn.commit()
-            conn.close()
-            report = self.run_report(team['ann'], made)
-            self.assertEqual([s['status'] for s in report['sections']], ['failed', 'answered'])
+            ann = team['ann']
+            made = self.make(ann, sections=[{'heading': 'Tickets', 'question': QUESTION}, {'heading': 'Customers', 'query': CUSTOMERS}])
+            who = f'user:{users["ann"]}'
+            self.spend(out, who, ask_budget.PERSON_LIMIT)
+            status, body = ann.post(f'{URL}/run', {'id': made['id']})
+            self.assertEqual(status, 429, body)
+            self.assertTrue(int(ann.last_headers['Retry-After']) > 0)
             self.assertEqual(len(model.requests), 0)
+            self.assertEqual(self.used(out, who), ask_budget.PERSON_LIMIT)
+
+    def test_a_run_that_does_not_fit_the_allowance_asks_nothing_and_charges_nothing(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            made = self.make(ann, sections=[{'heading': 'A', 'question': QUESTION}, {'heading': 'B', 'question': '订单有多少？'}])
+            who = f'user:{users["ann"]}'
+            self.spend(out, who, ask_budget.PERSON_LIMIT - 1)   # room for one, the template needs two
+            self.assertEqual(ann.post(f'{URL}/run', {'id': made['id']})[0], 429)
+            self.assertEqual((len(model.requests), self.used(out, who)), (0, ask_budget.PERSON_LIMIT - 1))   # the one taken was given back
+            self.assertEqual(ann.post(f'{URL}/run', {'id': made['id']})[0], 429)
 
 
 class WhoTests(ReportCase):
@@ -397,3 +423,17 @@ class StageFourReviewTests(ReportCase):
                 except HTTPError as exc:
                     status = exc.code
                 self.assertEqual(status, 400, route)
+
+
+class NameFormsTests(ReportCase):
+    def test_a_plural_in_ies_and_a_hyphen_or_a_run_of_spaces_name_a_kept_definition_and_retrieval_stays_exact(self):
+        from ontology_poc_generator import convention_sections as cs
+        from ontology_poc_generator import report_templates as rt
+        for text, name in (('Average salaries by team', 'salary'), ('which companies grew', 'company'), ('the unit-price of parts', 'unit_price'), ('the unit  price of parts', 'unit_price'),
+                           ('the unit_price column', 'unit price'), ('Unit-Prices', 'unit_price')):
+            self.assertTrue(rt._names_kept({'question': text}, [name]), (text, name))
+        self.assertFalse(rt._names_kept({'question': 'a salaried person'}, ['salary']))
+        self.assertTrue(rt._names_kept({'question': 'the toys'}, ['toy']))   # a vowel before y: -s only
+        self.assertFalse(rt._names_kept({'question': 'the toies'}, ['toy']))
+        self.assertFalse(cs._mentions('average salaries', 'salary'))
+        self.assertFalse(cs._mentions('the unit-price', 'unit_price'))
