@@ -19,6 +19,8 @@ from tests.test_access import GOOD
 from tests.test_ask_in_steps import CHAIN, QUESTION, PlanModel, StepsCase, planted_sql, MOTOR_CUSTOMERS_SQL, TICKETS_SQL
 from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION
 from tests.test_notify_more import Sink
+from tests.test_derived_properties import CANCELLED
+from tests.test_object_types import VALID
 
 URL = '/api/workspace/ask-schedules'
 UTC = timezone.utc
@@ -342,6 +344,47 @@ class ReviewTests(ScheduleCase):
                     mock.patch.object(wq, 'run_text', side_effect=boom), mock.patch.object(ask_threads, '_again', side_effect=boom), mock.patch.object(wq, '_heavy', side_effect=boom):
                 for person in (ann, vera):
                     self.assertEqual(len(self.notices(person)), 2)
+
+    def walked(self, tiles, before=None):
+        """A board of these tiles pushed to Ann, whose notice must go when the amount column of orders is kept from her: the tiles read orders only through what they walk."""
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            if before is not None:
+                before(ann, bob)
+            board, _ = self.board(ann, tiles)
+            self.make(ann, board['id'], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(len(self.notices(ann)), 1)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['bob']]})[0], 200)
+            self.assertEqual(self.notices(ann), [])
+
+    def confirmed_cancelled(self, ann, bob):
+        self.assertEqual(ann.post('/api/workspace/types/derived', CANCELLED)[0], 200)
+        line = next(d for d in bob.get('/api/workspace/types/customer/derived')[1]['derived'] if d['id'] == CANCELLED['english_name'])
+        self.assertEqual(bob.post('/api/workspace/types/derived/confirm', {'type': 'customer', 'english_name': CANCELLED['english_name'], 'version': line['version'], 'seen': line['seen']})[0], 200)
+
+    def test_a_tile_over_a_derived_property_that_walks_orders_goes_when_an_order_column_is_kept(self):
+        tile = {'id': 'd', 'title': 'Cancelled', 'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'fn': 'sum', 'measure': 'derived:cancelled_orders'}}
+        self.walked([tile], self.confirmed_cancelled)
+
+    def test_a_tile_over_a_view_goes_when_a_column_of_its_type_is_kept(self):
+        def view(ann, bob):
+            self.assertEqual(ann.post('/api/workspace/types/views', VALID)[0], 200)
+            shown = bob.get('/api/workspace/types/order/views')[1]['views'][0]
+            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': VALID['name'], 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+        tile = {'id': 'v', 'title': 'Valid', 'query': {'type': 'order', 'view': VALID['name']}, 'chart': {'kind': 'number', 'fn': 'count'}}
+        self.walked([tile], view)
+
+    def test_a_pivot_tile_goes_when_a_column_of_the_type_it_pivots_from_is_kept(self):
+        tile = {'id': 'p', 'title': 'Customers with orders', 'query': {'type': 'customer', 'pivot': {'relation': 'order_customer', 'side': 'from', 'source': {'type': 'order'}}},
+                'chart': {'kind': 'number', 'fn': 'count'}}
+        self.walked([tile])
+
+    def test_a_query_card_standing_on_a_relation_goes_when_an_order_column_is_kept(self):
+        card = {'id': 'q', 'title': 'Linked', 'text': "SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单) WHERE o.状态码 = '已取消'", 'chart': {'kind': 'query'}}
+        self.walked([card])
 
     def test_a_workspace_without_the_read_table_still_runs_deletes_and_lists(self):
         model = PlanModel(CHAIN)
