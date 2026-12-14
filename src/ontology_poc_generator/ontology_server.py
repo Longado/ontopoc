@@ -115,7 +115,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, board_drafter, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, ask_schedules, board_chat, board_drafter, lang, needed_questions, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -2662,6 +2662,47 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def board_chat_post(self):
+            """POST /api/workspace/dashboards/chat/(start|propose|apply): a board made from the chat (board_chat). start and apply ask no model; propose asks once, without
+            the lock (it only reads), and is one ask of the person's hourly allowance. Nothing is saved: the person saves the board with the ordinary board save."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            step = urlsplit(self.path).path.rsplit('/', 1)[-1]
+            if step == 'propose' and model_missing(gateway):
+                self.reply(503, {'error': no_key()})
+                return
+            try:
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if step == 'propose':
+                        ask_budget.take(conn, self.user)
+                        calls = calls_here()
+                        try:
+                            body = board_chat.propose(conn, gateway, self.user, payload)
+                        except (QaRefused, DashboardRefused, board_drafter.BoardDraftRefused) as exc:
+                            if (exc.status == 503 or isinstance(exc, board_drafter.BoardDraftRefused)) and calls_here() == calls:   # refused before the model was asked: not counted
+                                ask_budget.give_back(conn, self.user)
+                            raise
+                    else:
+                        body = (board_chat.start if step == 'start' else board_chat.apply_change)(conn, self.user, payload)
+                finally:
+                    conn.close()
+            except ask_budget.AskBudgetSpent as exc:
+                self.reply(exc.status, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                return
+            except (QaRefused, DashboardRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
+                return
+            except board_drafter.BoardDraftRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def needed_route(self, method: str):
             """GET /api/workspace/needed: the team's questions we need, their expectations and the last run's results. POST /needed {question, expect?, note?},
             /needed/update, /needed/delete, /needed/confirm {id, version}, /needed/run {repeats?} (see needed_questions.py). A run is answered as it starts and asks
@@ -3250,6 +3291,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path == '/api/workspace/dashboards/draft':   # under the use layer's prefix, but it asks the model
                 self.board_draft_post()
+                return
+            if self.path in ('/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply'):   # a board from the chat
+                self.board_chat_post()
                 return
             if use_layer.owns(self.path):
                 self.use_route('POST')
@@ -4490,7 +4534,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         """Run every schedule that is due (workspace_schedules.tick); main() calls it once a minute, a test calls it with the time it wants."""
         schedule_conn = open_workspace(output_dir / 'workspace.sqlite')
         try:
-            return schedule_tick(schedule_conn, runs_lock, readonly_workspace, llm, now)
+            ran = schedule_tick(schedule_conn, runs_lock, readonly_workspace, llm, now)
+            ask_schedules.tick(schedule_conn, now)   # the scheduled questions and boards: each subscriber's own answer, pushed (ask_schedules)
+            return ran
         finally:
             schedule_conn.close()
 

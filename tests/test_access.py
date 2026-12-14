@@ -538,6 +538,7 @@ class BuiltinRolesTests(unittest.TestCase):
 
 # Every route added after the frozen table (FROZEN_ROUTES): which built-in roles it lets in. Extend it with each new route: the test below fails until it is.
 NEW_ROUTES = {
+    ('POST', r'/api/workspace/dashboards/chat/(start|propose|apply)'): ('builder', 'admin'),   # a board made from the chat (board_chat): a builder at the page, nothing saved
     ('GET', r'/api/users/roles'): ('admin',),
     ('POST', r'/api/users/roles(/(update|delete))?'): ('admin',),
     ('GET', r'/api/workspace/editors'): ('builder', 'admin'),
@@ -550,6 +551,9 @@ NEW_ROUTES = {
     ('POST', r'/api/workspace/datasets/stage'): ('builder', 'admin'),
     ('GET', r'/api/workspace/measures(/[^/]+)?'): ('viewer', 'builder', 'admin'),   # confirmed measures (measures): a viewer the confirmed ones on what they may read
     ('POST', r'/api/workspace/measures(/(update|confirm|delete))?'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/ask-schedules(/[0-9]+)?'): ('viewer', 'builder', 'admin'),   # scheduled questions (ask_schedules): who may edit one is checked on the row, not by role
+    ('POST', r'/api/workspace/ask-schedules(/(update|delete|pause|resume))?'): ('viewer', 'builder', 'admin'),
+    ('POST', r'/api/workspace/ask-schedules/subscribe'): ('viewer', 'builder', 'admin'),
     # /api/v1 (api_v1): reads for everyone signed in; the action request reaches a viewer, whose handler refuses them with its code (BELOW_RANK)
     ('GET', r'/api/v1/ontology'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/v1/types/[^/]+'): ('viewer', 'builder', 'admin'),

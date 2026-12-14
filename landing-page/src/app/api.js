@@ -347,6 +347,16 @@ export const deleteWatch = (id) => send("/api/workspace/watches/delete", { id })
 export const runWatch = (id) => send("/api/workspace/watches/run", { id }).then((b) => b.run);
 export const subscribeWatch = (id, on) => send("/api/workspace/watches/subscribe", { id, on });
 
+// scheduled questions and boards: a saved question or a board worked out again on a clock for each subscriber under their own access
+export const getAskSchedules = () => request("/api/workspace/ask-schedules");
+export const getAskSchedule = (id) => request(`/api/workspace/ask-schedules/${encodeURIComponent(id)}`);
+export const createAskSchedule = (fields) => send("/api/workspace/ask-schedules", fields);
+export const updateAskSchedule = (fields) => send("/api/workspace/ask-schedules/update", fields);
+export const deleteAskSchedule = (id) => send("/api/workspace/ask-schedules/delete", { id });
+export const pauseAskSchedule = (id) => send("/api/workspace/ask-schedules/pause", { id });
+export const resumeAskSchedule = (id) => send("/api/workspace/ask-schedules/resume", { id });
+export const subscribeAskSchedule = (id, on) => send("/api/workspace/ask-schedules/subscribe", { id, on });
+
 export const getSchedules = () => request("/api/workspace/schedules").then((b) => b.schedules);
 export const getScheduleRuns = (id) => request(`/api/workspace/schedules/${id}/runs`).then((b) => b.runs);
 export const createSchedule = (fields) => send("/api/workspace/schedules", fields);
@@ -370,6 +380,12 @@ export const getBoardData = (id, bar = {}, params = {}) => readPost("/api/worksp
 export const previewBoard = (spec, bar = {}, params = {}) => readPost("/api/workspace/dashboards/preview", { spec, bar, params });
 /** A board drafted by the model from one sentence and checked by code: {title, spec, components, dropped, preview, refused, calls, max_calls, model}. Nothing is saved. */
 export const draftBoard = (sentence) => readPost("/api/workspace/dashboards/draft", { sentence });
+/** A board made from the chat (board_chat): start from a kept answer, ask for changes (one model call), accept one. Nothing is saved: saving is createBoard. */
+export const startChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/start", payload);
+export const proposeChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/propose", payload);
+export const applyChatBoard = (payload) => readPost("/api/workspace/dashboards/chat/apply", payload);
+/** What each tile of a saved board reads, for the person who may edit it. */
+export const getBoardSources = (id) => request(`/api/workspace/dashboards/${id}/sources`);
 export const createBoard = (payload) => send("/api/workspace/dashboards", payload);
 export const updateBoard = (payload) => send("/api/workspace/dashboards/update", payload);
 export const deleteBoard = (id) => send("/api/workspace/dashboards/delete", { id });

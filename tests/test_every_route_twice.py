@@ -332,6 +332,7 @@ CALLS = [
     ('POST', '/api/workspace/explore/chart', {'query': {'type': 'customer'}, 'chart': {'kind': 'number'}}),
     ('GET', '/api/workspace/dashboards', None),
     ('GET', '/api/workspace/dashboards/{board}', None),
+    ('GET', '/api/workspace/dashboards/{board}/sources', None),
     ('POST', '/api/workspace/dashboards/data', {'id': '{board}'}),
     ('POST', '/api/workspace/dashboards/preview', {'name': 'Preview', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}}], 'filters': []}}),
     ('GET', '/api/workspace/pages', None),   # low-code pages (app_pages): each part worked out for whoever opens it, over what they may read
@@ -370,6 +371,9 @@ CALLS = [
     ('GET', '/api/workspace/watches', None),   # watches: a reader's own last number, over the rows they may read
     ('GET', '/api/workspace/watches/1', None),
     ('GET', '/api/workspace/watches/999', None),
+    ('GET', '/api/workspace/ask-schedules', None),   # scheduled questions: the ones of what a reader may read, with the counts of those shown (ask_schedules)
+    ('GET', '/api/workspace/ask-schedules/1', None),
+    ('GET', '/api/workspace/ask-schedules/999', None),
     ('GET', '/api/workspace/assistant/turns', None),
     ('GET', '/api/workspace/assistant/turns/1', None),
     ('GET', '/api/workspace/permissions', None),
@@ -412,6 +416,7 @@ POST_CLASSES = {
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + TRACE + '; ' + WRITES,
     '/api/workspace/pages(/(update|delete|submit))?': TRACE + '; ' + WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
     '/api/workspace/dashboards/draft': TRACE + '; ' + 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
+    '/api/workspace/dashboards/chat/(start|propose|apply)': TRACE + '; ' + 'a board made from the chat: start takes her own answer\'s query, propose asks the model once, apply checks one accepted change; each worked out on what she may read, started by a person at the page, and nothing is saved (board_chat): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': TRACE + '; ' + WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': TRACE + '; ' + WRITES,
@@ -450,6 +455,8 @@ POST_CLASSES = {
     '/api/workspace/writeback(/(preview|test|resend))?': TRACE + '; ' + WRITES + ' (test and resend queue a send to an outside host); preview renders a test send from a chosen row and ' + DRAFT,
     '/api/workspace/notices/read': TRACE + '; ' + WRITES,
     '/api/workspace/watches(/(update|delete|run))?': TRACE + '; ' + WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': TRACE + '; ' + WRITES,
+    '/api/workspace/ask-schedules(/(update|delete|pause|resume))?': TRACE + '; ' + WRITES + ' (a schedule of a question or board: its clock, its subscribers and a line of the log; a person at the page, never a token)',
+    '/api/workspace/ask-schedules/subscribe': TRACE + '; ' + WRITES,
     '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':
         TRACE + '; ' + WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
     '/api/workspace/sources/(pull|refresh)': TRACE + '; ' + WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
@@ -624,7 +631,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 25, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
+                 'graph_get': 0, 'use_layer.get': 29, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3, 'functions_route': 3, 'audit_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
@@ -1508,6 +1515,11 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('checked', lena, 'POST', '/api/workspace/checked', {'board': board.get('id'), 'component': 'n', 'note': 'counted by hand', 'trusted': 5})
     _, asked = t('ask', lena, 'POST', '/api/workspace/ask', {'question': QUESTION})
     t('checked answer', lena, 'POST', '/api/workspace/checked', {'question': asked.get('id') if isinstance(asked, dict) else 0, 'trusted': 5, 'note': 'counted by hand'})
+    _, chat = t('board chat start', lena, 'POST', '/api/workspace/dashboards/chat/start', {'question_id': asked.get('id') if isinstance(asked, dict) else 0})
+    chat = chat if isinstance(chat, dict) else {}
+    t('board chat propose', lena, 'POST', '/api/workspace/dashboards/chat/propose', {'spec': chat.get('spec') or LENA_BOARD['spec'], 'title': chat.get('title') or 'Board', 'marked': [], 'message': 'Add the order count'})
+    t('board chat apply', lena, 'POST', '/api/workspace/dashboards/chat/apply', {'spec': chat.get('spec') or LENA_BOARD['spec'], 'title': chat.get('title') or 'Board', 'marked': [],
+                                                                                'change': {'op': 'rename_board', 'title': 'Renamed board'}})
     t('board delete', lena, 'POST', '/api/workspace/dashboards/delete', {'id': board.get('id')})
     _, pg = t('page', lena, 'POST', '/api/workspace/pages', LENA_PAGE)
     pg = pg if isinstance(pg, dict) else {}
@@ -1542,6 +1554,14 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('schedule update', lena, 'POST', '/api/workspace/schedules/update', {'id': schedule.get('id'), 'enabled': True})
     t('library import', lena, 'POST', '/api/ontology/library/import', {'id': 'cosmic-coffee'})
     _, thread = t('thread', lena, 'POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'})
+    asked_id = asked.get('id') if isinstance(asked, dict) else 0   # a scheduled question of hers (ask_schedules): made, changed, paused, resumed, left and deleted
+    _, ask_schedule = t('ask schedule', lena, 'POST', '/api/workspace/ask-schedules', {'kind': 'question', 'target': asked_id, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', 'channel': 'in_app'})
+    ask_schedule = ask_schedule if isinstance(ask_schedule, dict) else {}
+    t('ask schedule update', lena, 'POST', '/api/workspace/ask-schedules/update', {'id': ask_schedule.get('id'), 'version': ask_schedule.get('version'), 'name': 'Lena asked', 'cadence': 'daily', 'time': '07:00', 'tz': 'UTC'})
+    t('ask schedule pause', lena, 'POST', '/api/workspace/ask-schedules/pause', {'id': ask_schedule.get('id')})
+    t('ask schedule resume', lena, 'POST', '/api/workspace/ask-schedules/resume', {'id': ask_schedule.get('id')})
+    t('ask schedule subscribe', lena, 'POST', '/api/workspace/ask-schedules/subscribe', {'id': ask_schedule.get('id'), 'on': False})
+    t('ask schedule delete', lena, 'POST', '/api/workspace/ask-schedules/delete', {'id': ask_schedule.get('id')})
     t('thread delete', lena, 'POST', '/api/workspace/ask/threads/delete', {'id': (thread.get('thread') or {}).get('id') if isinstance(thread, dict) else 0})
     t('tally', lena, 'GET', '/api/workspace/ask/tally')
     t('privacy', lena, 'POST', '/api/workspace/types/privacy', {'id': 'order', 'column': 'order_date', 'hide_values': True})   # last: a don't-send mark changes what later asks send

@@ -151,6 +151,13 @@ def extra_writes(team, ids):
     """The writes build_state does not make, each once, as the person who may."""
     must, admin, ann, bob, vera = d2.must, team['admin'], team['ann'], team['bob'], team['vera']
     thread = must(vera.get('/api/workspace/ask/threads'), 'threads')['threads'][0]['id']
+    asked = must(admin.get(f'/api/workspace/ask/threads/{thread}'), 'thread')['turns'][0]['question_id']   # a scheduled question of an admin's: made, changed, paused, resumed, left and deleted (ask_schedules)
+    made = must(admin.post('/api/workspace/ask-schedules', {'kind': 'question', 'target': asked, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}), 'ask schedule')
+    must(admin.post('/api/workspace/ask-schedules/update', {'id': made['id'], 'version': made['version'], 'cadence': 'daily', 'time': '07:00'}), 'ask schedule update')
+    must(admin.post('/api/workspace/ask-schedules/pause', {'id': made['id']}), 'ask schedule pause')
+    must(admin.post('/api/workspace/ask-schedules/resume', {'id': made['id']}), 'ask schedule resume')
+    must(admin.post('/api/workspace/ask-schedules/subscribe', {'id': made['id'], 'on': False}), 'ask schedule subscribe')
+    must(admin.post('/api/workspace/ask-schedules/delete', {'id': made['id']}), 'ask schedule delete')
     must(vera.post('/api/workspace/ask/threads/delete', {'id': thread}), 'delete thread')
     notices = must(vera.get('/api/workspace/notices'), 'notices')['notices']
     must(vera.post('/api/workspace/notices/read', {'ids': [notices[0]['id']]}), 'notice read')

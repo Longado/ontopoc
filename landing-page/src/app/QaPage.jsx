@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
+import { BoardFromChat } from "./BoardFromChat.jsx";
+import { canMakeBoard } from "./boardChatModel.js";
 import { DemoAskNote } from "./DemoAskNote.jsx";
 import { QUICK_START_URL, askOff, holdAsk } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
@@ -11,6 +13,7 @@ import { MeaningsCard, NoModel, PlanCard, ProposalCard } from "./AssistantCards.
 import { filterByMode, filterModes, pastTurn, railItems, scopeOf } from "./assistantHistoryModel.js";
 import { PastTurn, modeLabel } from "./PastTurn.jsx";
 import { timeText } from "./format.js";
+import { scheduleThisHref } from "./scheduleModel.js";
 import { answerDownloads, answerView, basisConfirmedText, besideView, carriedNote, criteriaLine, dataAsOf, definitionHref, historyView, namedLines, isAnswer, isThenAnswer, objectsView, paramsIn, queryExample, queryParams, queryRecord, rangeNotes, readText, reasonSource, refusalBranch, staleHeading, staleLines, standingText, stepSource, timeWarning, todayNote } from "./qaModel.js";
 import { groupByDay, isThinking, newTurn, savedTurn, sendsOn, settle, suggestions, threadTitle } from "./chatModel.js";
 import { ObjectGraph } from "./ObjectGraph.jsx";
@@ -419,12 +422,14 @@ function AnswerCardBody({ record, mayBuild, onEdit }) {
           {answerDownloads(record).length > 0 && (
             <p className="downloads small">{answerDownloads(record).map((d) => <a key={d.format} className="download" href={d.href} download>{d.label}</a>)}</p>
           )}
+          {record.id != null && isAnswer(record) && <p className="small"><a href={scheduleThisHref("question", record.id)}>{t("asksched.scheduleThis")}</a></p>}
           <details className="basis">
             <summary>{t("ask.card.basis")}</summary>
             <Basis record={record} onEdit={onEdit} />
           </details>
           {record.asked_at && <p className="muted small qa-when">{timeText(record.asked_at)}</p>}
           {mayBuild && <AnswerCheck record={record} />}
+          {canMakeBoard(record, mayBuild) && <BoardFromChat record={record} />}
         </>
       )}
     </section>

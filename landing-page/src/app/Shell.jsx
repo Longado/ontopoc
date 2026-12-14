@@ -33,6 +33,7 @@ import { PipelineNew, PipelinesPage } from "./PipelinesPage.jsx";
 import { QaPage } from "./QaPage.jsx";
 import { SchedulesPage } from "./SchedulesPage.jsx";
 import { WatchesPage } from "./WatchesPage.jsx";
+import { AskSchedulesPage } from "./AskSchedulesPage.jsx";
 import { SourcePage } from "./SourcePage.jsx";
 import { SourcesPage } from "./SourcesPage.jsx";
 import { RelationForm } from "./RelationForm.jsx";
@@ -340,6 +341,7 @@ const VIEWS = {
   audit: () => <AuditPage />,
   watches: (route) => <WatchesPage route={route} />,
   watch: (route) => <WatchesPage route={route} />,
+  scheduled: (route) => <AskSchedulesPage route={route} />,
   planned: (route) => <Planned route={route} />,
 };
 

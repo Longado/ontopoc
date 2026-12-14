@@ -53,6 +53,8 @@ LABELS = {
     'model_written': r'(verdicts|affected|unsure)\[\d+\]\.purpose|(values|raw|min|max|top|options|near_key|key_check)((\[\d+\])?(\..+)?)',
     # what an outside MCP tool returned or says of itself (outside_mcp, A3): a call's text, a tool's description, a value a step wrote that the outside text
     # also says. Marked at its own door (outside_mcp.run) like the model's words, and shown only where this label says it is outside text
+    # a board change the model proposed in the chat (board_chat): code's own text of its query, which carries the values the model wrote in its conditions
+    'query_model_written': r'query_text|change\.query|spec\.components\[\d+\]\.(text|query\.filters\[\d+\]\.value(\[\d+\])?)|tiles\[\d+\]\.query_text|preview\.components\[\d+\]\.result\.(text|answer\.(share\.equals|query\.where\[\d+\]\..+)|query\.filters\[\d+\]\.value(\[\d+\])?)',
     'outside_text': r'text|description|value',
 }
 
@@ -141,6 +143,25 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     ('http', r'POST /api/workspace/dashboards/draft',
      r'title|spec\.components\[\d+\]\.(title|text)|components\[\d+\]\.(title|query_text)|dropped\[\d+\]\.title|preview\.(components\[\d+\]\.(title|result\.text)|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a board draft (board_drafter): its title and captions are the model's, shown as the draft; each query_text is code's own text of the spec the board saves and runs (a chart's view and every statistic included), and nothing is saved until the person presses Apply"),
+    # a board made from the chat (board_chat): the model proposes changes, each shown to the person before it is applied. A proposal's caption, title and summary
+    # (code's sentence around the model's caption) are the model's; the query_text and sources are code's own reading of what would be saved. In the board as it
+    # stands, the titles of tiles marked model_written (and the board's own name, title_model_written) are the model's until a person edits them or saves the board.
+    ('http', r'POST /api/workspace/dashboards/chat/propose', r'proposals\[\d+\]\.(caption|title|summary|change\.(caption|title))',
+     "a change the model proposes to a board in the chat: its caption, title and the sentence that quotes them are the model's, shown as a proposal the person accepts or leaves"),
+    ('http', r'POST /api/workspace/dashboards/chat/apply', r'title|spec\.components\[\d+\]\.title|tiles\[\d+\]\.title|preview\.(components\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+     "a board in the chat: titles accepted from the model keep the mark in `marked` (title_model_written for the board's name) until a person edits them or saves the board; each query_text is code's own text of the spec the board saves and runs"),
+    # a board a person saved from a draft (board_drafter, board_chat): the captions the model proposed were shown as the model's, and saving the board is the person's
+    # acceptance of them (a board is theirs; nothing saves it but their own press), so the saved board shows them as its own
+    ('http', r'(POST /api/workspace/dashboards(/(update|data))?|GET /api/workspace/dashboards(/\d+(/sources)?)?)',
+     r'(dashboards\[\d+\]\.name|name|(spec\.)?components\[\d+\]\.title|sources\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
+     "a saved board's name and captions: the person who saved a draft accepted what the model proposed by saving it, and a board is shown as its owner made it"),
+    # ...and exactly these fields of it: the queries a saved board's tiles read, and the values in their conditions (accepted with the change that put them there)
+    ('http', r'GET /api/workspace/dashboards/\d+/sources', r'sources\[\d+\]\.query_text',
+     "the query each tile of a saved board reads, as code wrote it from what the person accepted in the chat before saving"),
+    ('http', r'(POST /api/workspace/dashboards(/update)?|GET /api/workspace/dashboards/\d+)', r'spec\.components\[\d+\]\.(text|query\.filters\[\d+\]\.value(\[\d+\])?)',
+     "a value in a saved board's tile condition (in the tile's query text, or in a filter): accepted with the change that put it there, then saved by the person (the save answers with the board as saved)"),
+    ('http', r'POST /api/workspace/dashboards/data', r'components\[\d+\]\.result\.(text|answer\.(share\.equals|query\.where\[\d+\]\..+)|query\.filters\[\d+\]\.value(\[\d+\])?)',
+     "the same value, in the saved board's tile as it is worked out when opened"),
 ]
 
 
