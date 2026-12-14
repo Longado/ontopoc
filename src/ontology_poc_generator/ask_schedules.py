@@ -602,6 +602,7 @@ def _tile_types(conn, tile: dict, result: dict) -> list[str]:
     """The English names of every type a board tile read: its type, a pivot's source and the other end of its relation, the other end of a grouping through a relation,
     and the types behind its views and derived properties (and, for a query card, those of the definitions its answer stood on)."""
     from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator import ai_properties
     from ontology_poc_generator.derived_properties import derived_id
     from ontology_poc_generator.object_relations import relation_id
     from ontology_poc_generator.object_types import _content, element_row
@@ -615,6 +616,10 @@ def _tile_types(conn, tile: dict, result: dict) -> list[str]:
             out.append(q['type'])
             if q.get('view'):
                 ids.append(view_id(q['view']))
+            ids += [derived_id(q['type'], f['field'][len('derived:'):]) for f in q.get('filters') or [] if isinstance(f.get('field'), str) and f['field'].startswith('derived:')]
+            if q.get('search'):   # a search reads every derived field of the type but a model's text (explorer._select), and so what each walks
+                ids += [r[0] for r in conn.execute('SELECT element_id, content_json FROM element_state WHERE element_id LIKE ?', (f'{derived_id(q["type"], "")}%',))
+                        if not ai_properties.is_text(json.loads(r[1] or '{}'))]
         if query.get('pivot'):
             relations.append(query['pivot']['relation'])
         for field in (chart.get('group'), chart.get('measure')):
