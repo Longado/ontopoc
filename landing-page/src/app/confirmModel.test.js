@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
+import { approveWarning, batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests pin the Chinese wording; the English is in modelingEnglish.test.js
@@ -82,4 +82,15 @@ test("an action request from an agent is labelled with its token, the token's pe
   } finally {
     setLocale("zh");
   }
+});
+
+test("a batch of one action over many objects waits as one card that is approved, or withdrawn, once", () => {
+  setLocale("en");
+  const batch = { element: "batch:3", kind: "batch_approval", batch: 3, title: "Set status: 12 objects", id: "order", lines: [{ ok: true, text: "Ann wants to run it on 12 objects" }], state: "pending", can_confirm: true, can_withdraw: false, dataset: "orders", proposed_by: "Ann", written_at: "2026-12-13T10:00:00" };
+  assert.equal(queueRow(batch).mode, "approve");
+  assert.equal(queueRow(batch).canReject, true);
+  assert.equal(queueRow({ ...batch, can_confirm: false, can_withdraw: true }).mode, "withdraw");
+  assert.equal(queueRow({ ...batch, can_confirm: false }).mode, "wait");
+  assert.deepEqual(batchPlan([batch], new Set(["batch:3"])), [{ key: "batch:3", title: "Set status: 12 objects", call: "approve", batch: 3 }]);
+  assert.match(approveWarning(batch), /orders/);
 });
