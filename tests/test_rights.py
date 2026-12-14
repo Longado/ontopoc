@@ -355,6 +355,8 @@ CONFIRM_WRITERS = {
     ('needed_questions', 'update'): 'puts back the confirmation as it stood when an edit is undone, or clears it: nobody confirms anew',
     ('needed_questions', 'write'): "a new question is written as proposed, or as waiting for an expectation: nobody confirms it here",
     ('object_actions', 'insert_record'): 'a request is filed as pending, for a person with decide_actions to approve',
+    ('skill_library', 'decide'): 'confirm',   # a waiting script run approved or rejected: the capability of confirming, as the route asks it
+    ('skill_library', '_finish'): 'the state of a script run (ran, failed), written by the person who asked it: a run is not a confirmation',
     ('writeback', '_insert'): 'a send to another system queued or skipped after an approval: the state of a send, not a confirmation',
     ('writeback', 'resend'): 'a finished send queued again: the state of a send, not a confirmation',
     ('change_preview', 'as_last_confirmed'): 'on a copy of the workspace that is thrown away',

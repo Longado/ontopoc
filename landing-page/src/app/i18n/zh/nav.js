@@ -29,6 +29,7 @@ export default {
   "agents": "AI 工具接入",
   "profiles": "团队智能体",
   "functions": "函数",
+  "skills": "技能库",
   "mcpservers": "外部 MCP 服务器",
   "group.settings": "设置",
   "group.settings.hint": "谁能进来、能看什么",

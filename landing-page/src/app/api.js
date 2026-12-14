@@ -421,6 +421,14 @@ export const publishFunction = (fn) => send("/api/workspace/functions/confirm", 
 export const debugFunction = (id) => send("/api/workspace/functions/debug", { id });
 export const callFunction = (id) => send("/api/workspace/functions/call", { function: id });
 export const getPublishedFunctions = () => request("/api/workspace/functions");   // the functions a profile may grant (the ones published now); profileModel.grantSet
+// the skill library and its scripts (skill_library.py): the list, one (a name, or ~name for one's own personal skill), run records; write, edit, confirm, run, decide
+export const getSkills = () => request("/api/workspace/skills");
+export const getSkillRuns = () => request("/api/workspace/skills/runs");
+export const proposeSkill = (fields) => send("/api/workspace/skills", fields);   // skillModel.skillPayload
+export const updateSkill = (fields) => send("/api/workspace/skills/update", fields);   // skillModel.editPayload
+export const confirmSkill = (skill) => send("/api/workspace/skills/confirm", { id: skill.id, version: skill.version });
+export const runSkill = (skill, request) => send("/api/workspace/skills/run", { skill, ...(request ? { request } : {}) });   // by the skill's policy; `request`: an approved record of one's own
+export const decideSkillRun = (request, decision, reason = "") => send("/api/workspace/skills/decide", { request, decision, ...(reason ? { reason } : {}) });
 export const proposeProfile = (fields) => send("/api/workspace/profiles", fields);   // profileModel.profilePayload
 export const updateProfile = (fields) => send("/api/workspace/profiles/update", fields);   // profileModel.editPayload
 export const confirmProfile = (profile) => send("/api/workspace/profiles/confirm", { id: profile.id, version: profile.version });

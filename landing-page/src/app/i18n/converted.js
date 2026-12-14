@@ -19,6 +19,8 @@ export const CONVERTED = [
   "neededModel.js",
   "ProfilesPage.jsx",
   "FunctionsPage.jsx",
+  "SkillsPage.jsx",
+  "skillModel.js",
   "functionModel.js",
   "profileModel.js",
   "CaseCheckPage.jsx",

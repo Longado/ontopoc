@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from "react";
 import { freshConversation } from "./assistantModel.js";
-import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, getPublishedFunctions, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
+import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, getPublishedFunctions, getSkills, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { ACCESS_ROLES, DEFAULT_ROW_CAP, MOST_PRESETS, MOST_TOOLS, accessText, byLine, capOk, capValue, charsLeft, editPayload, emptyForm, formOf, grantParts, grantSet, grantsText, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
+import { attachable, toggled as toggledSkill } from "./skillModel.js";
+import { ACCESS_ROLES, libraryText, mySkillsText, DEFAULT_ROW_CAP, MOST_PRESETS, MOST_TOOLS, accessText, byLine, capOk, capValue, charsLeft, editPayload, emptyForm, formOf, grantParts, grantSet, grantsText, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
 import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -135,6 +136,8 @@ function SettingsReading({ profile }) {
       <p><span className="muted">{t("profiles.detail.followUps")}: </span>{t(profile.follow_ups ? "profiles.detail.on" : "profiles.detail.off")}</p>
       <p><span className="muted">{t("profiles.detail.rowCap")}: </span>{t("profiles.detail.rowCapLine", { n: profile.row_cap ?? DEFAULT_ROW_CAP })}</p>
       <p><span className="muted">{t("profiles.detail.functions")}: </span>{grants.length ? grants.join(", ") : t("profiles.detail.noFunctions")}</p>
+      <p><span className="muted">{t("profiles.detail.library")}: </span>{libraryText(profile).join(", ") || t("profiles.detail.noLibrary")}</p>
+      {mySkillsText(profile).length > 0 && <p><span className="muted">{t("profiles.detail.mySkills")}: </span>{mySkillsText(profile).join(", ")}</p>}
     </div>
   );
 }
@@ -456,6 +459,23 @@ function PresetEditor({ presets, limits, onChange }) {
   );
 }
 
+/** The library skills this agent holds by reference (skill_library): the confirmed ones this person may use. Editing a skill changes every agent that holds it. */
+function LibrarySkills({ held, onChange }) {
+  const t = useT();
+  const [state] = useLoad(() => getSkills().then((d) => d.skills ?? [], () => []), []);
+  const listed = attachable(state.data ?? [], held);
+  if (listed.length === 0) return null;
+  return (
+    <fieldset className="ap-functions">
+      <legend>{t("profiles.form.library")}</legend>
+      <p className="muted small">{t("profiles.form.libraryHint")}</p>
+      {listed.map((s) => (
+        <label className="ap-check" key={s.name}><input type="checkbox" checked={held.includes(s.name)} onChange={(e) => onChange(toggledSkill(held, s.name, e.target.checked))} /> {s.name} <span className="muted small">{s.description}</span></label>
+      ))}
+    </fieldset>
+  );
+}
+
 /** The published functions this agent's chat may call: each ticked one runs the version published last, or the version pinned here. The call runs as the asker. */
 function FunctionGrants({ grants, onChange }) {
   const t = useT();
@@ -576,6 +596,7 @@ function ProfileForm({ profile, listing, onDone, onCancel }) {
           onChange={(e) => set({ row_cap: e.target.value === "" ? Number.NaN : Number(e.target.value) })} /></label>
         <span className="muted small">{t("profiles.form.rowCapHint", { default: limits.row_cap?.default ?? DEFAULT_ROW_CAP, most: capMost })}</span>
       </fieldset>
+      <LibrarySkills held={form.library_skills ?? []} onChange={(library_skills) => set({ library_skills })} />
       <FunctionGrants grants={form.functions} onChange={(functions) => set({ functions })} />
       {profile && <p className="muted small">{t("profiles.form.editNote")}</p>}
       <div className="ap-actions">

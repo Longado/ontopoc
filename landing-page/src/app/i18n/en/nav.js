@@ -30,6 +30,7 @@ export default {
   "agents": "AI tool access",
   "profiles": "Team agents",
   "functions": "Functions",
+  "skills": "Skills",
   "mcpservers": "Outside MCP servers",
   "group.settings": "Settings",
   "group.settings.hint": "Who can sign in and what they can see",

@@ -609,7 +609,7 @@ def element_state_writes(conn, changes: list[tuple], versions: dict[str, int] | 
 # back, while it waits}. Nobody in the set and not its proposer may confirm it while two-person confirmation is active (may_confirm); confirming empties it;
 # nothing another person does takes a name out of it. The only ways out: what it says is again exactly what was last confirmed (the set empties and, when
 # nothing else sent it back, it is confirmed again as it was: restore_if_back), or a person outside the set confirms.
-TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:', 'agentprofile:', 'convention:', 'function:', 'valuetype:', 'sharedprop:', 'measure:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items); agentprofile: an agent profile (agent_profiles); convention: a lab's template mapping (case_template); function: a published function (published_functions); valuetype:, sharedprop: a value type and a shared property (shared_definitions); measure: a confirmed measure (measures)
+TRACKED = ('objtype:', 'enum:', 'relation:', 'objview:', 'objaction:', 'derived:', 'document:', 'reqrule:', 'agentprofile:', 'convention:', 'function:', 'valuetype:', 'sharedprop:', 'measure:', 'skill:')   # document: a document for answers (document_answers); reqrule: a rule item (rule_items); agentprofile: an agent profile (agent_profiles); convention: a lab's template mapping (case_template); function: a published function (published_functions); valuetype:, sharedprop: a value type and a shared property (shared_definitions); measure: a confirmed measure (measures); skill: a library skill (skill_library)
 
 
 def tracked(element_id: str) -> bool:
@@ -617,6 +617,8 @@ def tracked(element_id: str) -> bool:
     (relation:<run>:<name>) share a prefix with the workspace's (relation:<English name>) and are not covered."""
     if element_id.startswith('relation:'):
         return ':' not in element_id[len('relation:'):]
+    if element_id.startswith('skill:'):   # a library skill is tracked; a personal one (skill:u<owner>:<name>) is its owner's alone, confirmed by no one
+        return ':' not in element_id[len('skill:'):]
     return element_id.startswith(TRACKED)
 CONTENT_WRITES = ('proposed', 'checked', 'edited')   # the log lines of a write that put a definition's content forward or changed it
 SINCE = ('confirmed', 'restored')   # the log lines after which a definition is again what a second person confirmed

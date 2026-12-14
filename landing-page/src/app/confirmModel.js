@@ -8,7 +8,7 @@ import { itemAction } from "./relationModel.js";
  * thing a person may do in the row: "confirm" (a definition), "approve" (a submitted change), "withdraw" (their own submission), "open" (it is confirmed on its own screen),
  * "repropose" (the meanings are written again), "blocked" (something else first) or "wait" (someone else confirms). */
 export const TAG = {};
-for (const k of ["approval", "batch_approval", "pipeline", "definition"]) Object.defineProperty(TAG, k, { get: () => t(`review.tag.${k}`), enumerable: true });
+for (const k of ["approval", "batch_approval", "pipeline", "skill_run", "definition"]) Object.defineProperty(TAG, k, { get: () => t(`review.tag.${k}`), enumerable: true });
 
 /** The legend at the top of the queue: which verb is for what. */
 export const queueLegend = () => t("review.legend");
@@ -37,12 +37,12 @@ export function queueRow(item) {
   const lines = item.lines ?? [];
   const [first] = lines;
   let mode;
-  if (item.kind === "approval" || item.kind === "batch_approval") mode = item.can_confirm ? "approve" : item.can_withdraw ? "withdraw" : "wait";
+  if (item.kind === "approval" || item.kind === "batch_approval" || item.kind === "skill_run") mode = item.can_confirm ? "approve" : item.can_withdraw ? "withdraw" : "wait";
   else if (item.kind === "pipeline") mode = item.can_confirm ? "open" : "wait";
   else if ((item.kind === "view" || item.kind === "derived") && item.can_confirm && item.new_values?.length) mode = "open";   // the new values are picked on the view's (or derived property's) own page first
   else mode = itemAction(item);
   return {
-    kind: KIND[item.kind] ?? item.kind, verb: item.kind === "approval" || item.kind === "batch_approval" ? t("review.row.approve") : t("review.row.confirm"), tag: TAG[item.kind] ?? TAG.definition, title: item.title, summary: first?.text ?? "", summaryLevel: !first || first.ok ? "ok" : first.strong ? "error" : "warn",
+    kind: KIND[item.kind] ?? item.kind, verb: item.kind === "approval" || item.kind === "batch_approval" || item.kind === "skill_run" ? t("review.row.approve") : t("review.row.confirm"), tag: TAG[item.kind] ?? TAG.definition, title: item.title, summary: first?.text ?? "", summaryLevel: !first || first.ok ? "ok" : first.strong ? "error" : "warn",
     problems: lines.slice(1).filter((l) => !l.ok).map((l) => ({ text: l.text, level: l.strong ? "error" : "warn" })),
     hasError: lines.some((l) => l.strong), mode, agent: agentLabel(item),
     canReject: mode === "confirm" || mode === "approve" || ((item.kind === "approval" || item.kind === "batch_approval") && item.state === "needs_look" && mode !== "withdraw"),
@@ -66,7 +66,7 @@ export const sortByProblem = (items) => [...items.filter((i) => queueRow(i).hasE
 export function batchPlan(items, picked) {
   const plan = [];
   for (const item of items) {
-    if (!picked.has(item.element)) continue;
+    if (!picked.has(item.element) || item.kind === "skill_run") continue;   // a script run is approved one at a time, after its code is read
     const { mode } = queueRow(item);
     if (mode === "confirm") plan.push({ key: item.element, title: item.title, call: "confirm", element: item.element, version: item.version, seen: item.seen });
     else if (mode === "approve") plan.push({ key: item.element, title: item.title, call: "approve", ...(item.kind === "batch_approval" ? { batch: item.batch } : { record: item.record }) });
