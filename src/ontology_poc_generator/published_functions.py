@@ -33,18 +33,25 @@ import sqlite3
 import time
 import unicodedata
 
-from ontology_poc_generator import pipeline_python, rights
+from ontology_poc_generator import pipeline_llm, pipeline_python, rights
+from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, TypeRefused, _confirmers, _content, _visible, element_row, enum_id, held_note, presented_row, type_id, write_confirmation)
 from ontology_poc_generator.object_views import view_id, view_visible
-from ontology_poc_generator.type_access import hidden_columns
+from ontology_poc_generator.type_access import hidden_columns, hidden_values
 from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElement, element_state_writes, now_text
 
 PREFIX = 'function:'
 KIND = 'function'
 KINDS = ('type', 'view', 'rule_items', 'meanings')   # what an input reads
-FIELDS = ('english_name', 'name', 'description', 'code', 'inputs', 'columns')
+FIELDS = ('english_name', 'name', 'description', 'code', 'inputs', 'columns', 'model')
+MODEL_KEYS = {'prompt', 'column'}
+MODEL_ROWS = 20   # the most distinct requests a model block makes in one run: more is refused before the first call
+MODEL_CHARS = 1000   # the longest text the model may answer one row with
+SAMPLE_ROWS = 5   # the rows a step of a trace keeps, for the person who ran it
+SAMPLE_CHARS = 200
 MAX_FUNCTIONS = 200
 MAX_NAME = 60
 MAX_DESCRIPTION = 300
@@ -54,7 +61,7 @@ _TABLE = ('CREATE TABLE IF NOT EXISTS function_run ('
           'function_version INTEGER, definition_json TEXT NOT NULL, code_sha256 TEXT NOT NULL, step_sha256 TEXT NOT NULL, inputs_json TEXT NOT NULL, '
           'viewer TEXT, viewer_user_id INTEGER, token_id INTEGER, profile TEXT, at TEXT NOT NULL, ms INTEGER NOT NULL, model_calls INTEGER NOT NULL DEFAULT 0, '
           'status TEXT NOT NULL CHECK (status IN (\'ok\', \'failed\')), rows_out INTEGER, output_sha256 TEXT, model_written INTEGER NOT NULL DEFAULT 0, '
-          'sandbox_json TEXT, error TEXT, rerun_of INTEGER, identical INTEGER)')
+          'sandbox_json TEXT, error TEXT, rerun_of INTEGER, identical INTEGER, trace_json TEXT)')
 
 
 class FunctionRefused(ValueError):
@@ -209,9 +216,53 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
         pipeline_python._new_columns(step, label, [], {})
     except ValueError as exc:
         raise FunctionRefused(str(exc)) from None
+    columns = [{'name': c['name'], 'type': c['type']} for c in given['columns']]
+    model = _model_spec(given.get('model'), [c['name'] for c in columns])
+    if model:
+        _no_unsent(conn, user, specs)
     return {'kind': KIND, 'english_name': english, 'name': _line(given.get('name') or english, MAX_NAME, '名称', 'The name'),
             'description': _line(given.get('description') or '', MAX_DESCRIPTION, '说明', 'The description', required=False), 'code': given['code'], 'inputs': specs,
-            'columns': [{'name': c['name'], 'type': c['type']} for c in given['columns']]}
+            'columns': columns, **({'model': model} if model else {})}
+
+
+def _model_spec(given, names: list[str]) -> dict | None:
+    """The model block as written, {prompt, column}: a prompt of up to pipeline_llm.MAX_PROMPT characters whose `$column` inserts name columns the code writes, and
+    the name of the one text column the model's answers fill (not one the code writes). None when there is none. 400 naming what is wrong."""
+    if given is None:
+        return None
+    if not isinstance(given, dict) or set(given) != MODEL_KEYS:
+        _refuse('模型步骤写成 {prompt, column}', 'The model block is {prompt, column}')
+    prompt, column = given['prompt'], given['column']
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > pipeline_llm.MAX_PROMPT:
+        _refuse(f'模型步骤的提示（prompt）写 1 到 {pipeline_llm.MAX_PROMPT} 个字', f'The model block prompt is 1 to {pipeline_llm.MAX_PROMPT} characters')
+    if not isinstance(column, str) or not ENGLISH_NAME.fullmatch(column) or column in names:
+        _refuse('模型写出来的列（column）要起一个新名字：1 到 40 个字母、数字或 _，以字母开头，不和代码写的列重名',
+                'The column the model fills (column) needs a new name: 1 to 40 letters, digits or _, starting with a letter, not one the code writes')
+    try:
+        pipeline_llm.compile_prompt(prompt.strip(), names)
+    except pipeline_llm.LlmError as exc:
+        raise FunctionRefused(str(exc)) from None
+    return {'prompt': prompt.strip(), 'column': column}
+
+
+def _no_unsent(conn, user: dict | None, specs: list[dict]) -> None:
+    """A model block may not sit on an input that has a column kept from the model (an object type's "send values to the model" off) that this person reads: code
+    could carry its values into the prompt. 409 naming the inputs, never the column. A column kept from this person is not in what they read at all."""
+    held = []
+    for spec in specs:
+        kind = _kind(spec)
+        if kind == 'type':
+            english = spec['type']
+        elif kind == 'view':
+            row = element_row(conn, view_id(spec['view']))
+            english = _content(row)['type'] if row is not None and row['content_json'] else None
+        else:
+            continue
+        element = type_id(english) if english else None
+        if element and hidden_values(conn, element) - hidden_columns(conn, element, user):
+            held.append(spec['name'])
+    if held:
+        _refuse(f'输入 {"、".join(held)} 里有标了不发送给模型的列，带模型步骤的函数不能读它', f'The input {", ".join(held)} has a column marked not to be sent to the model, so a function with a model block cannot read it', 409, 'unsent')
 
 
 def _write(conn, row: dict | None, content: dict, who: str | None) -> None:
@@ -345,11 +396,26 @@ def _step(content: dict) -> dict:
 
 
 def _said(content: dict, with_code: bool) -> dict:
+    model = content.get('model')   # a reader who may not read the code reads where the model's text goes, not what it is asked
     return {'name': content['name'], 'description': content['description'], 'inputs': content['inputs'], 'columns': content['columns'],
-            'code_sha256': _code_sha256(content), **({'code': content['code']} if with_code else {})}
+            'code_sha256': _code_sha256(content), **({'code': content['code']} if with_code else {}),
+            **({'model': model if with_code else {'column': model['column']}} if model else {})}
 
 
-def view(conn, user: dict | None, row: dict) -> dict:
+def history(conn, element: str) -> list[dict]:
+    """Each time the function was published, oldest first: {version, confirmed_by, proposed_by, at, first, changed (the fields that differ from the version before,
+    in the order a function lists them; never their content), self_confirmed?}."""
+    out, before = [], None
+    for n, (text, by, proposer, at, own) in enumerate(conn.execute('SELECT content_json, confirmed_by, proposed_by, confirmed_at, self_confirmed FROM confirmation '
+                                                                   'WHERE element_id = ? ORDER BY id', (element,)).fetchall(), 1):
+        content = json.loads(text) if text else None
+        changed = [f for f in FIELDS if before is not None and content is not None and content.get(f) != before.get(f)]
+        out.append({'version': n, 'confirmed_by': by, 'proposed_by': proposer, 'at': at, 'first': before is None, 'changed': changed, **({'self_confirmed': True} if own else {})})
+        before = content if content is not None else before
+    return out
+
+
+def view(conn, user: dict | None, row: dict, with_history: bool = True) -> dict:
     """A function as this person reads it: what callers get (the published version, its number, who published it) and, for a builder at the page, the draft
     with its code, whether it differs from what is published, who may publish it and which inputs hold it back."""
     content = _content(row)
@@ -358,6 +424,8 @@ def view(conn, user: dict | None, row: dict) -> dict:
     body = {'id': content['english_name'], 'state': row['state'], 'version': row['version'],
             'published': None if out is None else {'version': out['version'], 'confirmed_by': out['confirmed_by'], 'confirmed_at': out['confirmed_at'],
                                                    **({'self_confirmed': True} if out['self_confirmed'] else {}), **_said(out['content'], person)}}
+    if with_history:
+        body['history'] = history(conn, row['element_id'])
     if person:
         body['draft'] = {'proposed_by': row['proposed_by'], **_said(content, True)}
         blocked = rights.blocked(conn, user, 'function', content['english_name'])   # a custom role or an edit list keeps this builder from editing it
@@ -379,9 +447,10 @@ def _rows(conn) -> list[dict]:
 def listing(conn, user: dict | None) -> dict:
     """GET /api/workspace/functions: the functions this person may see (a viewer and a token: the published ones), with the limits a function is written within."""
     with _reading(conn):
-        return {'functions': [view(conn, user, r) for r in _rows(conn) if visible(conn, r, user)],
+        return {'functions': [view(conn, user, r, False) for r in _rows(conn) if visible(conn, r, user)],
                 'limits': {'inputs': pipeline_python.TABLE_LIMITS['inputs'], 'kinds': list(KINDS), 'types': list(pipeline_python.TYPES),
-                           'code_chars': pipeline_python.LIMITS['code_chars'], 'rows_out': pipeline_python.RUN_TABLE_ROWS_OUT}}
+                           'code_chars': pipeline_python.LIMITS['code_chars'], 'rows_out': pipeline_python.RUN_TABLE_ROWS_OUT,
+                           'model': {'rows': MODEL_ROWS, 'prompt_chars': pipeline_llm.MAX_PROMPT}}}
 
 
 def read(conn, user: dict | None, given) -> dict:
@@ -521,16 +590,33 @@ def _output_bytes(columns: list[dict], rows: list[list]) -> bytes:
     return json.dumps({'columns': [c['name'] for c in columns], 'rows': rows}, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
+def _own(row: dict, user: dict | None) -> bool:
+    """Whether this run is this person's own (a token's run is its person's): only they read the rows a trace samples."""
+    return user is None or (user.get('id') is not None and row['viewer_user_id'] == user.get('id'))
+
+
+def _unsampled(trace):
+    """The trace without the rows it sampled: its counts, times and names stay."""
+    if isinstance(trace, dict):
+        return {k: _unsampled(v) for k, v in trace.items() if k != 'sample'}
+    if isinstance(trace, list):
+        return [_unsampled(v) for v in trace]
+    return trace
+
+
 def _record_view(row: dict, user: dict | None) -> dict:
     sandbox = json.loads(row['sandbox_json']) if row['sandbox_json'] else {}
     person = _builder(user) and not _token(user)
     definition = json.loads(row['definition_json'])
+    trace = json.loads(row['trace_json']) if row.get('trace_json') else None
     out = {'id': row['id'], 'function': definition['english_name'], 'kind': row['kind'], 'function_version': row['function_version'],
            'code_sha256': row['code_sha256'], 'step_sha256': row['step_sha256'], 'inputs': json.loads(row['inputs_json']),
            'viewer': {'name': row['viewer'], 'user_id': row['viewer_user_id']}, 'token': row['token_id'] is not None, 'profile': row['profile'], 'at': row['at'],
            'ms': row['ms'], 'model_calls': row['model_calls'], 'status': row['status'], 'rows_out': row['rows_out'], 'output_sha256': row['output_sha256'],
            'model_written': bool(row['model_written']), 'outcome': sandbox.get('outcome'), 'error': row['error'], 'rerun_of': row['rerun_of'],
-           'identical': None if row['identical'] is None else bool(row['identical'])}
+           'identical': None if row['identical'] is None else bool(row['identical']), 'trace': trace if trace is None or _own(row, user) else _unsampled(trace)}
+    if definition.get('model'):
+        out['model_step'] = True   # its output holds what a model wrote: never read as confirmed
     if person and sandbox.get('stderr_tail'):
         out['stderr_tail'] = sandbox['stderr_tail']   # the code's own words (its prints, its exception): for a builder at the page, never in the error
     return out
@@ -539,24 +625,102 @@ def _record_view(row: dict, user: dict | None) -> dict:
 def _store(conn, values: dict) -> dict:
     with _writing(conn):
         conn.execute(_TABLE)
+        if 'trace_json' not in {c[1] for c in conn.execute('PRAGMA table_info(function_run)')}:   # a table made before the debugger kept traces
+            conn.execute('ALTER TABLE function_run ADD COLUMN trace_json TEXT')
         cursor = conn.execute(f'INSERT INTO function_run ({", ".join(values)}) VALUES ({", ".join("?" * len(values))})', tuple(values.values()))
         found = conn.execute('SELECT * FROM function_run WHERE id = ?', (cursor.lastrowid,))
         return dict(zip([c[0] for c in found.description], found.fetchone()))
 
 
+def _cell(value):
+    return value[:SAMPLE_CHARS] if isinstance(value, str) else value
+
+
+def _sample(columns: list[dict], rows: list) -> dict:
+    """A few rows of a table as a step of a trace keeps them: the columns (a model-written one says so, as every table does) and the first rows' cells, cut short."""
+    return {'columns': [{'name': c['name'], **({'model_written': True} if c.get('model_written') else {})} for c in columns],
+            'rows': [[_cell(v) for v in r] for r in rows[:SAMPLE_ROWS]]}
+
+
+def _read_sample(rows: list[dict], said: dict) -> dict:
+    marked = set(said.get('model_written') or [])
+    names = list(rows[0]) if rows else []
+    return _sample([{'name': n, **({'model_written': True} if n in marked else {})} for n in names], [[r.get(n) for n in names] for r in rows])
+
+
+def _ms(since: float) -> int:
+    return round((time.monotonic() - since) * 1000)
+
+
+def _tokens(usage, *names):
+    if isinstance(usage, dict):
+        for name in names:
+            if isinstance(usage.get(name), int) and not isinstance(usage.get(name), bool):
+                return usage[name]
+    return None
+
+
+def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], rows: list[list]) -> tuple[list, list, str | None]:
+    """The model block over the code's rows: (the answer for each row (None where it did not answer), a line for each call, why the run fails or None). One request
+    per distinct row content, each a text answer, read as the pipeline's LLM step reads one; the values travel in the request's inputs, never in its instruction.
+    More than MODEL_ROWS distinct requests are refused before the first call (409 model_rows); the run counts as one ask of the person's hour."""
+    eff = {'kind': 'text', 'choices': [], 'max_chars': MODEL_CHARS}
+    parts, _ = pipeline_llm.compile_prompt(model['prompt'], names)
+    requests = [pipeline_llm.request_of(eff, parts, dict(zip(names, row))) for row in rows]
+    keys = [json.dumps(r, ensure_ascii=False, sort_keys=True) for r in requests]
+    distinct = list(dict.fromkeys(keys))
+    if len(distinct) > MODEL_ROWS:
+        _refuse(f'模型步骤一次最多问 {MODEL_ROWS} 种不同的行，这次有 {len(distinct)} 种，一次也没问', f'A model block asks about at most {MODEL_ROWS} different rows in one run; this run has {len(distinct)}, and none was asked',
+                409, 'model_rows')
+    if distinct:
+        from ontology_poc_generator import ask_budget
+        try:
+            ask_budget.take(conn, user)
+        except ask_budget.AskBudgetSpent as exc:
+            raise FunctionRefused(str(exc), exc.status, 'budget') from None
+    answers, calls, failed = {}, [], []
+    for key in distinct:
+        started = time.monotonic()
+        got = ask_model(gateway, 'row_judge', pipeline_llm.PROMPT_VERSION, pipeline_llm.SYSTEM_PROMPT, json.loads(key))
+        if got.failure == 'request':
+            outcome, why = 'request', model_failure_text(got.message)
+        elif got.failure == 'not_json' or not isinstance(got.reply, dict):
+            outcome, why = 'not_json', tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')
+        else:
+            read = pipeline_llm.parse_reply(eff, got.reply)
+            outcome, why = ('ok', None) if read['status'] == 'ok' else (read['status'], read['message'])
+            answers[key] = read['values'][0] if read['status'] == 'ok' else None
+        if outcome != 'ok':
+            failed.append(why)
+        calls.append({'step': 'model', 'model': got.model, 'ms': _ms(started), 'outcome': outcome,
+                      'tokens_in': _tokens(got.usage, 'prompt_tokens', 'input_tokens'), 'tokens_out': _tokens(got.usage, 'completion_tokens', 'output_tokens')})
+    reason = tr(f'模型的 {len(distinct)} 次调用里有 {len(failed)} 次没有得到可用的回答：{failed[0]}', f'{len(failed)} of the model\'s {len(distinct)} calls gave no usable answer: {failed[0]}') if failed else None
+    return [answers.get(k) for k in keys], calls, reason
+
+
 def _run(conn, user: dict | None, content: dict, kind: str, version: int | None, profile: str | None = None, rerun: dict | None = None,
-         granted: bool = False) -> dict:
-    """Read the inputs as this person may, run the code in the sandbox, keep the record: {'record', 'table'} (the table only when the run gave one). Refused
-    before anything runs (an input not there or not confirmed, a re-run whose input moved, the sandbox not available here); a run that fails is kept failed.
-    `granted`: the code is a published version the caller was checked to may run (a call, a re-run of a published version's record): only then is a token
-    gated like its person. A trial's code (never published) is never granted."""
+         granted: bool = False, gateway=None) -> dict:
+    """Read the inputs as this person may, run the code in the sandbox, ask the model for each row when the function has a model block, keep the record:
+    {'record', 'table'} (the table only when the run gave one). Refused before anything runs (an input not there or not confirmed, a re-run whose input moved, the
+    sandbox not available here, a model block with no model or a token to run it); a run that fails is kept failed. `granted`: the code is a published version the
+    caller was checked to may run (a call, a re-run of a published version's record): only then is a token gated like its person. A trial's code (never published)
+    is never granted. The record's trace has the time of each read, the model's calls with their tokens and a step per stage with its inputs and outputs."""
+    model = content.get('model')
+    if model and _token(user):
+        _refuse('带模型步骤的函数由本人在页面上运行，令牌不能让模型干活', 'A function with a model block is run by a person at the page: a token cannot make the model work', 403, 'model_token')
+    if model and gateway is None:
+        _refuse('本机服务没有模型凭据，带模型步骤的函数不能运行', 'This server has no model credentials, so a function with a model block cannot run', 503, 'no_model')
     started = time.monotonic()
     with _reading(conn):
-        tables, reads = {}, []
+        tables, reads, tool_calls = {}, [], []
         for spec in content['inputs']:
+            began = time.monotonic()
             rows, said = read_input(conn, user, spec)
             tables[spec['name']] = rows
             reads.append(said)
+            tool_calls.append({'tool': f'read_{said["kind"]}', 'input': spec['name'], 'kind': said['kind'], 'rows': len(rows), 'ms': _ms(began)})
+        if model:
+            _no_unsent(conn, user, content['inputs'])
     if rerun is not None:
         then = {r['name']: r for r in json.loads(rerun['inputs_json'])}
         for said in reads:
@@ -567,43 +731,68 @@ def _run(conn, user: dict | None, content: dict, kind: str, version: int | None,
     step = _step(content)
     marked = any(r.get('model_written') for r in reads)
     columns = [{**c, **({'model_written': True} if marked else {})} for c in content['columns']]   # table mode: every output column takes every input's mark (D36)
+    if model:
+        columns.append({'name': model['column'], 'type': 'text', 'model_written': True})   # what the model wrote is the model's, whatever it read
     values = {'function_id': function_id(content['english_name']), 'kind': kind, 'function_version': version,
               'definition_json': json.dumps(content, ensure_ascii=False, sort_keys=True), 'code_sha256': _code_sha256(content),
               'step_sha256': pipeline_python.step_sha256(step), 'inputs_json': json.dumps(reads, ensure_ascii=False),
               'viewer': None if user is None else user.get('display_name'), 'viewer_user_id': None if user is None else user.get('id'),
-              'token_id': None if user is None else user.get('token_id'), 'profile': profile, 'at': now_text(), 'model_calls': 0, 'model_written': int(marked),
+              'token_id': None if user is None else user.get('token_id'), 'profile': profile, 'at': now_text(), 'model_calls': 0, 'model_written': int(marked or bool(model)),
               'rerun_of': None if rerun is None else rerun['id']}
+    code_step = {'id': 'code', 'kind': 'code', 'inputs': [{'name': n, 'rows': len(tables[n]), 'sample': _read_sample(tables[n], r)} for n, r in zip(tables, reads)]}
+    trace = {'tool_calls': tool_calls, 'model_calls': [], 'tokens': {'in': 0, 'out': 0}, 'steps': [code_step]}
+
+    def sandbox(detail: dict) -> str:
+        return json.dumps({k: detail.get(k) for k in ('outcome', 'wall_ms', 'fuel_used', 'stderr_tail', 'rows_in_by_input')}, ensure_ascii=False)
+
+    def failed(error: str, detail: dict) -> dict:
+        row = _store(conn, {**values, 'ms': _ms(started), 'status': 'failed', 'rows_out': None, 'output_sha256': None, 'sandbox_json': sandbox(detail),
+                            'error': error, 'identical': None if rerun is None else 0, 'trace_json': json.dumps(trace, ensure_ascii=False)})
+        return {'record': _record_view(row, user)}
+    code_began = time.monotonic()
     try:
         got = pipeline_python.run_table(conn, user, tables, content['code'], content['columns'], granted=granted)
     except pipeline_python.PythonStepFailed as exc:
-        detail = exc.detail or {}
-        row = _store(conn, {**values, 'ms': round((time.monotonic() - started) * 1000), 'status': 'failed', 'rows_out': None, 'output_sha256': None,
-                            'sandbox_json': json.dumps({k: detail.get(k) for k in ('outcome', 'wall_ms', 'fuel_used', 'stderr_tail', 'rows_in_by_input')}, ensure_ascii=False),
-                            'error': str(exc), 'identical': None if rerun is None else 0})
-        return {'record': _record_view(row, user)}
+        code_step.update(ms=_ms(code_began), output={'rows': None})
+        return failed(str(exc), exc.detail or {})
     except ValueError as exc:   # refused before anything ran: the switch, the runtime, the self-test, the caps
         raise FunctionRefused(str(exc), 409, 'sandbox') from None
     names = [c['name'] for c in content['columns']]
     rows = [[r[n] for n in names] for r in got['rows']]
-    digest = hashlib.sha256(_output_bytes(content['columns'], rows)).hexdigest()
     detail = got['record']
-    row = _store(conn, {**values, 'ms': round((time.monotonic() - started) * 1000), 'status': 'ok', 'rows_out': len(rows), 'output_sha256': digest,
-                        'sandbox_json': json.dumps({k: detail.get(k) for k in ('outcome', 'wall_ms', 'fuel_used', 'stderr_tail', 'rows_in_by_input')}, ensure_ascii=False),
-                        'error': None, 'identical': None if rerun is None else int(digest == rerun['output_sha256'])})
+    code_step.update(ms=_ms(code_began), output={'rows': len(rows), 'sample': _sample(columns[:len(names)], rows)})
+    if model:
+        model_began = time.monotonic()
+        answers, calls, reason = _ask_rows(conn, user, gateway, model, names, rows)
+        used = pipeline_llm.compile_prompt(model['prompt'], names)[1]
+        trace['model_calls'] = calls
+        trace['tokens'] = {'in': sum(c['tokens_in'] or 0 for c in calls), 'out': sum(c['tokens_out'] or 0 for c in calls)}
+        values['model_calls'] = len(calls)
+        shown = [names.index(n) for n in used]
+        trace['steps'].append({'id': 'model', 'kind': 'model', 'ms': _ms(model_began), 'calls': len(calls), 'prompt': model['prompt'], 'column': model['column'],
+                               'inputs': [{'name': 'code', 'rows': len(rows), 'sample': _sample([columns[i] for i in shown], [[r[i] for i in shown] for r in rows])}],
+                               'output': {'rows': None if reason else len(rows),
+                                          'sample': _sample([columns[i] for i in shown] + [columns[-1]], [[r[i] for i in shown] + [a] for r, a in zip(rows, answers)])}})
+        if reason:
+            return failed(reason, detail)
+        rows = [r + [a] for r, a in zip(rows, answers)]
+    digest = hashlib.sha256(_output_bytes(columns, rows)).hexdigest()
+    row = _store(conn, {**values, 'ms': _ms(started), 'status': 'ok', 'rows_out': len(rows), 'output_sha256': digest, 'sandbox_json': sandbox(detail),
+                        'error': None, 'identical': None if rerun is None else int(digest == rerun['output_sha256']), 'trace_json': json.dumps(trace, ensure_ascii=False)})
     return {'record': _record_view(row, user), 'table': {'columns': columns, 'rows': rows}}
 
 
-def debug(conn, user: dict | None, payload: dict) -> dict:
+def debug(conn, user: dict | None, payload: dict, gateway=None) -> dict:
     """POST /api/workspace/functions/debug {id}: the draft run once by a builder at the page, over the inputs as they may read them; kept as a debug record
     (no published version). Each input's version and rows, the time, model calls 0."""
     _person_writes(user, ('试运行函数', 'Trying a function'))
     with _reading(conn):
         row = _row(conn, user, payload.get('id'))
         content = _content(row)
-    return _run(conn, user, content, 'debug', None)
+    return _run(conn, user, content, 'debug', None, gateway=gateway)
 
 
-def call(conn, user: dict | None, payload: dict) -> dict:
+def call(conn, user: dict | None, payload: dict, gateway=None) -> dict:
     """POST /api/workspace/functions/call {function, profile?}: the published version, run over the inputs as the caller may read them; a token only through a
     profile that grants it. {'record', 'table'}."""
     extra = sorted(set(payload) - {'function', 'profile'})
@@ -612,7 +801,7 @@ def call(conn, user: dict | None, payload: dict) -> dict:
     with _reading(conn):
         row, out = _callable(conn, user, payload.get('function'))
         profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
-    return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True)
+    return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True, gateway=gateway)
 
 
 def _record_row(conn, user: dict | None, given) -> dict:
@@ -641,7 +830,7 @@ def record(conn, user: dict | None, given) -> dict:
         return _record_view(_record_row(conn, user, number), user)
 
 
-def rerun(conn, user: dict | None, payload: dict) -> dict:
+def rerun(conn, user: dict | None, payload: dict, gateway=None) -> dict:
     """POST /api/workspace/functions/rerun {record, profile?}: the record's own definition run again over its inputs as they are now, for the person who made
     it; refused (409, naming the input) when an input reads anything else than the record read. The new record says whether the output bytes are identical.
     A record is a trial by its code, not its kind: code that is no published version (a debug run, a re-run of one) is re-run by a builder at the page only,
@@ -664,7 +853,7 @@ def rerun(conn, user: dict | None, payload: dict) -> dict:
                         f'This record ran version {then["function_version"]}, and version {out["version"]} is published now: a token re-runs only records of the version published now; a person signed in to the page re-runs an older one',
                         409, 'superseded')
             profile = _granted(conn, user, content['english_name'], payload.get('profile'))
-    return _run(conn, user, content, 'rerun', then['function_version'], profile, then, granted=not trial)
+    return _run(conn, user, content, 'rerun', then['function_version'], profile, then, granted=not trial, gateway=gateway)
 
 
 def _published_versions(conn, element: str) -> dict[int, str]:

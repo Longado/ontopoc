@@ -299,11 +299,14 @@ def _function_rows_limited(inputs: list[dict]) -> bool:
 
 
 def call_function(ctx, h, conn, payload, params, query) -> dict:
-    got = published_functions.call(conn, h.user, payload)
+    got = published_functions.call(conn, h.user, payload, ctx.get('gateway'))
     inputs = got['record']['inputs']
     definitions = [{'id': i['element'], 'kind': i['kind'], 'name': i['name'], 'state': 'confirmed', 'version': i.get('version')} for i in inputs]
     datasets = {i['dataset']: i['dataset_version'] for i in inputs if i.get('dataset')}
-    return _envelope(got, {'confirmed': True, 'why': None, 'definitions': definitions, 'datasets': datasets}, _function_rows_limited(inputs))
+    model = [c['name'] for c in got.get('table', {}).get('columns', []) if c.get('model_written')] if got['record'].get('model_step') else []
+    standing = {'confirmed': False, 'why': tr(f'输出里的 {"、".join(model)} 是模型写的，没有人确认过', f'{", ".join(model)} in the output was written by a model and no one has confirmed it')} if model \
+        else {'confirmed': True, 'why': None}
+    return _envelope(got, {**standing, 'definitions': definitions, 'datasets': datasets}, _function_rows_limited(inputs))
 
 
 def get_function_run(ctx, h, conn, payload, params, query) -> dict:
