@@ -1,0 +1,342 @@
+"""Stage 4.1 and 4.2: the skill library, and the Python script a skill may carry.
+
+A space skill is a tracked definition (skill:<name>): put forward by a builder at the page, confirmed by another person, with a use list (who may attach it to a
+profile or run its script) and an edit list. A profile holds it by reference (library_skills), so confirming a new version of the skill changes every profile
+that uses it. A personal skill is its owner's: no one else sees, uses or edits it; it goes into the owner's own prompts only. A skill's script runs in the Python
+sandbox under the skill's policy (off, ask, allowed); its output is outside text and never confirmed; it reads what the asking person may read.
+
+Walked through the real service on the invented planted workspace (tests.test_ask_in_steps); the script tests skip where the pinned sandbox runtime is not
+installed. No model is asked for a script: the only model is the fake that writes a plan."""
+import json
+import sqlite3
+import unittest
+
+from ontology_poc_generator import pipeline_python
+from tests.test_agent_profiles import PROFILE, TWO_STEPS, ProfileCase
+from tests.test_ask_in_steps import PlanModel
+from tests.test_published_functions import ORDERS
+
+SANDBOX = pipeline_python.availability()
+NEEDS_SANDBOX = unittest.skipUnless(SANDBOX['available'], f'the Python step sandbox is not installed here: {SANDBOX["reason"]}')
+URL = '/api/workspace/skills'
+TONE = '---\nname: order-desk-tone\ndescription: How the order desk words its answers.\n---\n\nName the customer first. Say amounts in CNY.\n'
+TONE_V2 = TONE.replace('Name the customer first.', 'Lead with the order number.')
+SKILL = {'scope': 'space', 'files': [{'path': 'SKILL.md', 'text': TONE}]}
+CODE = ("def process(tables):\n"
+        "    return [{'order_no': r['订单号'], 'customer': r['客户编号'], 'amount': r.get('金额')} for r in tables['orders']]\n")
+SCRIPT = {'code': CODE, 'inputs': [{'name': 'orders', 'type': 'order'}],
+          'columns': [{'name': 'order_no', 'type': 'text'}, {'name': 'customer', 'type': 'text'}, {'name': 'amount', 'type': 'text'}]}
+SECOND = {**PROFILE, 'english_name': 'sales_desk_two', 'name': 'Second desk'}
+
+
+class SkillCase(ProfileCase):
+    def ok(self, response, status=200):
+        self.assertEqual(response[0], status, response[1])
+        return response[1]
+
+    def make(self, client, status=200, **changes):
+        return self.ok(client.post(URL, {**SKILL, **changes}), status)
+
+    def publish(self, client, shown):
+        return self.ok(client.post(f'{URL}/confirm', {'id': shown['id'], 'version': shown['version']}))
+
+    def edit(self, client, shown, status=200, **changes):
+        return self.ok(client.post(f'{URL}/update', {'id': shown['id'], 'version': shown['version'], **changes}), status)
+
+    def shared(self, team, **changes):
+        """The tone skill, put forward by Ann and published by Bob."""
+        return self.publish(team['bob'], self.make(team['ann'], **changes))
+
+    def attached(self, team, name='sales_desk', skills=('order-desk-tone',)):
+        return self.confirm(team['bob'], self.propose(team['ann'], english_name=name, name=name, library_skills=list(skills)))
+
+    def prompt_of(self, team, model, profile, who='ann'):
+        status, body = self.ask_through(team[who], profile)
+        self.assertEqual((status, body['status']), (200, 'answered'), body)
+        return model.prompts[-1]
+
+    def python_on(self, team):
+        self.ok(team['admin'].post('/api/settings', {'python_steps': True}))
+
+    def user_id(self, admin, name):
+        return next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == name)
+
+
+class LibraryTests(SkillCase):
+    def test_one_skill_used_by_two_profiles_and_editing_it_changes_both(self):
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.make(ann)
+            self.assertEqual((made['state'], made['scope'], made['id']), ('checked', 'space', 'order-desk-tone'))
+            self.assertEqual(self.ok(ann.post(f'{URL}/confirm', {'id': made['id'], 'version': made['version']}), 403)['code'], 'self')
+            published = self.publish(bob, made)
+            self.assertEqual((published['state'], published['published']['version']), ('confirmed', 1))
+            first, second = self.attached(team, 'sales_desk'), self.attached(team, 'sales_desk_two')
+            self.assertEqual(first['state'], 'confirmed')
+            self.assertEqual([s['name'] for s in first['library_skills']], ['order-desk-tone'])
+            for name in ('sales_desk', 'sales_desk_two'):
+                prompt = self.prompt_of(team, model, name)
+                block = prompt[prompt.index('-----END TEAM INSTRUCTIONS-----'):]
+                self.assertIn('Name the customer first.', block)
+                self.assertLess(block.index('-----BEGIN IMPORTED SKILL TEXT-----'), block.index('Name the customer first.'))
+                self.assertIn('outside', block.lower())
+            edited = self.edit(ann, published, files=[{'path': 'SKILL.md', 'text': TONE_V2}])
+            self.assertEqual(edited['state'], 'checked')
+            for name in ('sales_desk', 'sales_desk_two'):   # the edit waits: callers keep what was last confirmed
+                self.assertIn('Name the customer first.', self.prompt_of(team, model, name))
+            self.publish(bob, edited)
+            for name in ('sales_desk', 'sales_desk_two'):
+                prompt = self.prompt_of(team, model, name)
+                self.assertIn('Lead with the order number.', prompt)
+                self.assertNotIn('Name the customer first.', prompt)
+            self.assertEqual(self.ok(ann.get('/api/workspace/profiles/sales_desk'))['state'], 'confirmed')   # no profile was put forward again
+            lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(lines[-1]['prompt_version'], 'workspace_query_text.v3+agent_profile.v1+library_skill.v1')
+
+    def test_a_profile_without_library_skills_is_exactly_what_it_was(self):
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            self.assertNotIn('library_skills', made)
+            prompt = self.prompt_of(team, model, made['id'])
+            self.assertNotIn('SKILL', prompt)
+            lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(lines[-1]['prompt_version'], 'workspace_query_text.v3+agent_profile.v1')
+
+    def test_a_skill_is_attached_only_when_published_and_the_person_may_use_it(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.make(ann)
+            refused = self.ok(ann.post('/api/workspace/profiles', {**PROFILE, 'library_skills': ['order-desk-tone']}), 409)   # not published yet
+            self.assertIn('order-desk-tone', refused['error'])
+            self.ok(ann.post('/api/workspace/profiles', {**PROFILE, 'library_skills': ['nothing-here']}), 404)
+            self.publish(bob, made)
+            shown = self.ok(ann.get(f'{URL}/order-desk-tone'))
+            only_ann = self.edit(ann, shown, use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []})
+            self.publish(bob, only_ann)
+            self.ok(bob.post('/api/workspace/profiles', {**PROFILE, 'library_skills': ['order-desk-tone']}), 403)   # not on its use list
+            self.ok(ann.post('/api/workspace/profiles', {**PROFILE, 'library_skills': ['order-desk-tone']}))
+
+    def test_who_may_edit_a_space_skill_follows_its_edit_list_and_no_token_writes_one(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            made = self.make(ann)
+            self.ok(team['vera'].post(URL, SKILL), 403)   # a viewer writes none
+            listed = self.edit(ann, made, editors={'people': [self.user_id(admin, 'ann')], 'roles': []})
+            self.edit(bob, listed, 403, files=[{'path': 'SKILL.md', 'text': TONE_V2}])
+            self.edit(admin, listed, files=[{'path': 'SKILL.md', 'text': TONE_V2}])
+            made_token = self.ok(admin.post('/api/users/tokens', {'user_id': self.user_id(admin, 'bob'), 'label': 'agent', 'scope': 'all'}))
+            token = {'headers': {'Authorization': f'Bearer {made_token["token"]}'}, 'origin': None}
+            current = self.ok(ann.get(f'{URL}/order-desk-tone'))
+            for path, body in ((URL, {**SKILL, 'files': [{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'other-one')}]}),
+                               (f'{URL}/update', {'id': 'order-desk-tone', 'version': current['version'], 'files': [{'path': 'SKILL.md', 'text': TONE_V2}]}),
+                               (f'{URL}/confirm', {'id': 'order-desk-tone', 'version': current['version']}),
+                               (f'{URL}/run', {'skill': 'order-desk-tone'}), (f'{URL}/decide', {'request': 1, 'decision': 'approve'})):
+                self.assertEqual(bob.post(path, body, **token)[0], 403, path)
+
+    def test_every_change_is_logged_with_who_made_it(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            made = self.make(team['ann'])
+            self.edit(team['ann'], made, files=[{'path': 'SKILL.md', 'text': TONE_V2}])
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                lines = conn.execute("SELECT change, user_id FROM log WHERE element_id = 'skill:order-desk-tone' ORDER BY rowid").fetchall()
+            self.assertGreaterEqual(len(lines), 2)
+            self.assertEqual({u for _, u in lines}, {self.user_id(team['admin'], 'ann')})
+
+    def test_an_imported_skill_stays_on_its_profile_and_the_library_lists_it_as_profile_local(self):
+        from tests.test_skill_import import GOOD, SkillCase as ImportCase, folder
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            edited = ImportCase.import_skill(self, team['bob'], made, files=folder(GOOD))
+            self.confirm(team['ann'], edited)
+            self.assertIn('Name the customer first.', self.prompt_of(team, model, made['id']))
+            listed = self.ok(team['ann'].get(URL))
+            self.assertEqual([(p['profile'], p['name']) for p in listed['profile_local']], [('sales_desk', 'order-desk-tone')])
+            self.assertEqual(listed['skills'], [])
+
+
+class PersonalTests(SkillCase):
+    def test_a_personal_skill_is_seen_used_and_edited_only_by_its_owner(self):
+        model = PlanModel(TWO_STEPS, TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            made = self.make(ann, scope='personal', profiles=['sales_desk'])
+            self.assertEqual((made['scope'], made['id']), ('personal', '~order-desk-tone'))
+            profile = self.confirmed(team)
+            self.assertEqual([s['name'] for s in self.ok(ann.get('/api/workspace/profiles/sales_desk'))['my_skills']], ['order-desk-tone'])
+            self.assertNotIn('my_skills', self.ok(bob.get('/api/workspace/profiles/sales_desk')))
+            self.assertIn('Name the customer first.', self.prompt_of(team, model, profile['id'], 'ann'))
+            self.assertNotIn('Name the customer first.', self.prompt_of(team, model, profile['id'], 'bob'))
+            self.ok(bob.get(f'{URL}/~order-desk-tone'), 404)
+            self.ok(bob.post(f'{URL}/update', {'id': '~order-desk-tone', 'version': made['version'], 'files': [{'path': 'SKILL.md', 'text': TONE_V2}]}), 404)
+            self.assertEqual(self.ok(bob.get(URL))['skills'], [])
+            self.assertEqual([s['id'] for s in self.ok(ann.get(URL))['skills']], ['~order-desk-tone'])
+            mine = self.edit(ann, made, files=[{'path': 'SKILL.md', 'text': TONE_V2}])   # its owner's edit is in use at once: nobody else is asked
+            self.assertEqual(mine['state'], 'confirmed')
+            self.ok(ann.post(f'{URL}/confirm', {'id': '~order-desk-tone', 'version': mine['version']}), 409)
+
+    def test_a_personal_skill_may_share_a_name_with_a_space_skill_and_with_another_persons(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.make(team['ann'], scope='personal')
+            self.make(team['bob'], scope='personal')
+            self.make(team['ann'])
+            self.make(team['ann'], 409)   # the space name is taken
+
+
+@NEEDS_SANDBOX
+class ScriptTests(SkillCase):
+    def scripted(self, team, policy, **more):
+        made = self.make(team['ann'], script=SCRIPT, policy=policy, **more)
+        return self.publish(team['bob'], made)
+
+    def run_skill(self, client, status=200, **body):
+        return self.ok(client.post(f'{URL}/run', {'skill': 'order-desk-tone', **body}), status)
+
+    def test_a_script_never_runs_under_off(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            self.scripted(team, 'off')
+            refused = self.run_skill(team['ann'], 403)
+            self.assertEqual(refused['code'], 'off')
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'skill_run'").fetchone()[0] and conn.execute('SELECT COUNT(*) FROM skill_run').fetchone()[0], 0)
+
+    def test_a_script_runs_under_allowed_and_its_output_is_outside_text_never_confirmed(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            self.scripted(team, 'allowed')
+            ran = self.run_skill(team['ann'])
+            self.assertEqual(ran['record']['state'], 'ran')
+            output = ran['output']
+            self.assertIs(output['outside_text'], True)
+            self.assertIs(output['confirmed'], False)
+            self.assertIn('label', output)
+            self.assertEqual(len(output['rows']), len(ORDERS))
+            self.assertEqual(ran['record']['model_calls'], 0)
+            kept = self.ok(team['ann'].get(f'{URL}/runs/{ran["record"]["id"]}'))
+            self.assertIs(kept['output']['outside_text'], True)
+            self.assertIs(kept['output']['confirmed'], False)
+
+    def test_a_script_under_ask_waits_for_another_person_to_approve_that_run(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            self.scripted(team, 'ask')
+            waiting = self.run_skill(ann)
+            self.assertEqual((waiting['record']['state'], 'output' in waiting), ('waiting', False))
+            number = waiting['record']['id']
+            self.run_skill(ann, 409, request=number)   # not approved yet: nothing runs
+            self.ok(ann.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 403)   # not by the one who asked
+            self.ok(vera.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 403)   # a viewer decides nothing
+            queue = self.ok(bob.get('/api/workspace/queue'))
+            card = next(i for i in queue['items'] if i['kind'] == 'skill_run')
+            self.assertEqual((card['record'], card['can_confirm']), (number, True))
+            self.assertFalse(next(i for i in self.ok(ann.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run')['can_confirm'])
+            self.assertEqual(self.ok(bob.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}))['record']['state'], 'approved')
+            self.run_skill(bob, 403, request=number)   # the approval is for the person who asked
+            ran = self.run_skill(ann, request=number)
+            self.assertEqual((ran['record']['state'], ran['record']['decided_by']), ('ran', 'Bob'))
+            self.assertIs(ran['output']['outside_text'], True)
+            self.run_skill(ann, 409, request=number)   # one approval is for one run
+            self.assertFalse([i for i in self.ok(bob.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run'])
+
+    def test_a_rejected_request_and_a_request_whose_script_changed_do_not_run(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            ann, bob = team['ann'], team['bob']
+            published = self.scripted(team, 'ask')
+            first = self.run_skill(ann)['record']['id']
+            self.ok(bob.post(f'{URL}/decide', {'request': first, 'decision': 'reject', 'reason': 'not now'}))
+            self.run_skill(ann, 409, request=first)
+            second = self.run_skill(ann)['record']['id']
+            self.assertNotEqual(first, second)
+            self.ok(bob.post(f'{URL}/decide', {'request': second, 'decision': 'approve'}))
+            changed = self.edit(ann, published, script={**SCRIPT, 'code': CODE.replace("r['订单号']", "r['客户编号']")})
+            self.publish(bob, changed)
+            self.assertEqual(self.run_skill(ann, 409, request=second)['code'], 'changed')   # the approval was for other code
+
+    def test_a_policy_change_is_an_edit_confirmed_by_another_person(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            published = self.scripted(team, 'off')
+            self.run_skill(team['ann'], 403)
+            self.edit(team['ann'], published, policy='allowed')
+            self.run_skill(team['ann'], 403)   # still off: the change waits
+            shown = self.ok(team['ann'].get(f'{URL}/order-desk-tone'))
+            self.publish(team['bob'], shown)
+            self.assertEqual(self.run_skill(team['ann'])['record']['state'], 'ran')
+
+    def test_a_script_reads_only_what_the_asking_person_may_read(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            self.scripted(team, 'allowed')
+            self.ok(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'value': 'KH026', 'user_ids': [self.user_id(admin, 'vera')]}]}))
+            self.ok(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]}))
+            mine = [r for r in ORDERS if r['客户编号'] == 'KH026']
+            seen = self.run_skill(vera)
+            self.assertEqual(len(seen['output']['rows']), len(mine))
+            self.assertEqual({r[1] for r in seen['output']['rows']}, {'KH026'})
+            self.assertEqual({r[2] for r in seen['output']['rows']}, {None})   # the hidden column never reached the code
+            self.assertEqual(len(self.run_skill(admin)['output']['rows']), len(ORDERS))
+            self.assertEqual(self.run_skill(bob)['output']['rows'], [])
+
+    def test_an_approved_run_reads_as_the_person_who_asked_not_the_one_who_approved(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            admin, bob, vera = team['admin'], team['bob'], team['vera']
+            self.scripted(team, 'ask', use={'people': [], 'roles': ['viewer', 'builder']})
+            self.ok(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'value': 'KH026', 'user_ids': [self.user_id(admin, 'vera')]}]}))
+            number = self.run_skill(vera)['record']['id']
+            self.ok(admin.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}))
+            ran = self.run_skill(vera, request=number)
+            self.assertEqual({r[1] for r in ran['output']['rows']}, {'KH026'})   # Vera's rows, though an admin approved it
+            self.assertEqual(ran['record']['requester'], 'Vera')
+
+    def test_the_use_list_decides_who_may_run_and_a_personal_script_is_its_owners(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.python_on(team)
+            self.scripted(team, 'allowed', use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []})
+            self.run_skill(team['vera'], 404)
+            self.run_skill(team['bob'], 404)
+            self.assertEqual(self.run_skill(team['ann'])['record']['state'], 'ran')
+            self.make(team['bob'], scope='personal', script=SCRIPT, policy='allowed', files=[{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'bobs-own')}])
+            self.assertEqual(self.ok(team['bob'].post(f'{URL}/run', {'skill': '~bobs-own'}))['record']['state'], 'ran')
+            self.ok(team['ann'].post(f'{URL}/run', {'skill': '~bobs-own'}), 404)
+
+    def test_the_sandbox_switch_still_gates_a_script(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            self.scripted(team, 'allowed')   # the admin's Python switch is off
+            self.assertEqual(self.run_skill(team['ann'], 409)['code'], 'sandbox')
+
+
+class ScriptWritingTests(SkillCase):
+    def test_a_policy_other_than_off_needs_a_script_and_a_script_must_pass_table_modes_checks(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            self.make(ann, 400, policy='allowed')
+            self.make(ann, 400, policy='sometimes', script=SCRIPT)
+            self.make(ann, 400, script={**SCRIPT, 'code': 'import os\n'}, policy='off')
+            self.make(ann, 404, script={**SCRIPT, 'inputs': [{'name': 'x', 'type': 'no_such_type'}]}, policy='off')
+            made = self.make(ann, script=SCRIPT, policy='ask')
+            self.assertEqual((made['policy'], made['script']['code']), ('ask', CODE))
