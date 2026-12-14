@@ -36,3 +36,7 @@ test("counts read only what is above zero, and channels have words", () => {
     setLocale("zh");
   }
 });
+
+test("a notice from an action whose text has a button links to the object on its type's objects tab, worded as the button", () => {
+  assert.deepEqual(noticeLink({ action: "改交付天数", record: 3, link: { label: "打开订单", type: "order", q: "DD1" } }), { href: "#/types/order/objects?q=DD1", label: "打开订单" });
+});

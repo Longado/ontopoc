@@ -26,7 +26,7 @@ test("the payload carries the kind, the conditions in the service's form, and no
     conditions: [{ column: "状态码", op: "eq", value: " 1 " }, { column: "金额", op: "gt", value: "3000" }, { column: "客户编号", op: "in", value: "KH001，KH002, KH003、" }, { column: "备注", op: "empty", value: "x" }] };
   assert.deepEqual(actionPayload("order", form), {
     name: "改金额", type: "order", kind: "edit", description: "", properties: ["金额"],
-    conditions: [{ column: "状态码", op: "eq", value: "1" }, { column: "金额", op: "gt", value: "3000" }, { column: "客户编号", op: "in", value: ["KH001", "KH002", "KH003"] }, { column: "备注", op: "empty" }],
+    conditions: [{ column: "状态码", op: "eq", value: "1" }, { column: "金额", op: "gt", value: "3000" }, { column: "客户编号", op: "in", value: ["KH001", "KH002", "KH003"] }, { column: "备注", op: "empty" }], form: {},
   });
   assert.deepEqual(actionPayload("order", { ...form, kind: "delete" }).properties, []);
   assert.deepEqual(actionPayload("order", { ...form, kind: "create" }).conditions, []);

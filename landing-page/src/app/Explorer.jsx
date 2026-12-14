@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AiBadge, ModelWrittenBadge } from "./TypeAiProperty.jsx";
 import { SourceValue } from "./SourceValue.jsx";
 import { ChartResult, GroupColumns, GroupShape, NotOfficial, Standing } from "./ChartView.jsx";
@@ -10,6 +10,10 @@ import { Select } from "./Select.jsx";
 import { codeCell } from "./typeModel.js";
 import { useLoad } from "./useLoad.js";
 import { useSettled } from "./useSettled.js";
+import { useAuth } from "./Auth.jsx";
+import { canBuild } from "./authModel.js";
+import { SetBar } from "./SetActions.jsx";
+import { emptySelection, pageState, selectAll, togglePage, toggleOne, uncheckFromAll } from "./actionSetModel.js";
 
 function FilterRow({ filter, fields, onChange, onRemove }) {
   const field = fields.find((f) => f.key === filter.field);
@@ -77,7 +81,15 @@ function ChartControls({ chart, setChart, fields, reach, aggregations }) {
   );
 }
 
-function TableView({ id, result, page, setPage }) {
+/** The box in the header of the first column: all of this page's rows, some of them, or none. */
+function PageBox({ state, onChange }) {
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) ref.current.indeterminate = state === "some"; }, [state]);
+  return <input ref={ref} type="checkbox" checked={state === "all"} aria-label={t("actions.set.pickPageAria")} onChange={(e) => onChange(e.target.checked)} />;
+}
+
+function TableView({ id, result, page, setPage, selection, onPick, onPickPage }) {
+  const selectable = Boolean(selection);
   return (
     <>
       <p className="muted small" style={{ marginBottom: 8 }}>
@@ -88,13 +100,15 @@ function TableView({ id, result, page, setPage }) {
         <table>
           <thead>
             <tr>
+              {selectable && <th className="keep"><PageBox state={pageState(selection, result.numbers)} onChange={(on) => onPickPage(result.numbers, on)} /></th>}
               {result.columns.map((c) => <th key={c.column} title={c.says}>{c.derived ? <><a href={hrefFor({ page: "type", id, tab: "derived" })}>{c.name}</a> <span className={c.confirmed ? "small" : "muted small"}>{c.confirmed ? t("objects.table.derived") : t("objects.table.derivedUnconfirmed")}</span>{c.ai_generated && <> <AiBadge item={c} /></>}</> : <>{c.name}<ModelWrittenBadge item={c} /></>}</th>)}
               <th />
             </tr>
           </thead>
           <tbody>
             {result.rows.map((row, r) => (
-              <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
+              <tr key={result.numbers[r]} className="click" onClick={(e) => { if (!e.target.closest("a,button,input")) window.location.assign(hrefFor({ page: "object", id, n: result.numbers[r] })); }}>
+                {selectable && <td className="keep"><input type="checkbox" checked={selection.all || selection.picked.has(result.numbers[r])} disabled={selection.all && (result.numbers.length !== result.total || result.total > 100)} title={selection.all && result.numbers.length !== result.total ? t("actions.set.rowsLocked") : undefined} aria-label={t("actions.set.pickAria")} onChange={(e) => onPick(result.numbers[r], e.target.checked)} /></td>}
                 {row.map((v, i) => {
                   const e = result.enums[result.columns[i].column];
                   if (!e) return <td key={i} className="cell" title={v ?? undefined}>{v == null ? <span className="faint">—</span> : <SourceValue value={v} />}</td>;
@@ -132,6 +146,8 @@ export function Explorer({ id, route }) {
   const [page, setPage] = useState(route.pageNo ?? 1);
   const [chart, setChart] = useState({ kind: "bar", group: "", measure: "", fn: "count", bins: 10, top: "", order: "" });
   const m = meta.data;
+  const mayBuild = canBuild(useAuth().user);
+  const [selection, setSelection] = useState(emptySelection());   // objects picked to run an action over (actions.set)
   useEffect(() => {
     if (typed === search) return undefined;
     const wait = setTimeout(() => {
@@ -141,6 +157,8 @@ export function Explorer({ id, route }) {
     return () => clearTimeout(wait);
   }, [typed, search]);
   const query = queryOf({ type: id, view, filters, rows: selectedRows, pivot, search });
+  const queryKey = JSON.stringify(query);
+  useEffect(() => { setSelection(emptySelection()); }, [queryKey]);   // another set of objects: nothing is picked in it yet
   const missing = chartMissing(chart);
   const table = useSettled(() => exploreTable(query, page), JSON.stringify([query, page, mode === "table"]));
   const drawn = useSettled(() => (mode === "chart" && !missing ? exploreChart(query, chartSpec(chart)) : Promise.resolve(null)), JSON.stringify([query, chart, mode, missing]));
@@ -189,7 +207,9 @@ export function Explorer({ id, route }) {
         <>
           <NotOfficial standing={result.data.standing} />
           <Standing standing={result.data.standing} />
-          <TableView id={id} result={result.data} page={page} setPage={setPage} />
+          {mayBuild && <SetBar typeId={id} query={query} selection={selection} total={result.data.total} limited={result.data.rows_limited} onAll={() => setSelection(selectAll(selection, true))} onClear={() => setSelection(emptySelection())} onSubmitted={() => setSelection(emptySelection())} />}
+          <TableView id={id} result={result.data} page={page} setPage={setPage} selection={mayBuild ? selection : null}
+            onPick={(n, on) => setSelection(selection.all && !on ? uncheckFromAll(selection, n, result.data.numbers, result.data.total) : toggleOne(selection, n, on))} onPickPage={(numbers, on) => setSelection(selection.all && !on ? emptySelection() : togglePage(selection.all ? emptySelection() : selection, numbers, on))} />
         </>
       )}
       {result.data && mode === "chart" && !missing && <ChartResult result={result.data} />}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
+import { approveWarning, batchObjectLines, batchPlan, batchSummary, queueCounts, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests pin the Chinese wording; the English is in modelingEnglish.test.js
@@ -82,4 +82,30 @@ test("an action request from an agent is labelled with its token, the token's pe
   } finally {
     setLocale("zh");
   }
+});
+
+test("a batch of one action over many objects waits as one card that is approved, or withdrawn, once", () => {
+  setLocale("en");
+  const batch = { element: "batch:3", kind: "batch_approval", batch: 3, title: "Set status: 12 objects", id: "order", lines: [{ ok: true, text: "Ann wants to run it on 12 objects" }], state: "pending", can_confirm: true, can_withdraw: false, dataset: "orders", proposed_by: "Ann", written_at: "2026-12-13T10:00:00" };
+  assert.equal(queueRow(batch).mode, "approve");
+  assert.equal(queueRow(batch).canReject, true);
+  assert.equal(queueRow({ ...batch, can_confirm: false, can_withdraw: true }).mode, "withdraw");
+  assert.equal(queueRow({ ...batch, can_confirm: false }).mode, "wait");
+  assert.deepEqual(batchPlan([batch], new Set(["batch:3"])), [{ key: "batch:3", title: "Set status: 12 objects", call: "approve", batch: 3 }]);
+  assert.match(approveWarning(batch), /orders/);
+});
+
+test("a batch card lists its objects as key and change, the first ones, and says how many more", () => {
+  const objects = Array.from({ length: 12 }, (_, i) => ({ key: { order_id: `O${i + 1}` }, before: { status: "0" }, after: { status: "2" } }));
+  const lines = batchObjectLines({ kind: "batch_approval", objects });
+  assert.equal(lines.shown.length, 10);
+  assert.equal(lines.shown[0], "O1: status 0 → 2");
+  assert.equal(lines.more, 2);
+  assert.deepEqual(batchObjectLines({ kind: "batch_approval", objects: [{ key: { id: "A" }, before: {}, after: {} }] }).shown, ["A"]);   // a delete: only the object
+  assert.deepEqual(batchObjectLines({ kind: "approval" }), { shown: [], more: 0 });
+});
+
+test("a cleared value reads as empty, not null", () => {
+  const lines = batchObjectLines({ kind: "batch_approval", objects: [{ key: { id: "O1" }, before: { status: "0" }, after: { status: null } }] });
+  assert.equal(lines.shown[0], "O1: status 0 \u2192 ");
 });

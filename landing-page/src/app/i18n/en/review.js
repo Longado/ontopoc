@@ -190,4 +190,8 @@ export default {
   "impact.dataAcceptedEdited": "Since the last confirmation, {list}, which is why this waits; a definition was also changed while it waited. Confirming it accepts both the new data and the changed definition: \"now\" is the definition as last confirmed, on the new data, so the table shows what the change does.",
   "receipt.dataAcceptedEdited": "The data had a new version between the two confirmations: {list}. This confirmation accepts the new data and the changed definition: the numbers below put the definition as last confirmed and the new one both on the current data",
   "receipt.dataAccepted": "The data had a new version between the two confirmations: {list}. This confirmation accepts the new data: the numbers worked out on it count from this confirmation on",
+  "kind.batch_approval": "Batch",
+  "tag.batch_approval": "Data change over a set: one approval writes all of it, or none",
+  "batch.objects": "Objects in this batch: {count}",
+  "batch.objectsMore": "and {count} more",
 };

@@ -10,7 +10,7 @@ const worded = (keys, prefix) => {
 };
 
 
-export const KIND = worded(["type", "meaning", "relation", "view", "derived", "action", "approval", "pipeline"], "review.kind");
+export const KIND = worded(["type", "meaning", "relation", "view", "derived", "action", "approval", "batch_approval", "pipeline"], "review.kind");
 
 /** The heading of a group, on the queue and on its own screen: which version of which dataset, and how many things it moved. */
 export const groupTitle = (dataset, version, count) => t("review.group.title", { dataset, version, count });

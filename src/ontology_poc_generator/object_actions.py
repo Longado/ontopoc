@@ -83,6 +83,11 @@ KIND_WORD = TrMap({'edit': ('改', 'change'), 'create': ('新建', 'create'), 'd
 MAX_STEPS = 5
 MAX_CHAIN_OBJECTS = 200   # the objects one edit step may reach: each is kept on the record and on the step's log line
 STEP_OPS = ('set', 'edit', 'create')
+MAX_FORM_GROUPS = 5   # the form settings (stage 1.2): collapsible groups of parameters, extra parameters, a submit label and a message
+MAX_FORM_EXTRA = 3
+MAX_FORM_TEXT = 40
+MAX_FORM_MESSAGE = 200
+FORM_KEYS = ('groups', 'extra', 'submit_label', 'success_message')
 ORDER_OPS = TrMap({'after': ('在…之后', 'after'), 'not_after': ('没有做过…', 'not after')})   # order between actions (row 27): another confirmed action of the same type, approved on this object
 OPS = TrMap({'eq': ('是', 'is'), 'ne': ('不是', 'is not'), 'gt': ('大于', 'is greater than'), 'ge': ('大于等于', 'is at least'), 'lt': ('小于', 'is less than'), 'le': ('小于等于', 'is at most'), 'empty': ('为空', 'is empty'), 'not_empty': ('不为空', 'is not empty'), 'in': ('是…之一', 'is one of')})
 ORDERED = ('gt', 'ge', 'lt', 'le')
@@ -125,7 +130,8 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
         raise TypeRefused(tr('kind 只能是 edit（改）、create（新建）、delete（删除）或 chain（链）', 'kind must be edit, create, delete or chain'))
     t = _content(whole_type_row(conn, payload.get('type'), user))
     if kind == 'chain':
-        return _check_chain(conn, payload, user, name, description, t)
+        content = _check_chain(conn, payload, user, name, description, t)
+        return _with_form(content, payload.get('form'), [f'{i}:{c}' for i, step in enumerate(content['steps'], 1) for c in step['properties']])
     columns = payload.get('properties')
     props = {p['column']: p for p in t['properties']}
     if kind == 'delete':
@@ -158,8 +164,65 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
             raise TypeRefused(clash, 409)
     choices = _check_choices(conn, payload.get('choices'), columns, props, user)
     submitters = _check_submitters(conn, payload.get('submitters'))
-    return {'name': name, 'description': description, 'kind': kind, 'type': t['english_name'], 'properties': list(columns), 'conditions': conditions,
-            **({'order': order} if order else {}), **({'choices': choices} if choices else {}), **({'submitters': submitters} if submitters else {})}
+    content = {'name': name, 'description': description, 'kind': kind, 'type': t['english_name'], 'properties': list(columns), 'conditions': conditions,
+               **({'order': order} if order else {}), **({'choices': choices} if choices else {}), **({'submitters': submitters} if submitters else {})}
+    return _with_form(content, payload.get('form'), [*(t['key'] if kind == 'create' else []), *columns])
+
+
+def _form_line(value, label: str, most: int, required: bool = True) -> str:
+    text = value.strip() if isinstance(value, str) else ''
+    if (required and not text) or len(text) > most or '\n' in text or '\r' in text or (value is not None and not isinstance(value, str)):
+        raise TypeRefused(tr(f'{label}要写 {1 if required else 0} 到 {most} 个字，不能换行', f'{label} must be {1 if required else 0} to {most} characters, on one line'))
+    return text
+
+
+def check_form(raw, columns: list[str]) -> dict:
+    """The form settings of an action as a person wrote them: {groups: [{title, columns, open}], extra: [{label, required}], submit_label, success_message}. A group
+    names parameters of the action (`columns`: the columns it asks for; a chain's are "<step>:<column>"), each in one group at most; the extra parameters are
+    inputs a person fills in beside the values (the page keeps them with the reason). {} for none. TypeRefused says what is wrong."""
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict) or set(raw) - set(FORM_KEYS):
+        raise TypeRefused(tr('表单设置要写成 {groups, extra, submit_label, success_message}', 'The form settings must be {groups, extra, submit_label, success_message}'))
+    out: dict = {}
+    groups = raw.get('groups', [])
+    if not isinstance(groups, list) or len(groups) > MAX_FORM_GROUPS or not all(isinstance(g, dict) for g in groups):
+        raise TypeRefused(tr(f'参数分组最多 {MAX_FORM_GROUPS} 组', f'At most {MAX_FORM_GROUPS} groups of parameters'))
+    placed: set = set()
+    clean = []
+    for g in groups:
+        title = _form_line(g.get('title'), tr('分组的标题', 'A group title'), MAX_FORM_TEXT)
+        cols = g.get('columns', [])
+        if not isinstance(cols, list) or not all(isinstance(c, str) for c in cols):
+            raise TypeRefused(tr('分组里要列出参数的列', 'A group lists the columns of its parameters'))
+        for c in cols:
+            if c not in columns:
+                raise TypeRefused(tr(f'“{c}”不是这个行为要填的参数', f'"{c}" is not a parameter of this action'))
+            if c in placed:
+                raise TypeRefused(tr(f'“{c}”在两个分组里：一个参数只放进一组', f'"{c}" is in two groups: a parameter goes in one group only'))
+            placed.add(c)
+        if not isinstance(g.get('open', False), bool):
+            raise TypeRefused(tr('分组的 open 要写 true 或 false', 'A group\'s open must be true or false'))
+        clean.append({'title': title, 'columns': list(cols), 'open': g.get('open', False)})
+    if clean:
+        out['groups'] = clean
+    extra = raw.get('extra', [])
+    if not isinstance(extra, list) or len(extra) > MAX_FORM_EXTRA or not all(isinstance(e, dict) for e in extra):
+        raise TypeRefused(tr(f'额外的参数最多 {MAX_FORM_EXTRA} 个', f'At most {MAX_FORM_EXTRA} extra parameters'))
+    if extra:
+        if not all(isinstance(e.get('required', False), bool) for e in extra):
+            raise TypeRefused(tr('额外参数的 required 要写 true 或 false', 'An extra parameter\'s required must be true or false'))
+        out['extra'] = [{'label': _form_line(e.get('label'), tr('额外参数的名字', 'An extra parameter name'), MAX_FORM_TEXT), 'required': e.get('required', False)} for e in extra]
+    for key, label, most in (('submit_label', tr('提交按钮的字', 'The submit label'), MAX_FORM_TEXT), ('success_message', tr('成功提示', 'The success message'), MAX_FORM_MESSAGE)):
+        text = _form_line(raw.get(key), label, most, required=False)
+        if text:
+            out[key] = text
+    return out
+
+
+def _with_form(content: dict, raw, columns: list[str]) -> dict:
+    form = check_form(raw, columns)
+    return {**content, 'form': form} if form else content
 
 
 def _condition_value(value) -> str:
@@ -519,7 +582,7 @@ def check_names_free(conn, content: dict) -> None:
 
 def _reset_reasons(old: dict, new: dict) -> list[str]:
     read = {'kind': kind_of, 'conditions': conditions_of, 'order': order_of, 'submitters': lambda c: c.get('submitters') or [], 'choices': lambda c: c.get('choices')}
-    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('order', tr('先后', 'the order')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')), ('steps', tr('步骤', 'the steps')))
+    return [label for key, label in (('kind', tr('种类', 'the kind')), ('type', tr('对象类型', 'the object type')), ('properties', tr('要改的属性', 'the properties to change')), ('conditions', tr('条件', 'the conditions')), ('order', tr('先后', 'the order')), ('choices', tr('可选值', 'the choices')), ('submitters', tr('能提交的人', 'who can submit')), ('steps', tr('步骤', 'the steps')), ('form', tr('表单设置', 'the form settings')))
             if read.get(key, lambda c: c.get(key))(old) != read.get(key, lambda c: c.get(key))(new)]
 
 
@@ -650,6 +713,8 @@ def update_action(conn, payload: dict, who: str | None, user: dict | None) -> di
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这个行为在你打开之后被改了，请刷新后再改', 'This action was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
+    if 'form' not in payload and old.get('form'):   # a save that leaves the form settings out keeps them
+        payload = {**payload, 'form': old['form']}
     content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
     if old.get('writeback'):   # set on its own route (writeback.save); an edit here keeps it, and is refused when it would leave a reference naming nothing
         from ontology_poc_generator.writeback import carry
@@ -787,7 +852,7 @@ def _line(conn, row: dict, user: dict | None) -> dict:
     people = {u['id']: u for u in list_users(conn)}
     return {'id': content['name'], 'name': content['name'], 'description': content['description'], 'kind': kind_of(content), 'type': content['type'], 'type_name': t['name'],
             'properties': content['properties'], 'conditions': [_condition_view(conn, content['type'], names, c) for c in conditions_of(content)],
-            'order': [{**o, 'word': ORDER_OPS[o['op']]} for o in order_of(content)],
+            'order': [{**o, 'word': ORDER_OPS[o['op']]} for o in order_of(content)], 'form': content.get('form') or {},
             'submitters': [{'id': i, 'name': people[i]['display_name'] if i in people else f'#{i}'} for i in content.get('submitters') or []],
             'can_submit': not content.get('submitters') or (user is not None and user['id'] in content['submitters']),
             'says': describe(conn, content), 'parameters': parameters(conn, content, user), **action_state(conn, row, user),

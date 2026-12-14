@@ -185,6 +185,10 @@ export const confirmAction = (id, version) => send("/api/workspace/actions/confi
 /** `key` {column: value} names the object, `params` {column: new value}. The record waits in 待确认 for another builder. */
 export const submitAction = (action, key, params, reason) => send("/api/workspace/actions/submit", { action, key, params, reason });
 export const decideRecord = (id, decision, note = "") => send("/api/workspace/actions/decide", { id, decision, note });
+/** One action over an object set: `object_set` is the explorer's query. A person signed in only; another builder approves the whole batch once. */
+export const submitBatch = (payload) => send("/api/workspace/actions/batch", payload);
+export const decideBatch = (id, decision, note = "") => send("/api/workspace/actions/batch/decide", { id, decision, note });
+export const withdrawBatch = (id) => send("/api/workspace/actions/batch/withdraw", { id });
 export const withdrawRecord = (id) => send("/api/workspace/actions/withdraw", { id });
 export const undoRecord = (id) => send("/api/workspace/actions/undo", { id });
 // write-back: an action's settings and sends; save (confirmed again by another builder), show a test send, send it, resend. A person signed in only, never a token.
@@ -275,7 +279,15 @@ export const setRowRules = (type, rules) => send("/api/workspace/row-rules", { t
 export const getNotices = () => request("/api/workspace/notices");
 export const readNotices = (fields) => send("/api/workspace/notices/read", fields);
 /** The route replaces all four, so every save sends them all: `channel` "in_app" | "email" | "both", `conditions` the notice conditions (all must hold). */
-export const setActionNotify = (action, recipients, channel, conditions) => send("/api/workspace/actions/notify", { action, recipients, channel, conditions });
+/** `template` (the notice's own text, or null to take it away) is sent only when given: a save without it keeps the text on file. */
+export const setActionNotify = (action, recipients, channel, conditions, template) =>
+  send("/api/workspace/actions/notify", { action, recipients, channel, conditions, ...(template === undefined ? {} : { template }) });
+/** The notice text filled for one object (`key`: its key columns), as this person may read it; `template` is a draft, else the saved one. */
+export const previewNotice = (action, key, template) => send("/api/workspace/actions/notify/preview", { action, key, ...(template === undefined ? {} : { template }) });
+/** The saved notice text, e-mailed to the person themself for one object. */
+export const testNotice = (action, key) => send("/api/workspace/actions/notify/test", { action, key });
+/** One e-mail of a notice run, sent again (the same text, to its person). */
+export const resendNotice = (delivery) => send("/api/workspace/actions/notify/resend", { delivery });
 export const setColumnAccess = (type, column, visibleTo) => send("/api/workspace/column-access", { type, column, visible_to: visibleTo });
 
 // Q&A: the scope line with the person's own history, one saved answer as it stands now, a new question
