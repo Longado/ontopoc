@@ -181,7 +181,11 @@ class FunctionAndActionTests(FunctionCase, ApiCase):
                 status, new = self.v1(client, 'POST', '/functions/call', body)
                 self.assertEqual(status, old_status, (body, new))
                 if status == 200:
-                    strip = lambda record: {k: v for k, v in record.items() if k not in ('id', 'at', 'ms')}
+                    def untimed(value):   # a run's own times (and its trace's) are the machine's speed
+                        if isinstance(value, dict):
+                            return {k: untimed(v) for k, v in value.items() if k not in ('id', 'at', 'ms')}
+                        return [untimed(v) for v in value] if isinstance(value, list) else value
+                    strip = untimed
                     self.assertEqual((new['data'].get('table'), strip(new['data']['record'])), (old.get('table'), strip(old['record'])))
                     old_run = client.get(f'/api/workspace/functions/runs/{old["record"]["id"]}')
                     new_run = self.v1(client, 'GET', f'/functions/runs/{old["record"]["id"]}')

@@ -1099,6 +1099,7 @@ def _engine(sc: dict, parts: dict, relations: list[dict], conn=None):
 
     def answered(query, asked, used, check, told, instead, page, today_word, within, capture):
         listing, today = None, None
+        query = _capped_groups(query, sc.get('row_cap'))   # an agent profile's cap (agent_profiles.narrow): the groups a query shows
         if instead is None:
             ran[0] = query
         if ROW_ANSWERS and isinstance(query, dict):
@@ -1328,6 +1329,15 @@ def _columns_of(sc: dict, start: str, named: list[str]) -> list[str]:
 EVERY_ROW = 'every row'   # a page no request can name (the routes take digits): every object of a list at once, for a download of its table (downloads)
 
 
+def _capped_groups(query, cap):
+    """The query with its groups cut to an agent profile's row cap (none: as it was): `top` is what a grouping shows, so it is lowered to the cap when the
+    query would show more (the engine's own most, MAX_GROUPS, when it names none). A query that shows fewer, or no grouping, is returned as it is."""
+    from ontology_poc_generator.ontology_questions import MAX_GROUPS
+    if cap is None or not isinstance(query, dict) or not query.get('group_by') or min(query.get('top') or MAX_GROUPS, MAX_GROUPS) <= cap:
+        return query
+    return {**query, 'top': cap}
+
+
 def _page_of(rows: list, size: int, page) -> tuple[list, int, int]:
     """(the rows of the page, the page, the number of pages): a page past the last is the last, one before the first the first, as the objects tab pages.
     EVERY_ROW: all of them, as one page."""
@@ -1350,7 +1360,8 @@ def _objects_page(sc: dict, parts: dict, reading: dict, graph: dict, start: str,
     rows = [records[i] for i in own if i is not None]
     rows.sort(key=lambda r: _order_key(r, t['content']['key']))
     size = listing.get('limit') or PAGE_SIZE
-    shown, page, pages = _page_of(rows, size, page)
+    cap = sc.get('row_cap')   # an agent profile's cap: no more rows than this, on any page; the answer's total stays the asker's own count
+    shown, page, pages = _page_of(rows[:cap] if cap is not None else rows, size, page)
     return {'columns': [_column(sc, parts, start, c) for c in columns], 'rows': [[r.get(c) for c in columns] for r in shown],
             'page': page, 'pages': pages, 'page_size': size, 'order_by': list(t['content']['key'])}
 

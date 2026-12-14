@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { freshConversation } from "./assistantModel.js";
-import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
+import { askQuestion, confirmProfile, deleteProfileSkill, getMcpServers, getProfileLinks, getProfiles, getPublishedFunctions, importProfileSkill, proposeProfile, publishProfileLink, revokeProfileLink, updateProfile } from "./api.js";
 import { useT } from "./i18n/index.js";
-import { ACCESS_ROLES, MOST_TOOLS, accessText, byLine, charsLeft, editPayload, emptyForm, formOf, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
+import { ACCESS_ROLES, DEFAULT_ROW_CAP, MOST_PRESETS, MOST_TOOLS, accessText, byLine, capOk, capValue, charsLeft, editPayload, emptyForm, formOf, grantParts, grantSet, grantsText, importedSkills, offered, profilePayload, pruned, SCOPE_KEYS, skillDeletePayload, skillImportPayload, skillText, stateText, testPayload, toBase64, toggled } from "./profileModel.js";
 import { boundaryNote, expiryText, extendPayload, linksOf, linkUrl, publishPayload, revokePayload, stateText as linkStateText } from "./linkModel.js";
 import { AnswerCard } from "./QaPage.jsx";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -99,6 +99,7 @@ function ProfileDetail({ profile, limits, onEdit, onChange }) {
       </p>
       <p><span className="muted">{t("profiles.detail.skills")}: </span>{(profile.skills ?? []).map(skillText).join(", ")}</p>
       <p><span className="muted">{t("profiles.detail.access")}: </span>{accessText(profile)}</p>
+      <SettingsReading profile={profile} />
       {(profile.tools ?? []).length > 0 && <ToolList rows={toolStates(profile.tools.map((x) => x.ref), profile, [])} />}
       {waiting && profile.problems?.length > 0 && <p className="warn">{t("profiles.detail.problems", { items: profile.problems.join(", ") })}</p>}
       {waiting && profile.held && <p className="muted small">{profile.held}</p>}
@@ -114,6 +115,27 @@ function ProfileDetail({ profile, limits, onEdit, onChange }) {
       <ShareSection profile={profile} />
       {waiting && <TestChat profile={profile} />}
     </section>
+  );
+}
+
+/** What the agent's chat does besides its instructions: the preset questions (each with its input hint), whether it suggests follow-ups, how many rows one
+ * query returns, and the published functions it grants. */
+function SettingsReading({ profile }) {
+  const t = useT();
+  const presets = profile.presets ?? [];
+  const grants = grantsText(profile);
+  return (
+    <div className="ap-settings">
+      <div>
+        <h3 className="caption">{t("profiles.detail.presets")}</h3>
+        {presets.length === 0 ? <p className="muted small">{t("profiles.detail.noPresets")}</p> : (
+          <ul className="ap-presets">{presets.map((p) => <li key={p.question}>{p.question}{p.hint && <span className="muted small"> · {p.hint}</span>}</li>)}</ul>
+        )}
+      </div>
+      <p><span className="muted">{t("profiles.detail.followUps")}: </span>{t(profile.follow_ups ? "profiles.detail.on" : "profiles.detail.off")}</p>
+      <p><span className="muted">{t("profiles.detail.rowCap")}: </span>{t("profiles.detail.rowCapLine", { n: profile.row_cap ?? DEFAULT_ROW_CAP })}</p>
+      <p><span className="muted">{t("profiles.detail.functions")}: </span>{grants.length ? grants.join(", ") : t("profiles.detail.noFunctions")}</p>
+    </div>
   );
 }
 
@@ -413,6 +435,57 @@ function AccessPicker({ access, onChange }) {
   );
 }
 
+/** The preset questions of the chat: each a question and an input hint (what to change in it before sending), up to the most the service takes. */
+function PresetEditor({ presets, limits, onChange }) {
+  const t = useT();
+  const most = limits?.most ?? MOST_PRESETS;
+  const edit = (i, patch) => onChange(presets.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  return (
+    <fieldset className="ap-preset-editor">
+      <legend>{t("profiles.form.presets")}</legend>
+      <p className="muted small">{t("profiles.form.presetsHint")}</p>
+      {presets.map((p, i) => (
+        <div className="ap-preset-row" key={i}>
+          <input type="text" value={p.question} maxLength={limits?.question ?? 300} placeholder={t("profiles.form.presetQuestion")} aria-label={t("profiles.form.presetQuestion")} onChange={(e) => edit(i, { question: e.target.value })} />
+          <input type="text" value={p.hint} maxLength={limits?.hint ?? 120} placeholder={t("profiles.form.presetHint")} aria-label={t("profiles.form.presetHint")} onChange={(e) => edit(i, { hint: e.target.value })} />
+          <button type="button" className="secondary" onClick={() => onChange(presets.filter((_, j) => j !== i))}>{t("profiles.form.presetRemove")}</button>
+        </div>
+      ))}
+      <button type="button" className="secondary" disabled={presets.length >= most} onClick={() => onChange([...presets, { question: "", hint: "" }])}>{t("profiles.form.presetAdd")}</button>
+    </fieldset>
+  );
+}
+
+/** The published functions this agent's chat may call: each ticked one runs the version published last, or the version pinned here. The call runs as the asker. */
+function FunctionGrants({ grants, onChange }) {
+  const t = useT();
+  const [state] = useLoad(() => getPublishedFunctions().then((d) => (d.functions ?? []).filter((f) => f.published), () => []), []);
+  const listed = state.data ?? [];
+  const gone = grants.map((g) => grantParts(g).name).filter((n) => !listed.some((f) => f.id === n));   // granted but not published now: shown, so it can be taken out
+  if (listed.length === 0 && gone.length === 0) return null;
+  return (
+    <fieldset className="ap-functions">
+      <legend>{t("profiles.form.functions")}</legend>
+      <p className="muted small">{t("profiles.form.functionsHint")}</p>
+      {[...listed.map((f) => ({ id: f.id, name: f.name, latest: f.published.version })), ...gone.map((id) => ({ id, name: id, latest: null }))].map((f) => {
+        const held = grants.find((g) => grantParts(g).name === f.id);
+        const version = held ? grantParts(held).version : null;
+        return (
+          <div className="ap-function" key={f.id}>
+            <label className="ap-check"><input type="checkbox" checked={Boolean(held)} onChange={(e) => onChange(grantSet(grants, f.id, e.target.checked ? null : undefined))} /> {f.name} <span className="muted small">{f.id}</span></label>
+            {held && f.latest != null && (
+              <select aria-label={t("profiles.form.functionVersion")} value={version ?? ""} onChange={(e) => onChange(grantSet(grants, f.id, e.target.value === "" ? null : Number(e.target.value)))}>
+                <option value="">{t("profiles.form.functionLatest")}</option>
+                {Array.from({ length: f.latest }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{t("profiles.form.functionAt", { n })}</option>)}
+              </select>
+            )}
+          </div>
+        );
+      })}
+    </fieldset>
+  );
+}
+
 function ProfileForm({ profile, listing, onDone, onCancel }) {
   const t = useT();
   const [form, setForm] = useState(() => (profile ? formOf(profile) : emptyForm()));
@@ -422,7 +495,9 @@ function ProfileForm({ profile, listing, onDone, onCancel }) {
   const can = offered(listing.choices, form.scope);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const tick = (key, id) => setForm((f) => ({ ...f, scope: pruned(listing.choices, { ...f.scope, [key]: toggled(f.scope[key], id) }) }));
-  const left = charsLeft(form.instructions, limits.instructions ?? 4000);
+  const left = charsLeft(form.instructions, limits.instructions ?? 20000);
+  const capMost = limits.row_cap?.most ?? 200;
+  const cap = capValue(form.row_cap);
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -493,9 +568,18 @@ function ProfileForm({ profile, listing, onDone, onCancel }) {
       </fieldset>
       <ToolPicker form={form} profile={profile} choices={listing.choices?.tools ?? []} onChange={(tools) => set({ tools })} />
       {(!profile || profile.may_set_access) && <AccessPicker access={form.access} onChange={(access) => set({ access })} />}
+      <PresetEditor presets={form.presets} limits={limits.presets} onChange={(presets) => set({ presets })} />
+      <fieldset>
+        <legend>{t("profiles.form.chat")}</legend>
+        <label className="ap-check"><input type="checkbox" checked={form.follow_ups} onChange={(e) => set({ follow_ups: e.target.checked })} /> {t("profiles.form.followUps")}</label>
+        <label className="ap-check">{t("profiles.form.rowCap")} <input type="number" min={1} max={capMost} step={1} value={Number.isNaN(cap) ? "" : form.row_cap} aria-invalid={!capOk(form.row_cap, capMost)}
+          onChange={(e) => set({ row_cap: e.target.value === "" ? Number.NaN : Number(e.target.value) })} /></label>
+        <span className="muted small">{t("profiles.form.rowCapHint", { default: limits.row_cap?.default ?? DEFAULT_ROW_CAP, most: capMost })}</span>
+      </fieldset>
+      <FunctionGrants grants={form.functions} onChange={(functions) => set({ functions })} />
       {profile && <p className="muted small">{t("profiles.form.editNote")}</p>}
       <div className="ap-actions">
-        <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length || toolsNeedSteps(form)}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>
+        <button className="primary" type="submit" disabled={busy || left < 0 || !form.skills.length || toolsNeedSteps(form) || !capOk(form.row_cap, capMost)}>{busy ? t("profiles.form.saving") : t(profile ? "profiles.form.save" : "profiles.form.propose")}</button>
         <button className="secondary" type="button" onClick={onCancel} disabled={busy}>{t("profiles.form.cancel")}</button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}

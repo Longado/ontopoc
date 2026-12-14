@@ -41,6 +41,7 @@ empty filled`), a view by name, a search word, and one hop along a relation: `li
 
 `standing` names the definitions the answer read and their versions; `datasets` the dataset versions. `rows_limited` says a row rule kept rows from you.
 For a published function, the flag describes its inputs at run time. An older run with a type or view input that lacks this information is marked as potentially limited (`true`).
+A function may have a model block: it asks the model about each distinct row and writes the answer to a column marked `model_written`. A person at the page may run it; a token never can (403, `model_token`). Its answer says `standing.confirmed: false`: the model's text is never read as confirmed.
 A refusal is `{"api_version": "1.0", "error": {"code": "...", "message": "..."}}`: the code is English and stable, the message in your language
 (`Accept-Language`).
 

@@ -276,7 +276,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other. A thread holding it reads
     # whole tables without a slot of heavy_work: one at a time already, and never waiting for a slot while holding it (heavy_work.Serial)
     runs_lock = heavy_work.Serial()
-    api = {'folder': output_dir, 'workspace': output_dir / 'workspace.sqlite', 'lock': runs_lock, 'limits': api_v1.RateLimit.from_environment(os.environ), 'body': USE_BODY}   # /api/v1 (api_v1)
+    api = {'folder': output_dir, 'workspace': output_dir / 'workspace.sqlite', 'lock': runs_lock, 'limits': api_v1.RateLimit.from_environment(os.environ), 'body': USE_BODY, 'gateway': gateway}   # /api/v1 (api_v1)
     jobs_dir = output_dir / 'jobs'
     graphs, graphs_lock = OrderedDict(), threading.Lock()   # the most recently used kept runs: rows, graph without a choice, and the graph for the repeated-key rules now chosen
 
@@ -2406,8 +2406,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def functions_route(self, method: str):
             """GET /api/workspace/functions (the functions this person may see), /<id> (one), /runs/<n> (one of their run records); POST /api/workspace/functions
             (put one forward), /update {id, version, ...}, /debug {id} (the draft tried), /confirm {id, version} (published by another person), /call {function,
-            profile?} (the published version run over what the caller may read), /rerun {record, profile?}. See published_functions.py. No model is asked; the
-            writes hold runs_lock, a run does not (the sandbox runs one at a time on its own)."""
+            profile?} (the published version run over what the caller may read), /rerun {record, profile?}. See published_functions.py. The model is asked only by a
+            function's model block, for a person at the page; the writes hold runs_lock, a run does not (the sandbox runs one at a time on its own)."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(FUNCTIONS):].split('/') if p]
             try:
@@ -2434,11 +2434,11 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         with runs_lock:
                             body = published_functions.confirm(conn, self.user, payload, self.signer(payload, 'who'))
                     elif method == 'POST' and url.path == FUNCTIONS + '/debug':
-                        body = published_functions.debug(conn, self.user, payload)
+                        body = published_functions.debug(conn, self.user, payload, gateway)
                     elif method == 'POST' and url.path == FUNCTIONS + '/call':
-                        body = published_functions.call(conn, self.user, payload)
+                        body = published_functions.call(conn, self.user, payload, gateway)
                     elif method == 'POST' and url.path == FUNCTIONS + '/rerun':
-                        body = published_functions.rerun(conn, self.user, payload)
+                        body = published_functions.rerun(conn, self.user, payload, gateway)
                     else:
                         self.reply(404, {'error': lang.unknown_endpoint()})
                         return

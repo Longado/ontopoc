@@ -71,6 +71,7 @@ export function parseRoute(hash) {
   }
   if (parts[0] === "agents" && parts.length === 1) return { page: "agents" };
   if (parts[0] === "mcp-servers" && parts.length === 1) return { page: "mcpservers" };   // outside MCP servers an agent may call (outside_mcp.py)
+  if (parts[0] === "functions" && parts.length <= 2) return parts.length === 1 ? { page: "functions" } : { page: "function", id: parts[1] };   // the team's published functions, and one of them (published_functions.py)
   if (parts[0] === "profiles" && parts.length === 1) return { page: "profiles" };   // the team's agents (agent_profiles.py)
   if (parts[0] === "agent-link" && parts.length === 2) return { page: "agentlink", token: parts[1] };   // a shared agent, opened by a person it names (profile_links.py); the token never leaves the browser in a request line
   if (parts[0] === "boards") {
@@ -128,6 +129,8 @@ export function hrefFor(route) {
   if (route.page === "watches") return "#/watches";
   if (route.page === "watch") return `#/watches/${encodeURIComponent(route.id)}`;
   if (route.page === "document") return `#/documents/${encodeURIComponent(route.id)}`;
+  if (route.page === "functions") return "#/functions";
+  if (route.page === "function") return `#/functions/${encodeURIComponent(route.id)}`;
   if (route.page === "planned") return `#/${route.key}`;
   if (route.page === "types") return "#/types";
   if (route.page === "confirm" || route.page === "permissions" || route.page === "lineage") return `#/${route.page}`;
@@ -171,8 +174,8 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
-const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles", "mcpservers"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
+const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", functions: "#/functions", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles", "functions", "mcpservers"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
 const SIGNED_IN = ["watches", "audit"];   // in the first group, which shows before anyone signs in: these wait for a person (every role may open them)
 const UNLIMITED = ["needed", "cases"];   // worked out over every row and every type: not offered to a builder a type list, column rule or row rule limits (the service refuses them and says why)   // shown only when the person has one: 消息 once a notice has arrived (the top bar's bell and the address always reach it)
@@ -188,7 +191,7 @@ export const NAV = [
   { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("pages", "apps"), item("watches", "eye"), item("notices", "bell"), item("audit", "shield")] },
   group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("questions", "check-circle"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
   group("data", "database", { items: [item("datasets", "table"), item("documents", "tasks"), item("sources", "plug"), item("pipelines", "pipeline"), item("schedules", "clock")] }),
-  group("apps", "apps", { items: [item("profiles", "bot"), item("agents", "plug"), item("mcpservers", "external")] }),
+  group("apps", "apps", { items: [item("profiles", "bot"), item("functions", "play"), item("agents", "plug"), item("mcpservers", "external")] }),
 ];
 
 /** What only an admin sees. */
@@ -235,6 +238,7 @@ export const PAGES = {
   questions: { nav: "questions", role: "builder" },   // ruling is a builder's; the service shows each only the questions on items they may see   // the case check reads every type and every row: the service refuses viewers and builders a rule limits
   agents: { nav: "agents", role: "builder" },
   profiles: { nav: "profiles", role: "builder" },
+  functions: { nav: "functions", role: "builder" }, function: { nav: "functions", role: "builder" },   // a builder writes, tries and publishes (the service decides who may edit and publish); a viewer's way to run a published one is the API
   mcpservers: { nav: "mcpservers", role: "builder" },   // a builder reads the servers and their tools (no connection details); an admin adds, changes, tests and deletes them (the service decides)   // proposing, confirming and the test chat are a builder's; a viewer picks a confirmed agent in the assistant
   agentlink: { nav: "qa" },   // a shared agent's link: anyone signed in opens it; the service answers only the people it names
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },

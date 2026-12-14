@@ -75,7 +75,9 @@ import zhRelations from "./zh/relations.js"; // areas
 import zhReview from "./zh/review.js"; // areas
 import zhTypes from "./zh/types.js"; // areas
 import enProfiles from "./en/profiles.js"; // areas
+import enFunctions from "./en/functions.js"; // areas
 import zhProfiles from "./zh/profiles.js"; // areas
+import zhFunctions from "./zh/functions.js"; // areas
 import zhWriteback from "./zh/writeback.js"; // areas
 import enOutside from "./en/outside.js"; // areas
 import zhOutside from "./zh/outside.js"; // areas
@@ -102,6 +104,8 @@ Object.assign(AREAS.en, { rights: enRights }); // areas (rights)
 Object.assign(AREAS.zh, { rights: zhRights }); // areas (rights)
 Object.assign(AREAS.en, { audit: enAudit }); // areas (V6)
 Object.assign(AREAS.zh, { audit: zhAudit }); // areas (V6)
+Object.assign(AREAS.en, { functions: enFunctions }); // areas
+Object.assign(AREAS.zh, { functions: zhFunctions }); // areas
 const STORAGE_KEY = "ontopoc.locale";
 const INTL = { en: "en-US", zh: "zh-CN" };
 const dev = () => Boolean(import.meta.env?.DEV);
