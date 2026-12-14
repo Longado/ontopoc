@@ -412,6 +412,7 @@ POST_CLASSES = {
     '/api/workspace/dashboards(/(update|delete|preview))?': RUN_TWICE + ' (preview); the others: ' + TRACE + '; ' + WRITES,
     '/api/workspace/pages(/(update|delete|submit))?': TRACE + '; ' + WRITES + ' (a page made, changed or deleted; submit makes a pending action record through the action\'s own path)',
     '/api/workspace/dashboards/draft': TRACE + '; ' + 'a board drafted from one sentence: asks the model at most 3 times, started by a person at the page, and saves nothing (board_drafter): ' + DRAFT,
+    '/api/workspace/dashboards/chat/(start|propose|apply)': TRACE + '; ' + 'a board made from the chat: start takes her own answer\'s query, propose asks the model once, apply checks one accepted change; each worked out on what she may read, started by a person at the page, and nothing is saved (board_chat): ' + DRAFT,
     '/api/ontology/ask': EARLY,
     '/api/workspace/documents/(upload|confirm|send-back|remove)': TRACE + '; ' + WRITES,
     '/api/workspace/rule-items(/(confirm|choose))?': TRACE + '; ' + WRITES,
@@ -1508,6 +1509,11 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('checked', lena, 'POST', '/api/workspace/checked', {'board': board.get('id'), 'component': 'n', 'note': 'counted by hand', 'trusted': 5})
     _, asked = t('ask', lena, 'POST', '/api/workspace/ask', {'question': QUESTION})
     t('checked answer', lena, 'POST', '/api/workspace/checked', {'question': asked.get('id') if isinstance(asked, dict) else 0, 'trusted': 5, 'note': 'counted by hand'})
+    _, chat = t('board chat start', lena, 'POST', '/api/workspace/dashboards/chat/start', {'question_id': asked.get('id') if isinstance(asked, dict) else 0})
+    chat = chat if isinstance(chat, dict) else {}
+    t('board chat propose', lena, 'POST', '/api/workspace/dashboards/chat/propose', {'spec': chat.get('spec') or LENA_BOARD['spec'], 'title': chat.get('title') or 'Board', 'marked': [], 'message': 'Add the order count'})
+    t('board chat apply', lena, 'POST', '/api/workspace/dashboards/chat/apply', {'spec': chat.get('spec') or LENA_BOARD['spec'], 'title': chat.get('title') or 'Board', 'marked': [],
+                                                                                'change': {'op': 'rename_board', 'title': 'Renamed board'}})
     t('board delete', lena, 'POST', '/api/workspace/dashboards/delete', {'id': board.get('id')})
     _, pg = t('page', lena, 'POST', '/api/workspace/pages', LENA_PAGE)
     pg = pg if isinstance(pg, dict) else {}
