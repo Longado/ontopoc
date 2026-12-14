@@ -11,7 +11,6 @@ const params = [{ column: "amount", name: "Amount" }, { column: "status", name: 
 
 test("settings start empty and an empty one sends nothing", () => {
   assert.deepEqual(emptySettings(), { groups: [], extra: [], submit_label: "", success_message: "" });
-  assert.equal("form" in actionPayload("order", { ...emptyActionForm(), name: "A", properties: ["status"] }), false);
 });
 
 test("settings are sent trimmed, without empty parts", () => {
@@ -77,4 +76,40 @@ test("a group left naming a parameter the action no longer asks for is sent with
   const { actionPayload, emptyActionForm } = await import("./actionModel.js");
   const form = { ...emptyActionForm(), name: "A", properties: ["status"], settings: { ...emptySettings(), groups: [{ title: "G", columns: ["status", "amount"], open: false }] } };
   assert.deepEqual(actionPayload("order", form).form.groups, [{ title: "G", columns: ["status"], open: false }]);
+});
+
+test("a create's key stays in its group when the payload is made with the form's options", async () => {
+  const { actionPayload, emptyActionForm } = await import("./actionModel.js");
+  const options = { condition_properties: [{ column: "id", name: "Id", key: true }, { column: "status", name: "Status" }] };
+  const form = { ...emptyActionForm(), kind: "create", name: "A", properties: ["status"], settings: { ...emptySettings(), groups: [{ title: "G", columns: ["id", "status"], open: false }] } };
+  assert.deepEqual(actionPayload("order", form, options).form.groups[0].columns, ["id", "status"]);
+});
+
+test("the settings are always sent, empty ones as {} so a saved form can be cleared", async () => {
+  const { actionPayload, emptyActionForm } = await import("./actionModel.js");
+  assert.deepEqual(actionPayload("order", { ...emptyActionForm(), name: "A", properties: ["status"] }).form, {});
+});
+
+test("group titles are at most 40 characters and each group and extra parameter is named once", () => {
+  const g = (title) => ({ title, columns: [], open: false });
+  assert.equal(settingsProblem({ ...emptySettings(), groups: [g("x".repeat(41))] }), "The group title is at most 40 characters");
+  assert.equal(settingsProblem({ ...emptySettings(), groups: [g("Price"), g(" price ")] }), "Two groups have the same title");
+  assert.equal(settingsProblem({ ...emptySettings(), extra: [{ label: "T", required: false }, { label: "t", required: true }] }), "Two extra parameters have the same name");
+});
+
+test("chain groups follow their step when steps are moved or removed", async () => {
+  const { remapGroups, moveMap, removeMap } = await import("./actionSettingsModel.js");
+  const groups = [{ title: "G", columns: ["1:a", "2:b", "3:c"], open: false }];
+  assert.deepEqual(remapGroups(groups, moveMap(3, 0, 1))[0].columns.sort(), ["1:b", "2:a", "3:c"]);
+  assert.deepEqual(remapGroups(groups, removeMap(3, 1))[0].columns.sort(), ["1:a", "2:c"]);
+  assert.deepEqual(remapGroups(groups, removeMap(3, 0))[0].columns.sort(), ["1:b", "2:c"]);
+});
+
+test("a batch asks for the form's required extra parameters and keeps them with the reason", async () => {
+  const { batchProblem, batchPayload, emptySelection, toggleOne } = await import("./actionSetModel.js");
+  const action = { id: "a", kind: "edit", parameters: [{ column: "s" }], form: { extra: [{ label: "Ticket", required: true }], submit_label: "Fix" } };
+  const sel = toggleOne(emptySelection(), 1, true);
+  assert.equal(batchProblem(action, sel, 5, { s: "1" }, "", [""]), "Ticket is required");
+  assert.equal(batchProblem(action, sel, 5, { s: "1" }, "", ["T-9"]), "");
+  assert.equal(batchPayload(action, { type: "o" }, sel, { s: "1" }, "why", "all", ["T-9"]).reason, "why \u00b7 Ticket: T-9");
 });

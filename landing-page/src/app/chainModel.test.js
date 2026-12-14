@@ -100,3 +100,14 @@ test("the order between actions is a condition of its own and counts among the f
   assert.deepEqual(actionPayload("order", { ...form, conditions: [notAfter] }).conditions, [{ op: "not_after", action: "Set amount" }]);
   assert.equal(actionProblem({ ...form, conditions: Array(6).fill({ column: "status", op: "not_empty", value: "" }) }), "At most 5 conditions");
 });
+
+test("two copies into the same property are stopped, not silently merged", () => {
+  const step = { ...emptyStep("edit"), relation: "r", copy: [{ to: "note", from: "a" }, { to: "note", from: "b" }] };
+  assert.equal(stepProblem(step, 2), "Step 2: a property is copied into twice");
+});
+
+test("a set step offers only the properties an action can change", async () => {
+  const { writableRoot } = await import("./chainModel.js");
+  const options = { properties: [{ column: "amount", key: false }, { column: "id", key: true }], condition_properties: [{ column: "amount" }, { column: "id" }, { column: "seen" }] };
+  assert.deepEqual(writableRoot(options).map((p) => p.column), ["amount"]);
+});

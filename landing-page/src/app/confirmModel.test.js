@@ -104,3 +104,8 @@ test("a batch card lists its objects as key and change, the first ones, and says
   assert.deepEqual(batchObjectLines({ kind: "batch_approval", objects: [{ key: { id: "A" }, before: {}, after: {} }] }).shown, ["A"]);   // a delete: only the object
   assert.deepEqual(batchObjectLines({ kind: "approval" }), { shown: [], more: 0 });
 });
+
+test("a cleared value reads as empty, not null", () => {
+  const lines = batchObjectLines({ kind: "batch_approval", objects: [{ key: { id: "O1" }, before: { status: "0" }, after: { status: null } }] });
+  assert.equal(lines.shown[0], "O1: status 0 \u2192 ");
+});

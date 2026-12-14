@@ -80,3 +80,13 @@ test("the batch is sent with the set, the same values for every object, the reas
   const del = { id: "Remove", kind: "delete", parameters: [] };
   assert.deepEqual(batchPayload(del, query, selectAll(emptySelection(), true), {}, "duplicate", "each"), { action: "Remove", object_set: query, params: {}, reason: "duplicate", mode: "each" });
 });
+
+test("with all matching on, unchecking a row on a one-page set keeps the others; otherwise the boxes stay as they are", async () => {
+  const { uncheckFromAll } = await import("./actionSetModel.js");
+  const all = selectAll(emptySelection(), true);
+  const next = uncheckFromAll(all, 2, [1, 2, 3], 3);
+  assert.equal(next.all, false);
+  assert.deepEqual([...next.picked].sort(), [1, 3]);
+  assert.equal(uncheckFromAll(all, 2, [1, 2, 3], 640), all);   // more than the page holds: the others cannot be named, so nothing changes
+  assert.equal(uncheckFromAll(all, 2, Array.from({ length: 150 }, (_, i) => i + 1), 150), all);   // more than a picked set takes
+});
