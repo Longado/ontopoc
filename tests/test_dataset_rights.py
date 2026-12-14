@@ -268,6 +268,28 @@ class SecondRoundTests(DatasetRightsCase):
             self.assertEqual(self.versions(out), before)
             self.assertEqual(self.ok(ann.post('/api/workspace/actions/decide', {'id': mine, 'decision': 'approve'}))['state'], 'approved')   # the owner
 
+    def test_an_approver_off_the_list_cannot_approve_a_batch_that_writes_the_types_rows(self):
+        """action_batches (batch 4 of main): one approval writes a new version of the type's dataset, so the approver is held to its edit list like a single one."""
+        with self.service() as (base, out):
+            team, ids = self.world(base)   # Order's list: Bob
+            ann, bob, carl = team['ann'], team['bob'], team['carl']
+            for column in ('状态码', None):
+                status, body = self.confirm(bob, column)
+                self.assertEqual(status, 200, body)
+            self.ok(ann.post('/api/workspace/actions', self.ACTION))
+            shown = self.ok(bob.get('/api/workspace/actions/set%20amount'))
+            self.ok(bob.post('/api/workspace/actions/confirm', {'id': self.ACTION['name'], 'version': shown['version']}))
+            batch = {'action': self.ACTION['name'], 'object_set': {'type': 'order', 'filters': [{'field': '订单号', 'op': 'eq', 'value': 'A000'}]},
+                     'params': {'金额': '999.50'}, 'reason': 'agreed', 'mode': 'all'}
+            mine = self.ok(bob.post('/api/workspace/actions/batch', batch, **EN))['id']
+            before = self.versions(out)
+            self.refused(carl.post('/api/workspace/actions/batch/decide', {'id': mine, 'decision': 'approve'}, **EN), text=REFUSED)
+            self.assertEqual(self.versions(out), before)
+            self.assertEqual(self.ok(carl.post('/api/workspace/actions/batch/decide', {'id': mine, 'decision': 'reject'}))['state'], 'rejected')   # rejecting writes no row
+            again = self.ok(bob.post('/api/workspace/actions/batch', {**batch, 'reason': 'agreed again'}, **EN))['id']
+            self.assertEqual(self.ok(ann.post('/api/workspace/actions/batch/decide', {'id': again, 'decision': 'approve'}))['state'], 'approved')   # the owner
+            self.assertEqual(self.versions(out), before + 1)
+
     def test_a_refusal_names_no_dataset_kept_from_the_writer_and_reads_the_same_without_it(self):
         with self.service() as (base, out):
             self.db = FakeDb({'orders': (COLUMNS, orders()), 'secret': (['code', 'v'], [('S1', 'x'), ('S2', 'y')])})
