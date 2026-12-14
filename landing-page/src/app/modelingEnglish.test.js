@@ -57,7 +57,7 @@ test("derived properties and views say what is missing", () => {
 
 test("actions read in English", () => {
   assert.deepEqual(["eq", "empty"].map((k) => OP_WORD[k]), ["equals", "is empty"]);
-  assert.deepEqual(Object.values(KIND_WORD), ["Edit an object", "Create an object", "Delete an object"]);
+  assert.deepEqual(Object.values(KIND_WORD), ["Edit an object", "Create an object", "Delete an object", "A chain of steps"]);
   assert.equal(actionProblem({ name: "", kind: "edit", properties: [] }), "Write a name for the action");
   assert.equal(recordStateText({ state: "pending", stale: true }), "Awaiting approval (data changed)");
   assert.equal(recordStateText({ state: "approved", undo_of: 4 }), "Approved (undoes #4)");

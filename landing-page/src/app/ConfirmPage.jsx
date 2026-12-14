@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { confirmConflictNote, confirmItem, decideRecord, getQueue, previewImpact, sendBack, withdrawRecord } from "./api.js";
+import { confirmConflictNote, confirmItem, decideBatch, decideRecord, getQueue, previewImpact, sendBack, withdrawBatch, withdrawRecord } from "./api.js";
 import { ImpactList, ReceiptPanel, WorkspaceReceipt } from "./ImpactList.jsx";
 import { KIND, groupTitle } from "./batchModel.js";
 import { approveWarning, batchPlan, batchSummary, queueCounts, queueLegend, queueRow, rejectProblem, sortByProblem } from "./confirmModel.js";
@@ -22,7 +22,7 @@ import { PageHeader } from "./ui/PageHeader.jsx";
 /** Why nothing can be done in the row, in words. */
 function waitWords(item, mode) {
   if (mode === "blocked") return item.kind === "view" ? viewWaitingText(item) : item.kind === "derived" ? derivedWaitingText(item) : waitingText(item);
-  if (item.kind === "approval") return t("review.row.waitApproval");
+  if (item.kind === "approval" || item.kind === "batch_approval") return t("review.row.waitApproval");
   return `${item.model_draft ? t("review.row.waitDraft") : t("review.row.waitConfirm")}${confirmersText(item) ? `. ${confirmersText(item)}` : ""}`;
 }
 
@@ -36,6 +36,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
   const [sure, setSure] = useState(false);   // Approve writes a new version of a dataset: the first click asks, the second does it
   const [impact, setImpact] = useState(null);   // Confirm first shows what it would do to the board numbers: null, {status: loading | ready | failed, data, error}
   const warning = approveWarning(item);
+  const isBatch = item.kind === "batch_approval";   // one action over many objects: approved, sent back or withdrawn once, as a whole
   const act = async (run) => {
     setBusy(true);
     setError("");
@@ -49,7 +50,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
     setBusy(false);
   };
   const confirm = () => act(async () => {
-    if (row.mode === "approve") return onSaid?.(emailQueuedText(await decideRecord(item.record, "approve")));   // e-mail goes afterwards: the approval only says how many wait
+    if (row.mode === "approve") return onSaid?.(emailQueuedText(await (isBatch ? decideBatch(item.batch, "approve") : decideRecord(item.record, "approve"))));   // e-mail goes afterwards: the approval only says how many wait
     await confirmItem(item.element, item.version, item.seen);
     onConfirmed?.([item.element]);
   });
@@ -61,7 +62,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
       setImpact({ status: "failed", error: e.message });
     }
   };
-  const sendBackNow = () => act(() => (item.kind === "approval" ? decideRecord(item.record, "reject", reason.trim()) : sendBack(item.element, item.version, reason.trim())));
+  const sendBackNow = () => act(() => (isBatch ? decideBatch(item.batch, "reject", reason.trim()) : item.kind === "approval" ? decideRecord(item.record, "reject", reason.trim()) : sendBack(item.element, item.version, reason.trim())));
   const needReason = rejectProblem(reason);
   const batchable = row.mode === "confirm" || row.mode === "approve";
   return (
@@ -121,7 +122,7 @@ function Row({ item, picked, onPick, onChanged, onConfirmed, onSaid }) {
             {row.mode === "confirm" && <button className="primary" disabled={busy} onClick={look}>{t("review.row.confirm")}</button>}
             {row.mode === "approve" && <button className="primary" disabled={busy} onClick={() => setSure(true)}>{t("review.row.approve")}</button>}
             {row.canReject && <button className="secondary" disabled={busy} onClick={() => setAsking(true)}>{t("review.row.sendBack")}</button>}
-            {row.mode === "withdraw" && <button className="secondary" disabled={busy} onClick={() => act(() => withdrawRecord(item.record))}>{t("review.row.withdraw")}</button>}
+            {row.mode === "withdraw" && <button className="secondary" disabled={busy} onClick={() => act(() => (isBatch ? withdrawBatch(item.batch) : withdrawRecord(item.record)))}>{t("review.row.withdraw")}</button>}
             {row.mode === "open" && <a className="button primary" href={itemHref(item)}>{item.kind === "pipeline" ? t("review.row.seeChange") : t("review.row.pickValues")}</a>}
           </div>
         )}
@@ -235,7 +236,7 @@ export function ConfirmPage() {
     let queued = 0;
     for (const step of plan) {
       try {
-        if (step.call === "approve") queued += (await decideRecord(step.record, "approve"))?.email_queued ?? 0;
+        if (step.call === "approve") queued += (await (step.batch != null ? decideBatch(step.batch, "approve") : decideRecord(step.record, "approve")))?.email_queued ?? 0;
         else await confirmItem(step.element, step.version, step.seen);
         results.push({ title: step.title, ok: true, element: step.call === "approve" ? null : step.element });
       } catch (e) {

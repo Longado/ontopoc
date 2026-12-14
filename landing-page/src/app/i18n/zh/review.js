@@ -190,4 +190,6 @@ export default {
   "impact.dataAcceptedEdited": "上次确认之后，{list}，这一项因此在等确认；等确认时有定义也改了。确认它，既接受新数据，也接受改过的定义：“现在”是上次确认的定义按新数据算出的数，表里是这次改动带来的变化。",
   "receipt.dataAcceptedEdited": "两次确认之间数据有了新版本：{list}。这次确认接受了新数据，也接受了改过的定义：下面把上次确认的定义和新定义都按现在的数据算",
   "receipt.dataAccepted": "两次确认之间数据有了新版本：{list}。这次确认接受了新数据：按新数据算出的数从这次确认起算数",
+  "kind.batch_approval": "批量",
+  "tag.batch_approval": "对一批对象的数据改动：一次批准全部写入，或者全部不写",
 };

@@ -185,6 +185,10 @@ export const confirmAction = (id, version) => send("/api/workspace/actions/confi
 /** `key` {column: value} names the object, `params` {column: new value}. The record waits in 待确认 for another builder. */
 export const submitAction = (action, key, params, reason) => send("/api/workspace/actions/submit", { action, key, params, reason });
 export const decideRecord = (id, decision, note = "") => send("/api/workspace/actions/decide", { id, decision, note });
+/** One action over an object set: `object_set` is the explorer's query. A person signed in only; another builder approves the whole batch once. */
+export const submitBatch = (payload) => send("/api/workspace/actions/batch", payload);
+export const decideBatch = (id, decision, note = "") => send("/api/workspace/actions/batch/decide", { id, decision, note });
+export const withdrawBatch = (id) => send("/api/workspace/actions/batch/withdraw", { id });
 export const withdrawRecord = (id) => send("/api/workspace/actions/withdraw", { id });
 export const undoRecord = (id) => send("/api/workspace/actions/undo", { id });
 // write-back: an action's settings and sends; save (confirmed again by another builder), show a test send, send it, resend. A person signed in only, never a token.

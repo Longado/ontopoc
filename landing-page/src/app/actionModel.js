@@ -2,6 +2,8 @@
 import { timeText } from "./format.js";
 import { formatDateTime, t } from "./i18n/index.js";
 import { countsText } from "./noticeModel.js";
+import { chainProblem, chainSteps } from "./chainModel.js";
+import { emptySettings, extraProblem, settingsPayload, settingsProblem } from "./actionSettingsModel.js";
 
 /** An object whose keys read their words from the dictionary at the moment they are read, so the words follow the language. */
 const worded = (keys, prefix) => {
@@ -17,13 +19,18 @@ export const recordStateText = (r) =>
   (r.stale && r.state === "pending" ? t("actions.state.stale") : RECORD_STATE[r.state] ?? r.state) + (r.undo_of ? t("actions.state.undoes", { id: r.undo_of }) : "");
 
 /** A fresh form: an edit, no name, nothing ticked, no condition, anyone who may see it may submit it. */
-export const emptyActionForm = () => ({ kind: "edit", name: "", description: "", properties: [], conditions: [], choices: {}, submitters: [] });
+export const emptyActionForm = () => ({ kind: "edit", name: "", description: "", properties: [], conditions: [], choices: {}, submitters: [], steps: [], settings: emptySettings() });
 
 export const emptyCondition = () => ({ column: "", op: "eq", value: "" });
 
+/** The order between actions: "after" (that action was approved on this object first) or "not_after" (it has not been). They count among the five conditions. */
+export const ORDER_OPS = ["after", "not_after"];
+export const isOrder = (c) => ORDER_OPS.includes(c.op);
+export const emptyOrderCondition = () => ({ column: "", op: "after", value: "", action: "" });
+
 /** The words of each operator and kind, as the form shows them. */
 export const OP_WORD = worded(["eq", "ne", "gt", "ge", "lt", "le", "in", "empty", "not_empty"], "actions.op");
-export const KIND_WORD = worded(["edit", "create", "delete"], "actions.kind");
+export const KIND_WORD = worded(["edit", "create", "delete", "chain"], "actions.kind");
 /** Every kind as a page names it: a chain (V2) is defined through the API, so the form above does not offer it, but its page says what it is. */
 export const KIND_SHOWN = worded(["edit", "create", "delete", "chain"], "actions.kind");
 const NO_VALUE = ["empty", "not_empty"];
@@ -41,17 +48,27 @@ export const choicesPayload = (form) =>
 export function actionProblem(form) {
   if (!form.name.trim()) return t("actions.problem.name");
   if ((form.kind ?? "edit") === "edit" && !form.properties.length) return t("actions.problem.properties");
+  if (form.kind === "chain") {
+    const chain = chainProblem(form.steps ?? []);
+    if (chain) return chain;
+  }
   if (form.kind !== "create") {
+    if ((form.conditions ?? []).length > 5) return t("actions.problem.conditionsMax");
     for (const c of form.conditions ?? []) {
+      if (isOrder(c)) {
+        if (!c.action) return t("actions.problem.orderAction");
+        continue;
+      }
       if (!c.column) return t("actions.problem.conditionColumn");
       if (!NO_VALUE.includes(c.op) && !String(c.value ?? "").trim()) return t("actions.problem.conditionValue");
     }
   }
-  return "";
+  return form.settings ? settingsProblem(form.settings) : "";
 }
 
 /** One condition as the service takes it: "one of" is a list (split on commas), empty / not empty carry no value. */
 const conditionPayload = (c) => {
+  if (isOrder(c)) return { op: c.op, action: c.action };
   if (NO_VALUE.includes(c.op)) return { column: c.column, op: c.op };
   if (c.op === "in") return { column: c.column, op: c.op, value: String(c.value ?? "").split(/[,\uff0c\u3001]/).map((v) => v.trim()).filter(Boolean) };
   return { column: c.column, op: c.op, value: String(c.value ?? "").trim() };
@@ -59,11 +76,14 @@ const conditionPayload = (c) => {
 
 export const actionPayload = (type, form) => {
   const kind = form.kind ?? "edit";
+  const settings = settingsPayload(form.settings);
   return {
-    name: form.name.trim(), type, kind, description: form.description.trim(), properties: kind === "delete" ? [] : form.properties,
+    name: form.name.trim(), type, kind, description: form.description.trim(), properties: kind === "delete" || kind === "chain" ? [] : form.properties,
     conditions: kind === "create" ? [] : (form.conditions ?? []).map(conditionPayload),
-    ...(kind !== "delete" && Object.keys(choicesPayload(form)).length ? { choices: choicesPayload(form) } : {}),
+    ...(kind === "chain" ? { steps: chainSteps(form.steps ?? []) } : {}),
+    ...(kind !== "delete" && kind !== "chain" && Object.keys(choicesPayload(form)).length ? { choices: choicesPayload(form) } : {}),
     ...(form.submitters?.length ? { submitters: form.submitters } : {}),
+    ...(Object.keys(settings).length ? { form: settings } : {}),
   };
 };
 
@@ -122,10 +142,10 @@ export function runPayload(action, values) {
 }
 
 /** The first thing missing before a run can be sent; "" when it can. */
-export function runProblem(action, values, reason) {
+export function runProblem(action, values, reason, extra = []) {
   if (action.parameters.some((p) => !plain(values[p.column]))) return t("actions.problem.fill");
   if (action.kind === "delete" && !plain(reason)) return t("actions.problem.reason");
-  return "";
+  return extraProblem(extra, action.form, reason);
 }
 
 /** A record's change in one line: a create or a delete says what it does, an edit reads before → after. */
@@ -153,7 +173,7 @@ export function lastRecordText(records) {
 /** An action as one row of the 行为 table. `records` are its records (newest first) or null; `mayBuild` whether this person builds. A create runs from here; an edit and a delete run from the object. */
 export function actionRow(action, records, mayBuild) {
   return {
-    id: action.id, name: action.name, kind: ["edit", "create", "delete"].includes(action.kind) ? t(`actions.short.${action.kind}`) : action.kind, says: action.says, state: action.state, last: lastRecordText(records),
+    id: action.id, name: action.name, kind: ["edit", "create", "delete", "chain"].includes(action.kind) ? t(`actions.short.${action.kind}`) : action.kind, says: action.says, state: action.state, last: lastRecordText(records),
     canRun: Boolean(mayBuild) && action.kind === "create" && action.state === "confirmed" && action.can_submit !== false,
   };
 }
@@ -218,3 +238,6 @@ export function noticeRunText(run) {
   const counts = countsText(run?.counts);
   return [counts ? t("actions.notice.runLine", { outcome, counts }) : outcome, run?.reason].filter(Boolean).join(" · ");
 }
+
+/** One line of an action's log as a sentence: the service writes each as one (a chain's step is one line each: "#7 step 2: ..."). */
+export const logLineText = (e) => e.text ?? e.change;
