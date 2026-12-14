@@ -590,11 +590,6 @@ def _output_bytes(columns: list[dict], rows: list[list]) -> bytes:
     return json.dumps({'columns': [c['name'] for c in columns], 'rows': rows}, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def _own(row: dict, user: dict | None) -> bool:
-    """Whether this run is this person's own (a token's run is its person's): only they read the rows a trace samples."""
-    return user is None or (user.get('id') is not None and row['viewer_user_id'] == user.get('id'))
-
-
 def _unsampled(trace):
     """The trace without the rows it sampled: its counts, times and names stay."""
     if isinstance(trace, dict):
@@ -604,17 +599,27 @@ def _unsampled(trace):
     return trace
 
 
-def _record_view(row: dict, user: dict | None) -> dict:
+def _unprompted(trace):
+    """The trace without the model block's prompt: a reader who may not read the code does not read it here either (`_said`)."""
+    if isinstance(trace, dict):
+        return {k: _unprompted(v) for k, v in trace.items() if k != 'prompt'}
+    if isinstance(trace, list):
+        return [_unprompted(v) for v in trace]
+    return trace
+
+
+def _record_view(row: dict, user: dict | None, trace: dict | None = None) -> dict:
     sandbox = json.loads(row['sandbox_json']) if row['sandbox_json'] else {}
     person = _builder(user) and not _token(user)
     definition = json.loads(row['definition_json'])
-    trace = json.loads(row['trace_json']) if row.get('trace_json') else None
+    if trace is None and row.get('trace_json'):
+        trace = json.loads(row['trace_json'])   # what is kept holds no sampled rows: the run's own answer carries them once
     out = {'id': row['id'], 'function': definition['english_name'], 'kind': row['kind'], 'function_version': row['function_version'],
            'code_sha256': row['code_sha256'], 'step_sha256': row['step_sha256'], 'inputs': json.loads(row['inputs_json']),
            'viewer': {'name': row['viewer'], 'user_id': row['viewer_user_id']}, 'token': row['token_id'] is not None, 'profile': row['profile'], 'at': row['at'],
            'ms': row['ms'], 'model_calls': row['model_calls'], 'status': row['status'], 'rows_out': row['rows_out'], 'output_sha256': row['output_sha256'],
            'model_written': bool(row['model_written']), 'outcome': sandbox.get('outcome'), 'error': row['error'], 'rerun_of': row['rerun_of'],
-           'identical': None if row['identical'] is None else bool(row['identical']), 'trace': trace if trace is None or _own(row, user) else _unsampled(trace)}
+           'identical': None if row['identical'] is None else bool(row['identical']), 'trace': trace if trace is None or person else _unprompted(trace)}
     if definition.get('model'):
         out['model_step'] = True   # its output holds what a model wrote: never read as confirmed
     if person and sandbox.get('stderr_tail'):
@@ -747,8 +752,8 @@ def _run(conn, user: dict | None, content: dict, kind: str, version: int | None,
 
     def failed(error: str, detail: dict) -> dict:
         row = _store(conn, {**values, 'ms': _ms(started), 'status': 'failed', 'rows_out': None, 'output_sha256': None, 'sandbox_json': sandbox(detail),
-                            'error': error, 'identical': None if rerun is None else 0, 'trace_json': json.dumps(trace, ensure_ascii=False)})
-        return {'record': _record_view(row, user)}
+                            'error': error, 'identical': None if rerun is None else 0, 'trace_json': json.dumps(_unsampled(trace), ensure_ascii=False)})
+        return {'record': _record_view(row, user, trace)}
     code_began = time.monotonic()
     try:
         got = pipeline_python.run_table(conn, user, tables, content['code'], content['columns'], granted=granted)
@@ -778,8 +783,8 @@ def _run(conn, user: dict | None, content: dict, kind: str, version: int | None,
         rows = [r + [a] for r, a in zip(rows, answers)]
     digest = hashlib.sha256(_output_bytes(columns, rows)).hexdigest()
     row = _store(conn, {**values, 'ms': _ms(started), 'status': 'ok', 'rows_out': len(rows), 'output_sha256': digest, 'sandbox_json': sandbox(detail),
-                        'error': None, 'identical': None if rerun is None else int(digest == rerun['output_sha256']), 'trace_json': json.dumps(trace, ensure_ascii=False)})
-    return {'record': _record_view(row, user), 'table': {'columns': columns, 'rows': rows}}
+                        'error': None, 'identical': None if rerun is None else int(digest == rerun['output_sha256']), 'trace_json': json.dumps(_unsampled(trace), ensure_ascii=False)})
+    return {'record': _record_view(row, user, trace), 'table': {'columns': columns, 'rows': rows}}
 
 
 def debug(conn, user: dict | None, payload: dict, gateway=None) -> dict:
