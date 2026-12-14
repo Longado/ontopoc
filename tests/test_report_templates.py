@@ -464,3 +464,26 @@ class RoundFourTests(ReportCase):
             self.assertTrue(rt._names_kept({'question': text}, [name]), (text, name))
         self.assertFalse(rt._names_kept({'question': 'a salaried person'}, ['salaries']))
         self.assertFalse(cs._mentions('薪资 等级', '薪资-等级'))   # retrieval keeps the name as it was written
+
+
+class OracleTests(ReportCase):
+    def world(self, hide):
+        """Bob (a builder) writes a private template of his own, one section naming a column that may be kept from him and one naming nothing at all, and runs it."""
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            bob, admin = team['bob'], team['admin']
+            made = self.make(bob, scope='private', sections=[{'heading': 'A', 'question': '订单的金额是多少？'}, {'heading': 'B', 'question': '订单的zzz是多少？'}])
+            if hide:
+                self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann']]})[0], 200)
+            report = self.run_report(bob, made)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            used = conn.execute('SELECT COUNT(*) FROM ask_budget WHERE who = ?', (f'user:{users["bob"]}',)).fetchone()[0]
+            conn.close()
+            return [s['status'] for s in report['sections']], used, len(model.requests)
+
+    def test_a_template_the_reader_wrote_is_no_oracle_for_what_is_kept_from_them(self):
+        hidden, open_ = self.world(True), self.world(False)
+        self.assertEqual(hidden[1:], open_[1:])   # the same asks spent and the same model calls, whether or not the column is kept from him
+        self.assertEqual(hidden[1:], (2, 2))
+        self.assertNotIn('closed', hidden[0])   # the hidden name and the unknown one are asked alike
