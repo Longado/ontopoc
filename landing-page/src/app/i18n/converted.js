@@ -87,6 +87,8 @@ export const CONVERTED = [
   "BoardsPage.jsx",
   "BoardEditor.jsx",
   "boardModel.js",
+  "boardChatModel.js",
+  "BoardFromChat.jsx",
   "ChartView.jsx",
   "NoticesPage.jsx",
   "AgentsPage.jsx",

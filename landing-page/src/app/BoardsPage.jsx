@@ -2,7 +2,8 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { ChartResult, Standing } from "./ChartView.jsx";
 import { CheckForm, CheckMark } from "./CheckedNumber.jsx";
 import { cardNumber, summaryText } from "./checkedModel.js";
-import { createBoard, deleteBoard, draftBoard, getBoard, getBoardData, getBoards } from "./api.js";
+import { createBoard, deleteBoard, draftBoard, getBoard, getBoardData, getBoardSources, getBoards } from "./api.js";
+import { sourceRows } from "./boardChatModel.js";
 import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { applyPayload, controlsOf, draftNotes, expiryText, headlineStands, paramValues, refreshText, scopeLabel, scopeText, shareLink, unavailableText } from "./boardModel.js";
@@ -165,6 +166,7 @@ export function BoardPage({ route }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [board] = useLoad(() => getBoard(id), [id]);
+  const [sources] = useLoad(() => getBoardSources(id), [id]);
   const [data, reload] = useLoad(() => getBoardData(id, picked, typed), [id, JSON.stringify(picked), JSON.stringify(typed)]);
   const last = useRef();
   if (data.data) last.current = { id, data: data.data };
@@ -237,7 +239,28 @@ export function BoardPage({ route }) {
         </>
       )}
       {!data.data && data.status === "loading" && <p className="muted">{t("boards.loading")}</p>}
+      <BoardSources rows={sourceRows(sources.data)} />
     </main>
+  );
+}
+
+/** What each tile reads: its query and the types and properties under it, as the person who may edit the board reads them. A reader is given none. */
+function BoardSources({ rows }) {
+  const t = useT();
+  if (!rows.length) return null;
+  return (
+    <section className="stack wide board-sources">
+      <h2 className="section">{t("boards.sources.title")}</h2>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.key}>
+            <h3 className="item-title">{r.title}</h3>
+            <p className="muted small">{t("boards.sources.reads", { types: r.types, properties: r.properties })}</p>
+            <pre className="query-text">{r.query}</pre>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
