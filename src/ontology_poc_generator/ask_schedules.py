@@ -48,6 +48,11 @@ SCHEMA = (
 )
 
 
+def _now() -> datetime:
+    """The clock of every default `now` here: a test sets it, so the service and the test count slots from one moment."""
+    return datetime.now(timezone.utc)
+
+
 def has_schema(conn) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ask_schedule_sub'").fetchone() is not None
 
@@ -197,7 +202,7 @@ def _last_run(conn, s: dict, user: dict | None, editor: bool) -> dict | None:
 
 
 def view(conn, s: dict, user: dict | None, now: datetime | None = None, with_runs: bool = False) -> dict:
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     editor = _may_edit(conn, user, s)
     admin = _is_admin(user)
     names = {u['id']: u['display_name'] for u in list_users(conn)}
@@ -258,6 +263,8 @@ def _runs(conn, s: dict, user: dict | None, editor: bool, limit: int) -> list[di
                   for uid, channel, o, reason, tries, pat in conn.execute(f'SELECT user_id, channel, outcome, reason, {"tries" if migrated else "0"}, at FROM notify_delivery WHERE run_id = ?{where} ORDER BY id', (run_id, *args))]
         if not editor and not pushes:
             continue
+        if not editor:   # what a run came to for them: from their own pushes, never from what others were sent
+            outcome = 'sent' if any(p['outcome'] in ('sent', 'queued', 'sending') for p in pushes) else 'nobody'
         out.append({'id': run_id, 'at': at, 'trigger': trigger, 'outcome': outcome, 'counts': run_counts(conn, run_id) if editor else None, 'pushes': pushes})
     return out
 
@@ -325,14 +332,14 @@ def create(conn, user: dict | None, payload: dict, now: datetime | None = None) 
     """{kind (question|board), target (the question's or the board's id), name?, cadence, minute | time + weekday, tz, channel, subscribers?: [user ids]}. The maker is subscribed.
     The first run is the next slot."""
     _need_person(user)
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     kind, target = payload.get('kind'), payload.get('target')
     if kind not in KINDS:
         raise _refused(tr('定时的对象只能是已保存的问题或看板', 'A schedule repeats a saved question or a board'))
     if isinstance(target, bool) or not isinstance(target, int):
         raise _refused(tr('target 要写成问题或看板的编号', 'target must be the number of the question or board'))
     draft = {'kind': kind, 'target_id': target}
-    if not (_is_admin(user) or may_read(conn, user, draft)):
+    if title_of(conn, draft) is None or not (_is_admin(user) or may_read(conn, user, draft)):
         raise _refused(tr('没有这个问题或看板', 'There is no such question or board'), 404)
     if not _may_edit_target(conn, user, kind, target):
         raise _refused(tr('只有这个问题的提问人、看板的所有者或编辑者，或管理员，能给它定时', 'Only the asker of a question, the owner or an editor of a board, or an admin, can schedule it'), 403)
@@ -381,7 +388,7 @@ def _owned(conn, user: dict | None, payload: dict) -> dict:
 
 def update(conn, user: dict | None, payload: dict, now: datetime | None = None) -> dict:
     _need_person(user)
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     s = _owned(conn, user, payload)
     if payload.get('version') != s['version']:
         raise _refused(tr('这个定时问题在你打开之后被改了，请刷新后再改', 'This scheduled question was changed after you opened it. Refresh and edit again'), 409)
@@ -413,7 +420,7 @@ def delete(conn, user: dict | None, payload: dict) -> dict:
 def pause(conn, user: dict | None, payload: dict, now: datetime | None = None, resume: bool = False) -> dict:
     """Pause a schedule (it does not run) or resume it. Resuming does not run the slots that passed while it was paused: it counts from now."""
     _need_person(user)
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     s = _owned(conn, user, payload)
 
     def write():
@@ -438,7 +445,7 @@ def subscribe(conn, user: dict | None, payload: dict) -> dict:
         raise _refused(tr('user_id 要写账号的编号', 'user_id must be an account id'))
     if who != user['id']:
         _may_subscribe_others(conn, user, s)
-        if not any(u['id'] == who and not u['disabled'] for u in list_users(conn)):
+        if not any(u['id'] == who and (not u['disabled'] or not on) for u in list_users(conn)):   # a disabled account can be taken off, not put on
             raise _refused(tr('没有这个账号，或它已停用', 'There is no such account, or it is disabled'), 404)
     elif on and not may_read(conn, user, s) and not _is_admin(user):
         raise _refused(tr('没有这个定时问题', 'There is no such scheduled question'), 404)
@@ -454,13 +461,25 @@ def subscribe(conn, user: dict | None, payload: dict) -> dict:
     return view(conn, s, user)
 
 
-def notice_link(conn, name: str, user: dict | None) -> dict | None:
-    """The schedule a notice came from, while this person may still read what it repeats; None takes the notice away."""
+def notice_link(conn, name: str, user: dict | None, cache: dict | None = None) -> dict | None:
+    """The schedule a notice came from, while this person may still read what it repeats and it would still be worked out for them: the push is worked out again under
+    their access now (once per schedule in a listing), so a column or type kept from them since takes the notice away. None takes the notice away."""
     try:
         s = _one(conn, int(name[len(SUBJECT):]))
     except ValueError:
         return None
-    return {'id': s['id'], 'name': s['name']} if s is not None and may_read(conn, user, s) else None
+    if s is None or not may_read(conn, user, s):
+        return None
+    if user is None or user.get('id') is None:
+        return {'id': s['id'], 'name': s['name']}
+    key = ('asksched', s['id'], user['id'])
+    if cache is not None and key in cache:
+        still = cache[key]
+    else:
+        still = not isinstance(answer_for(conn, user, s), str)
+        if cache is not None:
+            cache[key] = still
+    return {'id': s['id'], 'name': s['name']} if still else None
 
 
 # --- one person's answer ---------------------------------------------------------------------------------------------------------------------------
@@ -618,7 +637,7 @@ def due(conn, s: dict, now: datetime) -> datetime | None:
 def tick(conn, now: datetime | None = None) -> list[int]:
     """Once a minute: run every schedule that is due. Returns the ids of the runs. A failure of one schedule is printed and does not stop the others; its slot is spent, so
     it does not come back every minute."""
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     if not has_schema(conn):
         return []
     runs = []

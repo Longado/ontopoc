@@ -251,19 +251,18 @@ class AnswersTests(ScheduleCase):
 
 class ReviewTests(ScheduleCase):
     def test_a_skipped_subscriber_is_not_told_the_run_sent_something_to_others(self):
-        model = PlanModel(AMOUNT)
+        model = PlanModel(CHAIN)
         with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base, ticket_confirmed=False)
-            admin, ann, vera = team['admin'], team['ann'], team['vera']
-            users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
-            status, asked = ann.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'thread': 'new'})
-            made = self.make(ann, asked['id'], [users['vera']])
-            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
+            team, users, question = self.world(base)
+            ann, vera = team['ann'], team['vera']
+            made = self.make(ann, question, [users['vera']])
             self.run_at(BASE + timedelta(hours=1, minutes=1))
+            conn = self.db(out)   # her push becomes a skip (as an e-mail with no address would be), Ann's stays sent
+            conn.execute("UPDATE notify_delivery SET outcome = 'skipped', reason = 'no_address' WHERE user_id = ?", (users['vera'],))
+            conn.commit()
             (run,) = ann.get(f'{URL}/{made["id"]}')[1]['runs']
             self.assertEqual(run['outcome'], 'sent')   # Ann was told
-            status, mine = vera.get(f'{URL}/{made["id"]}')
-            (hers,) = mine['runs']
+            (hers,) = vera.get(f'{URL}/{made["id"]}')[1]['runs']
             self.assertEqual((hers['outcome'], [p['outcome'] for p in hers['pushes']]), ('nobody', ['skipped']))
             self.assertEqual(vera.get(URL)[1]['schedules'][0]['last']['outcome'], 'nobody')
 
