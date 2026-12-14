@@ -22,7 +22,7 @@ import sys
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ontology_poc_generator import notice_email
+from ontology_poc_generator import model_text, notice_email
 from ontology_poc_generator.accounts import list_users, transaction
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, close_run, kept_in_both, open_run, run_counts, send, skip
@@ -479,7 +479,8 @@ def _facts(result: dict) -> list[tuple[str, object]]:
         out.append(('measure', (measure.get('field'), measure.get('op'), measure['value'])))
     if 'matched' in answer and isinstance(answer.get('total'), (int, float)):
         out.append(('share', (answer['matched'], answer['total'])))
-    for group in (answer.get('groups') or [])[:MAX_GROUPS]:
+    model_made = result.get('groups_model_written') or answer.get('groups_model_written') or result.get('ai_generated')   # group labels a model wrote are not pushed as a person's confirmed words (model_text.LABELS)
+    for group in [] if model_made else (answer.get('groups') or [])[:MAX_GROUPS]:
         if isinstance(group, (list, tuple)) and len(group) >= 2:
             out.append(('group', (group[0], group[1])))
     return out
@@ -531,7 +532,7 @@ def _component_lines(component: dict) -> tuple[str, list[tuple[str, object]]] | 
     facts = []
     if 'value' in result and result['value'] is not None and not isinstance(result['value'], (dict, list)):
         facts.append(('total', result['value']))
-    for group in (result.get('groups') or [])[:MAX_GROUPS]:
+    for group in [] if (result.get('groups_model_written') or result.get('ai_generated')) else (result.get('groups') or [])[:MAX_GROUPS]:
         if isinstance(group, dict) and 'label' in group:
             facts.append(('group', (group['label'], group.get('value'))))
     if not facts and isinstance(result.get('rows'), int):
@@ -590,7 +591,10 @@ def run(conn, s: dict, slot: datetime | None, now: datetime | None = None, trigg
                 skipped[reason] = skipped.get(reason, 0) + 1
                 continue
             title, body = answer
-            told += send(conn, run_id, person, s['channel'], f'{SUBJECT}{s["id"]}', None, kept_in_both(lambda: _text(s['kind'], title, body)), subject)
+            text = kept_in_both(lambda: _text(s['kind'], title, body))
+            if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
+                model_text.check('record', 'notice/scheduled', {'text': text})
+            told += send(conn, run_id, person, s['channel'], f'{SUBJECT}{s["id"]}', None, text, subject)
         outcome = close_run(conn, run_id, 'sent' if told else 'nobody', detail={'slot': slot.isoformat() if slot else None})
         # the audit log: that it ran, to how many, and the skips by reason code: never a name of what was kept from anyone
         log_line(conn, 'system', f'ask_schedule:{s["id"]}', 'ask_schedule_run', None, {'run': run_id, 'trigger': trigger, 'outcome': outcome, 'told': told, 'skipped': skipped}, user_id=None)

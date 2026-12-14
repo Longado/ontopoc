@@ -42,7 +42,7 @@ class ClockTests(StepsCase):
                 ask_schedules.ensure_schema(conn)
                 conn.execute('COMMIT')
                 at = datetime(2026, 12, 14, 0, 29, tzinfo=UTC)   # 08:29 in Shanghai
-                s = self.s(last_slot=(at - timedelta(days=1)).isoformat())
+                s = self.s(last_slot=datetime(2026, 12, 13, 0, 30, tzinfo=UTC).isoformat())   # yesterday's 08:30 in Shanghai: acted on
                 self.assertIsNone(ask_schedules.due(conn, s, at))
                 slot = ask_schedules.due(conn, s, at + timedelta(minutes=1))   # 08:30 in Shanghai is 00:30 UTC
                 self.assertEqual(slot, datetime(2026, 12, 14, 0, 30, tzinfo=UTC))
@@ -110,7 +110,7 @@ class ScheduleCase(StepsCase):
         return self.server.run_schedules(when)
 
     def notices(self, client):
-        status, body = client.get('/api/workspace/notices')
+        status, body = client.get('/api/workspace/notices', headers={'Accept-Language': 'en'})
         self.assertEqual(status, 200, body)
         return [n for n in body['notices'] if 'schedule' in n]
 
@@ -206,7 +206,8 @@ class AnswersTests(ScheduleCase):
             self.assertEqual(len(self.notices(ann)), 1)
             conn = self.db(out)
             self.assertEqual(conn.execute('SELECT outcome, reason FROM notify_delivery WHERE user_id = ?', (users['vera'],)).fetchall(), [('skipped', 'no_access')])
-            logged = ' '.join(str(a) for (a,) in conn.execute('SELECT after_json FROM log WHERE element_id = ?', (f'ask_schedule:{made["id"]}',)))
+            logged = ' '.join(str(a) for (a,) in conn.execute("SELECT after_json FROM log WHERE element_id = ? AND change = 'ask_schedule_run'", (f'ask_schedule:{made["id"]}',)))
+            self.assertIn('no_access', logged)
             for word in ('ticket', '工单', '售后'):
                 self.assertNotIn(word, logged)
             self.assertEqual(vera.get(URL)[1]['schedules'], [])   # a schedule of what she cannot read is not there for her
@@ -232,8 +233,9 @@ class AnswersTests(ScheduleCase):
             # the board is taken back from her: skipped
             self.assertEqual(ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': 'People', 'spec': spec, 'scope': 'private', 'version': board['version']})[0], 200)
             self.run_at(BASE + timedelta(hours=2, minutes=1))
-            self.assertEqual(len(self.notices(vera)), 1)
+            self.assertEqual(self.notices(vera), [])   # the one she had is taken away with her access, and no new one came
             conn = self.db(out)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE user_id = ? AND outcome = 'sent'", (users['vera'],)).fetchone()[0], 1)
             self.assertEqual(conn.execute('SELECT outcome, reason FROM notify_delivery WHERE user_id = ? ORDER BY id DESC LIMIT 1', (users['vera'],)).fetchone(), ('skipped', 'no_access'))
             self.assertEqual(made['kind'], 'board')
 
@@ -368,8 +370,10 @@ class MailTests(ScheduleCase):
             self.run_at(BASE + timedelta(hours=1, minutes=1))
             self.drained(out)
             self.assertEqual([m['to'] for m in sink.messages], [['vera@example.test']])
-            self.assertIn('Total: 11', sink.messages[0]['data'])
-            self.assertNotIn('Total: 36', sink.messages[0]['data'])
+            import email, email.policy
+            text = email.message_from_string(sink.messages[0]['data'], policy=email.policy.default).get_content()
+            self.assertIn('Total: 11', text)
+            self.assertNotIn('Total: 36', text)
             (run,) = ann.get(f'{URL}/{made["id"]}')[1]['runs']
             by_name = {p['name']: p for p in run['pushes']}
             self.assertEqual((by_name['Vera']['channel'], by_name['Vera']['outcome']), ('email', 'sent'))
