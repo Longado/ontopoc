@@ -321,13 +321,22 @@ def _name(payload: dict, fallback: str) -> str:
 
 
 def _write(conn, fn):
-    ensure_exists = not has_schema(conn)
+    """`fn` in one write: the transaction (BEGIN IMMEDIATE) unless the caller holds one, with the tables made first in both cases."""
     if conn.in_transaction:
+        ensure_schema(conn)
         return fn()
     with transaction(conn):
-        if ensure_exists:
-            ensure_schema(conn)
+        ensure_schema(conn)
         return fn()
+
+
+def _gone() -> TypeRefused:
+    return _refused(tr('没有这个定时问题', 'There is no such scheduled question'), 404)
+
+
+def _changed(conn, ident: int) -> TypeRefused:
+    """What a write that changed no row says: the row is gone (404) or another change got there first (409)."""
+    return _gone() if _one(conn, ident) is None else _refused(tr('这个定时问题在你打开之后被改了，请刷新后再改', 'This scheduled question was changed after you opened it. Refresh and edit again'), 409)
 
 
 def _stamp_slot(s: dict, now: datetime) -> str:
@@ -396,28 +405,32 @@ def _owned(conn, user: dict | None, payload: dict) -> dict:
 def update(conn, user: dict | None, payload: dict, now: datetime | None = None) -> dict:
     _need_person(user)
     now = now or _now()
-    s = _owned(conn, user, payload)
-    if payload.get('version') != s['version']:
-        raise _refused(tr('这个定时问题在你打开之后被改了，请刷新后再改', 'This scheduled question was changed after you opened it. Refresh and edit again'), 409)
-    name, clock, channel = _name(payload, s['name']), _clock(payload, s), _channel(payload, s)
     signer = _signer(user)
 
-    def write():
+    def write():   # read, check and write in one transaction: the version is the one the row has when it is written
+        s = _owned(conn, user, payload)
+        if payload.get('version') != s['version']:
+            raise _refused(tr('这个定时问题在你打开之后被改了，请刷新后再改', 'This scheduled question was changed after you opened it. Refresh and edit again'), 409)
+        name, clock, channel = _name(payload, s['name']), _clock(payload, s), _channel(payload, s)
         slot = _stamp_slot({**clock, 'id': s['id']}, now)   # counted from now: the slots before it are not run
-        conn.execute('UPDATE ask_schedule SET name = ?, cadence = ?, minute = ?, hour = ?, weekday = ?, tz = ?, channel = ?, last_slot = ?, version = version + 1, updated_at = ? WHERE id = ?',
-                     (name, clock['cadence'], clock['minute'], clock['hour'], clock['weekday'], clock['tz'], channel, slot, now_text(), s['id']))
+        done = conn.execute('UPDATE ask_schedule SET name = ?, cadence = ?, minute = ?, hour = ?, weekday = ?, tz = ?, channel = ?, last_slot = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?',
+                            (name, clock['cadence'], clock['minute'], clock['hour'], clock['weekday'], clock['tz'], channel, slot, now_text(), s['id'], s['version']))
+        if done.rowcount != 1:
+            raise _changed(conn, s['id'])
         log_line(conn, signer, f'ask_schedule:{s["id"]}', 'ask_schedule_changed', {'name': s['name'], 'cadence': s['cadence'], 'tz': s['tz'], 'channel': s['channel']},
                  {'name': name, **clock, 'channel': channel}, user_id=(user or {}).get('id'))
-    _write(conn, write)
-    return view(conn, _one(conn, s['id']), user, now)
+        return s['id']
+    ident = _write(conn, write)
+    return view(conn, _one(conn, ident), user, now)
 
 
 def delete(conn, user: dict | None, payload: dict) -> dict:
     _need_person(user)
-    s = _owned(conn, user, payload)
 
     def write():
-        conn.execute('DELETE FROM ask_schedule WHERE id = ?', (s['id'],))
+        s = _owned(conn, user, payload)
+        if conn.execute('DELETE FROM ask_schedule WHERE id = ?', (s['id'],)).rowcount != 1:
+            raise _gone()
         conn.execute('DELETE FROM ask_schedule_sub WHERE schedule_id = ?', (s['id'],))
         if has_read_table(conn):
             conn.execute('DELETE FROM ask_schedule_read WHERE schedule_id = ?', (s['id'],))
@@ -430,16 +443,19 @@ def pause(conn, user: dict | None, payload: dict, now: datetime | None = None, r
     """Pause a schedule (it does not run) or resume it. Resuming does not run the slots that passed while it was paused: it counts from now."""
     _need_person(user)
     now = now or _now()
-    s = _owned(conn, user, payload)
 
     def write():
+        s = _owned(conn, user, payload)
         if resume:
-            conn.execute('UPDATE ask_schedule SET paused = 0, last_slot = ?, version = version + 1, updated_at = ? WHERE id = ?', (_stamp_slot(s, now), now_text(), s['id']))
+            done = conn.execute('UPDATE ask_schedule SET paused = 0, last_slot = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?', (_stamp_slot(s, now), now_text(), s['id'], s['version']))
         else:
-            conn.execute('UPDATE ask_schedule SET paused = 1, version = version + 1, updated_at = ? WHERE id = ?', (now_text(), s['id']))
+            done = conn.execute('UPDATE ask_schedule SET paused = 1, version = version + 1, updated_at = ? WHERE id = ? AND version = ?', (now_text(), s['id'], s['version']))
+        if done.rowcount != 1:
+            raise _changed(conn, s['id'])
         log_line(conn, _signer(user), f'ask_schedule:{s["id"]}', 'ask_schedule_resumed' if resume else 'ask_schedule_paused', None, {'name': s['name']}, user_id=(user or {}).get('id'))
-    _write(conn, write)
-    return view(conn, _one(conn, s['id']), user, now)
+        return s['id']
+    ident = _write(conn, write)
+    return view(conn, _one(conn, ident), user, now)
 
 
 def subscribe(conn, user: dict | None, payload: dict) -> dict:
@@ -576,7 +592,7 @@ def _question_answer(conn, person: dict, s: dict) -> tuple[str, list[str]] | str
     if not facts:
         return 'no_answer'
     named = [t['id'] for t in got.get('types') or record.get('types') or [] if isinstance(t, dict) and t.get('id')]
-    walked = wq.walked_types(conn, [d['id'] for d in got.get('definitions') or [] if isinstance(d, dict) and 'id' in d])
+    walked = wq.walked_types(conn, [d['id'] for d in got.get('definitions') or record.get('definitions') or [] if isinstance(d, dict) and 'id' in d])
     return question, facts, _read_of(conn, person, [*named, *walked])
 
 
@@ -584,7 +600,7 @@ def _component_lines(component: dict) -> tuple[str, list[tuple[str, object]]] | 
     """(title, facts) of one board component that came out for this person, else None: a component that did not is not named."""
     if component.get('status') != 'ok':
         return None
-    result = component['result']
+    result = component.get('result') or {}
     if component['chart'].get('kind') == 'query':
         return component['title'], _facts(result)
     facts = []
