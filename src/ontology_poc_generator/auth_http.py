@@ -110,6 +110,9 @@ def person_only(path: str) -> str:
     if path in ('/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete'):
         return tr('导入、替换和删除智能体的技能要由本人登录页面来做，令牌不能做（不论令牌的范围）：导入的文字会进每个通过这个智能体提问的人的提示词，要另一位读过再确认。请登录团队应用，打开“智能体”，在它的“导入的技能”里做。',
                   "Importing, replacing and deleting an agent's skills is done by a person signed in to the page, not with a token (whatever its scope): the imported text goes into the prompt of everyone who asks through the agent, and another person reads it before confirming. Sign in to the team app, open Agents and use Imported skills on the agent.")
+    if path.startswith('/api/workspace/skills'):
+        return tr('技能库里的技能由本人登录页面来写、改、确认，脚本由本人来运行和批准，令牌不能做（不论令牌的范围）：技能的文字会进提示词，脚本读的是提问的人能读的数据，要另一位批准或确认。请登录团队应用，打开“技能库”。',
+                  'Library skills are written, edited and confirmed by a person signed in to the page, and a skill\'s script is run and approved by a person, not with a token (whatever its scope): a skill\'s text goes into prompts, its script reads what the asking person may read, and another person confirms or approves. Sign in to the team app and open the Skills library.')
     if path in ('/api/workspace/functions', '/api/workspace/functions/update', '/api/workspace/functions/debug'):
         return tr('函数的代码由搭建者本人登录页面来写、改和试运行，令牌不能做（不论令牌的范围）：令牌只能通过写明了它的智能体配置调用已发布的函数。请登录团队应用，打开“函数”。',
                   'A function\'s code is written, edited and tried by a builder signed in to the page, not with a token (whatever its scope): a token only calls a published function, through an agent profile that names it. Sign in to the team app and open Functions.')

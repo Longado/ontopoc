@@ -1376,6 +1376,8 @@ def _types_read(row: dict, conn=None) -> list[str]:
         return [type_id(t) for t in content['types']]
     if row['element_id'].startswith(PROFILE_PREFIX):   # an agent profile (agent_profiles): the types its scope names
         return [type_id(t) for t in content['scope']['types']]
+    if row['element_id'].startswith('skill:'):   # a library skill (skill_library): its script reads, per run, what the runner may read; confirming it quotes no count
+        return []
     if row['element_id'].startswith('function:'):   # a published function (published_functions): the types its inputs read
         return list(dict.fromkeys(type_id(t) for t in _function_types(content)))
     if row['element_id'].startswith('reqrule:'):   # a rule item (rule_items): its vocabulary and its state map
@@ -1432,7 +1434,7 @@ def limited_on(conn, row: dict, person: dict | None) -> bool:
     """Whether a row rule limits this person to some of the rows of what the element is about: they do not see all the data, and what confirming a type, its
     meanings, a view or a relation quotes (counts of the whole data) is not theirs to read. An action's definition quotes no counts, nor does an agent profile
     or a function (published_functions: its runs read what each person may read)."""
-    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row, conn))   # a column kept from them: not all the data either
+    return not row['element_id'].startswith((ACTION_PREFIX, PROFILE_PREFIX, 'function:', 'skill:')) and any(restriction(conn, t, person) is not None or hidden_columns(conn, t, person) for t in _types_read(row, conn))   # a column kept from them: not all the data either
 
 
 def row_ruled_on(conn, person: dict | None, types=(), elements=()) -> bool:

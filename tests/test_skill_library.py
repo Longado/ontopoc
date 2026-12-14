@@ -169,9 +169,9 @@ class PersonalTests(SkillCase):
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             ann, bob = team['ann'], team['bob']
+            profile = self.confirmed(team)
             made = self.make(ann, scope='personal', profiles=['sales_desk'])
             self.assertEqual((made['scope'], made['id']), ('personal', '~order-desk-tone'))
-            profile = self.confirmed(team)
             self.assertEqual([s['name'] for s in self.ok(ann.get('/api/workspace/profiles/sales_desk'))['my_skills']], ['order-desk-tone'])
             self.assertNotIn('my_skills', self.ok(bob.get('/api/workspace/profiles/sales_desk')))
             self.assertIn('Name the customer first.', self.prompt_of(team, model, profile['id'], 'ann'))
@@ -181,7 +181,7 @@ class PersonalTests(SkillCase):
             self.assertEqual(self.ok(bob.get(URL))['skills'], [])
             self.assertEqual([s['id'] for s in self.ok(ann.get(URL))['skills']], ['~order-desk-tone'])
             mine = self.edit(ann, made, files=[{'path': 'SKILL.md', 'text': TONE_V2}])   # its owner's edit is in use at once: nobody else is asked
-            self.assertEqual(mine['state'], 'confirmed')
+            self.assertEqual(mine['state'], 'personal')
             self.ok(ann.post(f'{URL}/confirm', {'id': '~order-desk-tone', 'version': mine['version']}), 409)
 
     def test_a_personal_skill_may_share_a_name_with_a_space_skill_and_with_another_persons(self):
@@ -316,7 +316,7 @@ class ScriptTests(SkillCase):
             self.python_on(team)
             self.scripted(team, 'allowed', use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []})
             self.run_skill(team['vera'], 404)
-            self.run_skill(team['bob'], 404)
+            self.run_skill(team['bob'], 403)   # a builder sees the skill but is not on its use list
             self.assertEqual(self.run_skill(team['ann'])['record']['state'], 'ran')
             self.make(team['bob'], scope='personal', script=SCRIPT, policy='allowed', files=[{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'bobs-own')}])
             self.assertEqual(self.ok(team['bob'].post(f'{URL}/run', {'skill': '~bobs-own'}))['record']['state'], 'ran')
