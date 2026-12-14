@@ -291,6 +291,29 @@ class SecondRoundTests(DatasetRightsCase):
             self.assertEqual(self.ok(ann.post('/api/workspace/actions/batch/decide', {'id': again, 'decision': 'approve'}))['state'], 'approved')   # the owner
             self.assertEqual(self.versions(out), before + 1)
 
+    def test_a_type_kept_from_the_approver_on_the_same_dataset_reads_the_same_with_or_without_its_list(self):
+        """Review (agy) part 1, item 4: a second type on 订单 that Carl may not see showed through its edit list (403, code list, "a type you may not edit")
+        where without the list he approved. A type he may not see is as one that is not there: its list does not change his answer."""
+        with self.service() as (base, out):
+            team, ids = self.world(base, listed=False)
+            ann, bob, carl, admin = team['ann'], team['bob'], team['carl'], team['admin']
+            for column in ('状态码', None):
+                status, body = self.confirm(bob, column)
+                self.assertEqual(status, 200, body)
+            self.ok(ann.post('/api/workspace/actions', self.ACTION))
+            shown = self.ok(bob.get('/api/workspace/actions/set%20amount'))
+            self.ok(bob.post('/api/workspace/actions/confirm', {'id': self.ACTION['name'], 'version': shown['version']}))
+            self.ok(admin.post('/api/workspace/types', SECOND))
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'order_line', 'visible_to': [ids['ann'], ids['bob']]}))
+            said = []
+            for listed, amount in ((False, '101.00'), (True, '102.00')):
+                if listed:
+                    self.listing(admin, 'order_line', people=[])
+                record = self.ok(bob.post('/api/workspace/actions/submit', {'action': self.ACTION['name'], 'key': {'订单号': 'A000'}, 'params': {'金额': amount}, 'reason': 'agreed'}))['record']
+                status, body = carl.post('/api/workspace/actions/decide', {'id': record, 'decision': 'approve'}, **EN)
+                said.append((status, body.get('state'), body.get('code')))
+            self.assertEqual(said[0], said[1])
+
     def test_a_refusal_names_no_dataset_kept_from_the_writer_and_reads_the_same_without_it(self):
         with self.service() as (base, out):
             self.db = FakeDb({'orders': (COLUMNS, orders()), 'secret': (['code', 'v'], [('S1', 'x'), ('S2', 'y')])})
@@ -387,6 +410,29 @@ class CaseDraftRightsTests(drafting.Case):
         self.assertEqual(said.get('code'), 'list', said)
         self.assertIn('Only Ann (owner), Bob and admins edit this type.', said['error'])
         self.assertEqual(model.calls, calls)   # refused before the model is asked
+        self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{name}'))['current_version'], 1)
+
+    def test_a_type_kept_from_the_drafter_reads_the_same_with_or_without_its_list(self):
+        """Review (agy) part 1, item 4: a type on the set that the drafter may not see must not show through its edit list (403, code list, "a type you may
+        not edit"). With or without a list, the drafter is told the same, and nothing is drafted (case_check._may refuses anyone a type list limits, first)."""
+        model = self.begin({'R1.1': [drafting.R11_POSITIVE]})
+        name = self.draft(['R1.1'])['set']['dataset']
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'drafted_case', 'name': 'Drafted case', 'dataset': name, 'key': ['id'],
+                                                       'properties': [{'column': 'id'}, {'column': 'purpose'}]}))
+        users = {u['username']: u['id'] for u in self.admin.get('/api/users')[1]['users']}
+        self.ok(self.admin.post('/api/workspace/permissions', {'type': 'drafted_case', 'visible_to': [users['ann']]}))
+        calls = model.calls
+        said = []
+        for listed in (False, True):
+            if listed:
+                version = self.ok(self.ann.get('/api/workspace/editors?kind=type&id=drafted_case'))['version']
+                self.ok(self.ann.post('/api/workspace/editors', {'kind': 'type', 'id': 'drafted_case', 'version': version, 'people': [users['bob']]}))
+            status, body = self.carl.post(drafting.DRAFT_URL, {'document': self.doc['id'], 'records': 'executed-records', 'clauses': ['R1.1']}, headers=drafting.EN)
+            said.append((status, body))
+        self.assertEqual(said[0], said[1])
+        self.assertNotIn('code', said[1][1])
+        self.assertNotIn('Drafted case', said[1][1].get('error', ''))
+        self.assertEqual(model.calls, calls)
         self.assertEqual(self.ok(self.ann.get(f'/api/workspace/datasets/{name}'))['current_version'], 1)
 
 
