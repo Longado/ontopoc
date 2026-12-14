@@ -59,7 +59,7 @@ from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import ENUM_PREFIX, TYPE_PREFIX, _content, _visible, element_row, enum_id, type_id
 from ontology_poc_generator.recognition import model_failure_text
-from ontology_poc_generator.type_access import hidden_values
+from ontology_poc_generator.type_access import dataset_hidden, hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
 
 AGENT = 'case_drafter'
@@ -1281,6 +1281,9 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     prompt_version = max(prompt_versions, default=PROMPT_VERSION)   # with figures sent in any call, the figures addition's version is named
     origin = f'{AGENT}:{prompt_version}:{model}'
     with lock or nullcontext():
+        _gate(conn, user)   # again under the lock: a type list, column rule or row rule set while the model answered holds (they are set under it)
+        if dataset_hidden(conn, _dataset_name(doc), user):
+            _refuse(f'没有叫“{_dataset_name(doc)}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset named "{_dataset_name(doc)}" to write to, and it cannot be created with this name', 409)
         conn.execute('BEGIN IMMEDIATE')   # the dataset version, the check run and the set are kept or taken back together: a failure part-way leaves none
         try:
             dataset, run, check = None, None, {'refused': True, 'reason': _both(lambda: tr('没有留下任何用例，没有核对', 'No case was kept, so nothing was checked'))}
