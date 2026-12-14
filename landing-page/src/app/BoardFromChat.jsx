@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { applyChatBoard, createBoard, proposeChatBoard, startChatBoard } from "./api.js";
 import { BoardCards } from "./BoardsPage.jsx";
-import { acceptPayload, editTilePayload, leftToDecide, markedTiles, proposalRows, proposePayload, refusedLines, saveBoardPayload, stateAfter, startPayload } from "./boardChatModel.js";
+import { acceptPayload, editTilePayload, leftToDecide, markedTiles, proposalRows, proposePayload, queryMarked, refusedLines, saveBoardPayload, stateAfter, startPayload, tileReads } from "./boardChatModel.js";
 import { useT } from "./i18n/index.js";
 
 /** "Make this a board" on an answer: the answer's query is the first tile; each turn asks the model for changes, shows each one, and applies it only when the person
@@ -70,7 +70,8 @@ export function BoardFromChat({ record }) {
             <input type="text" aria-label={t("boards.chat.caption", { name: tile.title })} defaultValue={tile.title} maxLength={40} disabled={busy} onBlur={(e) => edit(tile, e.target.value)} />
             {tile.model_written && <span className="bh-chip">{t("boards.chat.byAi")}</span>}
             {tile.query_text && <pre className="query-text">{tile.query_text}</pre>}
-            {!tile.unreadable && <p className="muted small">{t("boards.chat.reads", { reads: `${tile.sources.types.join(t("ask.sep"))}: ${tile.sources.properties.join(t("ask.sep"))}` })}</p>}
+            {tile.query_text && queryMarked(state) && <span className="bh-chip">{t("boards.chat.queryByAi")}</span>}
+            {tileReads(tile) && <p className="muted small">{t("boards.chat.reads", { reads: tileReads(tile) })}</p>}
           </li>
         ))}
       </ul>
@@ -88,6 +89,7 @@ export function BoardFromChat({ record }) {
               <li key={row.key}>
                 <p>{row.text}{row.byAi && <span className="bh-chip">{t("boards.chat.byAi")}</span>}</p>
                 {row.query && <pre className="query-text">{row.query}</pre>}
+                {row.query && row.queryByAi && <span className="bh-chip">{t("boards.chat.queryByAi")}</span>}
                 {row.reads && <p className="muted small">{t("boards.chat.reads", { reads: row.reads })}</p>}
                 <button className="primary" disabled={busy} onClick={() => accept(row)}>{t("boards.chat.accept")}</button>
                 <button className="plain" disabled={busy} onClick={() => setDecided([...decided, row.n])}>{t("boards.chat.skip")}</button>

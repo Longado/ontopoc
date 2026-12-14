@@ -155,6 +155,13 @@ ALLOWED: list[tuple[str, str, str, str]] = [
     ('http', r'(POST /api/workspace/dashboards(/(update|data))?|GET /api/workspace/dashboards(/\d+(/sources)?)?)',
      r'(dashboards\[\d+\]\.name|name|(spec\.)?components\[\d+\]\.title|sources\[\d+\]\.title|headline\.(text|grey\[\d+\]|waiting\[\d+\]|unavailable\[\d+\]))',
      "a saved board's name and captions: the person who saved a draft accepted what the model proposed by saving it, and a board is shown as its owner made it"),
+    # ...and exactly these fields of it: the queries a saved board's tiles read, and the values in their conditions (accepted with the change that put them there)
+    ('http', r'GET /api/workspace/dashboards/\d+/sources', r'sources\[\d+\]\.query_text',
+     "the query each tile of a saved board reads, as code wrote it from what the person accepted in the chat before saving"),
+    ('http', r'(POST /api/workspace/dashboards(/update)?|GET /api/workspace/dashboards/\d+)', r'spec\.components\[\d+\]\.query\.filters\[\d+\]\.value',
+     "a value in a saved board's tile condition: accepted with the change that put it there, then saved by the person (the save answers with the board as saved)"),
+    ('http', r'POST /api/workspace/dashboards/data', r'components\[\d+\]\.result\.query\.filters\[\d+\]\.value',
+     "the same value, in the saved board's tile as it is worked out when opened"),
 ]
 
 

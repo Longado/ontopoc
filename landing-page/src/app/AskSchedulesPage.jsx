@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createAskSchedule, deleteAskSchedule, getAskSchedule, getAskSchedules, pauseAskSchedule, resumeAskSchedule, subscribeAskSchedule, updateAskSchedule } from "./api.js";
 import { timeText } from "./format.js";
 import { t, useT } from "./i18n/index.js";
@@ -6,7 +6,7 @@ import { useAuth } from "./Auth.jsx";
 import { isAdmin } from "./authModel.js";
 import { capabilityOf, channelChoices, notSetUpText, ready } from "./readinessModel.js";
 import { channelText } from "./noticeModel.js";
-import { hrefFor } from "./routeModel.js";
+import { hrefFor, scheduleDrawerFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
 import { useLoad } from "./useLoad.js";
 import { useReadiness } from "./useReadiness.js";
@@ -133,7 +133,9 @@ function History({ id }) {
 export function AskSchedulesPage({ route }) {
   useT();
   const [state, reload] = useLoad(getAskSchedules, []);
-  const [editing, setEditing] = useState(route?.make ? "new" : null);   // "new" (for route.make) or the schedule being changed
+  const [editing, setEditing] = useState(scheduleDrawerFor(route));   // "new" (for route.make) or the schedule being changed
+  const makeKey = route?.make ? `${route.make.kind}:${route.make.id}` : "";
+  useEffect(() => { setEditing(scheduleDrawerFor(route)); }, [makeKey, route?.id]);   // the drawer follows the route, not only the first one
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const act = async (call) => {

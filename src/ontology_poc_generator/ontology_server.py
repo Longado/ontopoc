@@ -2684,8 +2684,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         calls = calls_here()
                         try:
                             body = board_chat.propose(conn, gateway, self.user, payload)
-                        except (QaRefused, DashboardRefused) as exc:
-                            if exc.status == 503 and calls_here() == calls:
+                        except (QaRefused, DashboardRefused, board_drafter.BoardDraftRefused) as exc:
+                            if (exc.status == 503 or isinstance(exc, board_drafter.BoardDraftRefused)) and calls_here() == calls:   # refused before the model was asked: not counted
                                 ask_budget.give_back(conn, self.user)
                             raise
                     else:

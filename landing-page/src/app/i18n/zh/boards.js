@@ -186,6 +186,7 @@ export default {
   "chat.ask": "提出改动",
   "chat.busy": "处理中…",
   "chat.byAi": "AI 写的",
+  "chat.queryByAi": "其中的取值可能是 AI 写的",
   "chat.marked": "AI 写的、你还没改过：{names}",
   "chat.proposals": "提出的改动",
   "chat.accept": "接受",

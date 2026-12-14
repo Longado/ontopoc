@@ -186,6 +186,7 @@ export default {
   "chat.ask": "Propose changes",
   "chat.busy": "Working…",
   "chat.byAi": "Written by AI",
+  "chat.queryByAi": "Values in it may be written by AI",
   "chat.marked": "Written by AI, not yet edited by you: {names}",
   "chat.proposals": "Proposed changes",
   "chat.accept": "Accept",
