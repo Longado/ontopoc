@@ -13,7 +13,15 @@ export const emptyForm = () => ({
   skills: ["ask_steps"],
   tools: [],   // refs '<server>:<tool>' of outside MCP tools (outsideModel); they need the skill ask_steps
   access: null,   // who may use it once confirmed: null for everyone eligible, else { people: [user ids], roles: [...] } (only an admin or its owner sets it)
+  presets: [],   // preset questions for the chat: [{ question, hint }]
+  follow_ups: false,   // the writer suggests what to ask next
+  row_cap: DEFAULT_ROW_CAP,   // rows one query of its chat returns
+  functions: [],   // published functions it grants: "name" (the version published last) or "name@N"
 });
+
+/** The rows one query returns when a profile says nothing (agent_profiles.DEFAULT_ROW_CAP), and the preset questions it may carry. */
+export const DEFAULT_ROW_CAP = 100;
+export const MOST_PRESETS = 10;
 
 /** The form of a profile as the service showed it (its scope as this person may see it). */
 export const formOf = (profile) => ({
@@ -23,7 +31,29 @@ export const formOf = (profile) => ({
   skills: [...(profile.skills ?? [])],
   tools: (profile.tools ?? []).map((x) => x.ref),
   access: profile.access ? { people: (profile.access.people ?? []).map((p) => p.id), roles: [...(profile.access.roles ?? [])] } : null,
+  presets: (profile.presets ?? []).map((p) => ({ question: p.question, hint: p.hint ?? "" })),
+  follow_ups: Boolean(profile.follow_ups),
+  row_cap: profile.row_cap ?? DEFAULT_ROW_CAP,
+  functions: [...(profile.functions ?? [])],
 });
+
+/** The presets as they are sent: trimmed, one with no question dropped. */
+export const cleanPresets = (list) => (list ?? []).map((p) => ({ question: p.question.trim(), hint: (p.hint ?? "").trim() })).filter((p) => p.question);
+
+/** The cap as a whole number, or NaN when the field holds anything else (the button stays off). */
+export const capValue = (text) => (/^\d+$/.test(String(text).trim()) ? Number(text) : Number.NaN);
+
+/** Whether the cap is one the service takes: a whole number from 1 to the most it says. */
+export const capOk = (value, most = 200) => Number.isInteger(value) && value >= 1 && value <= most;
+
+/** A grant as the form holds it ("name" or "name@N"): its function and the pinned version, or null for the version published last. */
+export const grantParts = (grant) => { const [name, version] = String(grant).split("@"); return { name, version: version ? Number(version) : null }; };
+
+/** `grants` with `name` set to `version` (null: the one published last), or taken out when `version` is undefined. */
+export function grantSet(grants, name, version) {
+  const rest = grants.filter((g) => grantParts(g).name !== name);
+  return version === undefined ? rest : [...rest, version === null ? name : `${name}@${version}`];
+}
 
 /** The roles an access list may name. */
 export const ACCESS_ROLES = ["viewer", "builder", "admin"];
@@ -62,6 +92,10 @@ export const profilePayload = (form) => ({
   english_name: form.english_name.trim(), name: form.name.trim(), instructions: form.instructions,
   scope: form.scope, style: { ...form.style, units: form.style.units.trim() }, skills: SKILLS.filter((s) => form.skills.includes(s)),
   ...((form.tools ?? []).length ? { tools: [...new Set(form.tools)] } : {}),
+  ...(cleanPresets(form.presets).length ? { presets: cleanPresets(form.presets) } : {}),
+  ...(form.follow_ups ? { follow_ups: true } : {}),
+  ...(form.row_cap !== DEFAULT_ROW_CAP ? { row_cap: form.row_cap } : {}),
+  ...((form.functions ?? []).length ? { functions: [...new Set(form.functions)] } : {}),
   ...(form.access ? { access: { people: [...new Set(form.access.people ?? [])], roles: ACCESS_ROLES.filter((r) => (form.access.roles ?? []).includes(r)) } } : {}),
 });
 
@@ -70,7 +104,9 @@ export const editPayload = (profile, form) => {
   const { english_name: _, ...rest } = profilePayload(form);
   const cleared = !(form.tools ?? []).length && (profile.tools ?? []).length > 0;   // every tool taken out: say so, or the service keeps them
   const opened = !form.access && profile.access != null;   // the list taken away: say so (null), or the service keeps it
-  return { id: profile.id, version: profile.version, ...rest, ...(cleared ? { tools: [] } : {}), ...(opened ? { access: null } : {}) };
+  const unfunctioned = !(form.functions ?? []).length && (profile.functions ?? []).length > 0;   // every grant taken out: say so, or the service keeps them
+  return { id: profile.id, version: profile.version, ...rest, presets: cleanPresets(form.presets), follow_ups: Boolean(form.follow_ups), row_cap: form.row_cap,   // an edit says all three: a setting taken back to its default is said too
+    ...(unfunctioned ? { functions: [] } : {}), ...(cleared ? { tools: [] } : {}), ...(opened ? { access: null } : {}) };
 };
 
 /** Characters left of the instructions (the service refuses more). */
@@ -128,3 +164,23 @@ export function accessText(profile) {
   const named = [...(a.people ?? []).map((p) => p.name), ...(a.roles ?? []).map((r) => t(`profiles.access.role.${r}`))];
   return named.length ? named.join(", ") : t("profiles.detail.accessOwner");
 }
+
+/** The preset questions the chat offers for the profile picked: [{ question, hint }], none for no profile. */
+export const presetsOf = (profiles, id) => (profiles ?? []).find((p) => p.id === id)?.presets ?? [];
+
+/** What goes in the box under a picked preset: its input hint, or "" once the text is no longer that question. */
+export const hintFor = (presets, text) => presets.find((p) => p.question === text)?.hint ?? "";
+
+/** The follow-up questions an answer offers (the profile's switch is on and the writer gave some; each is the model's, checked by code). */
+export const followUpsOf = (record) => (record?.follow_ups ?? []).map((f) => f.text).filter(Boolean);
+
+/** The line under an answer a function gave: which function and version, whether it was pinned, and how many rows of the total are shown. "" for any other answer. */
+export function functionLine(record) {
+  const f = record?.answer?.function;
+  if (!f) return "";
+  const line = t(f.pinned ? "profiles.function.linePinned" : "profiles.function.line", { name: f.name || f.id, version: f.version });
+  return f.cut_at ? `${line} · ${t("profiles.function.cut", { shown: f.shown, rows: f.rows, cap: f.cut_at })}` : line;
+}
+
+/** The functions a profile grants, each in words: "name (latest)" or "name (version N)". */
+export const grantsText = (profile) => (profile?.functions ?? []).map((g) => { const { name, version } = grantParts(g); return t(version ? "profiles.function.pinned" : "profiles.function.latest", { name, version }); });
