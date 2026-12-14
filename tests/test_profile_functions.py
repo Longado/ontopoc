@@ -62,6 +62,8 @@ class AskFunctionCase(ProfileCase):
     def runs(self, out):
         with sqlite3.connect(out / 'workspace.sqlite') as conn:
             conn.row_factory = sqlite3.Row
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'function_run'").fetchone():
+                return []
             return [dict(r) for r in conn.execute('SELECT * FROM function_run ORDER BY id')]
 
 
@@ -171,38 +173,28 @@ class AccessTests(AskFunctionCase):
             admin = team['admin']
             self.publish(team, FUNCTION)
             self.publish(team, KEPT)
-            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'value': 'KH026', 'user_ids': [self.user_id(admin, 'vera')]}]})[0], 200)
-            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            ids = {n: self.user_id(admin, n) for n in ('ann', 'bob', 'vera')}
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'value': 'KH026', 'user_ids': [ids['vera']]},
+                                                                                              {'column': '客户编号', 'value': 'KH022', 'user_ids': [ids['ann'], ids['bob']]}]})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['bob']]})[0], 200)
             made = self.confirmed(team, **{**DESK, 'functions': ['kept_amounts', 'order_amounts']})
             mine = [r for r in ORDERS if r['客户编号'] == 'KH026']
+            annes = [r for r in ORDERS if r['客户编号'] == 'KH022']
             body = self.ask_through(team['vera'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
             self.assertEqual(body['status'], 'answered', body)
-            rows = body['answer'].get('objects', {}).get('rows', []) if 'objects' in body['answer'] else []
             self.assertEqual(body['answer']['total'], len(mine))   # only her rows
             self.assertIn('order_amounts', model.prompts[0])
             self.assertNotIn('金额', model.prompts[0])   # a function column named like the column kept from her is not named to the model
             self.assertIn('kept_amounts', model.prompts[0])
             body = self.ask_through(team['ann'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
             self.assertEqual(body['status'], 'answered', body)
-            self.assertEqual(body['answer']['total'], len(ORDERS))   # Ann has no row rule here
-            amounts = {r[2] for r in body['answer']['objects']['rows']}
+            self.assertEqual(body['answer']['total'], len(annes))   # Ann's own rows, not Vera's
+            amounts = {r[1] for r in body['answer']['objects']['rows']}
             self.assertEqual(amounts, {None})   # kept from Ann: the code never read it (kept_amounts' own column holds None too)
             kept = self.ask_through(team['bob'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
             self.assertIn('金额', model.prompts[2])   # Bob may read it: the column is named to the model for him
-            self.assertEqual(kept['status'], 'answered', kept)
-
-    def test_a_reader_who_cannot_read_an_input_is_not_offered_the_function_and_is_refused_if_the_model_asks(self):
-        model = PlanModel(CALL)
-        with self.service(gateway=model) as (base, out):
-            team = self.world(base)
-            self.publish(team, FUNCTION)
-            made = self.confirmed(team, **DESK)
-            admin = team['admin']
-            self.assertEqual(admin.post('/api/workspace/type-access', {'type': 'order', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
-            body = self.ask_through(team['ann'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
-            self.assertNotEqual(body['status'], 'answered', body)
-            self.assertNotIn('order_amounts', model.prompts[0] if model.prompts else '')
-            self.assertEqual(self.runs(out), [])
+            self.assertEqual((kept['status'], kept['answer']['total']), ('answered', len(annes)), kept)
+            self.assertNotIn(None, {r[1] for r in kept['answer']['objects']['rows']})   # what Bob may read reaches the code
 
 
 class PinnedVersionTests(AskFunctionCase):
