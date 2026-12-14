@@ -49,6 +49,14 @@ class FormSettingsTests(LeakCase):
                 'a message too long': {**FORM, 'success_message': 'x' * 201},
                 'not an object': ['groups'],
                 'an unknown setting': {**FORM, 'colour': 'red'},
+                'groups that are false': {**FORM, 'groups': False},
+                'groups that are an object': {**FORM, 'groups': {}},
+                'columns that are 0': {**FORM, 'groups': [{'title': 'X', 'columns': 0}]},
+                'extra that is an empty string': {**FORM, 'extra': ''},
+                'open as text': {**FORM, 'groups': [{'title': 'X', 'columns': ['amount'], 'open': 'false'}]},
+                'required as a number': {**FORM, 'extra': [{'label': 'T', 'required': 1}]},
+                'a carriage return': {**FORM, 'submit_label': 'a\rb'},
+                'a carriage return in a message': {**FORM, 'success_message': 'a\rb'},
             }
             for what, form in bad.items():
                 status, body = team['ann'].post('/api/workspace/actions', {**SET_AMOUNT, 'name': 'Bad one', 'form': form}, **EN)
@@ -80,6 +88,23 @@ class FormSettingsTests(LeakCase):
             self.assertIn('the form settings', body['reset'])
             changed = ann.get('/api/workspace/actions/' + quote(WITH_FORM['name']), **EN)[1]
             self.assertEqual((changed['state'], changed['form']['submit_label']), ('checked', 'Fix price'))
+
+    def test_the_settings_can_be_cleared_and_an_omitting_caller_keeps_them_checked(self):
+        with self.service() as (base, out):
+            team = self.world(base)
+            shown = self.put(team, {**WITH_FORM, 'properties': ['amount', 'status']})
+            ann = team['ann']
+            url = '/api/workspace/actions/' + quote(WITH_FORM['name'])
+            base_update = {**WITH_FORM, 'properties': ['amount', 'status'], 'id': WITH_FORM['name'], 'version': shown['version']}
+            # a caller that omits the settings while dropping the grouped property is refused, whatever is on file
+            gone = {k: v for k, v in base_update.items() if k != 'form'}
+            status, body = ann.post('/api/workspace/actions/update', {**gone, 'properties': ['status']}, **EN)
+            self.assertEqual(status, 400, body)
+            # the page sends {} to clear them: they are gone and the action goes back to waiting
+            status, body = ann.post('/api/workspace/actions/update', {**base_update, 'properties': ['status'], 'form': {}}, **EN)
+            self.assertEqual(status, 200, body)
+            self.assertIn('the form settings', body['reset'])
+            self.assertEqual(ann.get(url, **EN)[1]['form'], {})
 
 
 if __name__ == '__main__':
