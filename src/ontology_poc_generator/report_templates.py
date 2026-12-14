@@ -70,7 +70,7 @@ def _may_open(user: dict | None, record: dict) -> bool:
 
 def _found(conn, user: dict | None, given) -> dict:
     row = conn.execute(f'SELECT {COLUMNS} FROM report_template WHERE id = ?', (given,)).fetchone() \
-        if has_schema(conn) and isinstance(given, int) and not isinstance(given, bool) else None
+        if has_schema(conn) and isinstance(given, int) and not isinstance(given, bool) and -2 ** 63 <= given < 2 ** 63 else None
     record = _record(row) if row else None
     if record is None or not _may_open(user, record):
         raise DashboardRefused(tr('没有这个报告模板', 'There is no such report template'), 404)
@@ -145,17 +145,27 @@ def _dimensions(raw) -> dict:
     return out
 
 
+def _forms(section: dict) -> tuple[str, str]:
+    """The question as the model is asked it, in each language: the person's words, then the dimensions in code's words."""
+    d = section.get('dimensions') or {}
+    out = []
+    for zh in (True, False):
+        pick = (lambda a, b: a) if zh else (lambda a, b: b)
+        text = section['question']
+        if d.get('group_by'):
+            text += pick(f'；按“{d["group_by"]}”分组', f'; grouped by "{d["group_by"]}"')
+        if d.get('period'):
+            p = d['period']
+            text += pick(f'；期间：“{p["field"]}”从 {p["from"]} 到 {p["to"]}', f'; period: "{p["field"]}" from {p["from"]} to {p["to"]}')
+        for f in d.get('filters') or []:
+            text += pick(f'；只看“{f["field"]}”是“{f["value"]}”', f'; only where "{f["field"]}" is "{f["value"]}"')
+        out.append(text)
+    return out[0], out[1]
+
+
 def _asked(section: dict) -> str:
-    """The question as the model is asked it: the person's words, then the dimensions in code's words."""
-    d, text = section.get('dimensions') or {}, section['question']
-    if d.get('group_by'):
-        text += tr(f'；按“{d["group_by"]}”分组', f'; grouped by "{d["group_by"]}"')
-    if d.get('period'):
-        p = d['period']
-        text += tr(f'；期间：“{p["field"]}”从 {p["from"]} 到 {p["to"]}', f'; period: "{p["field"]}" from {p["from"]} to {p["to"]}')
-    for f in d.get('filters') or []:
-        text += tr(f'；只看“{f["field"]}”是“{f["value"]}”', f'; only where "{f["field"]}" is "{f["value"]}"')
-    return text
+    """The question in the language being spoken now. Its length is checked in both (_sections), so what was saved in one language is asked in the other."""
+    return _forms(section)[0 if tr('zh', 'en') == 'zh' else 1]
 
 
 def _sections(raw) -> list[dict]:
@@ -182,7 +192,7 @@ def _sections(raw) -> list[dict]:
             continue
         question = _line(s['question'], tr(f'“{heading}”的问题', f'The question of "{heading}"'), MAX_QUESTION)
         section = {'id': f's{i}', 'heading': heading, 'question': question, 'dimensions': _dimensions(s.get('dimensions'))}
-        if len(_asked(section)) > MAX_QUESTION:
+        if max(len(f) for f in _forms(section)) > MAX_QUESTION:
             raise DashboardRefused(tr(f'“{heading}”：问题加上维度超过 {MAX_QUESTION} 个字', f'"{heading}": the question with its dimensions is over {MAX_QUESTION} characters'))
         out.append(section)
     return out
@@ -287,6 +297,31 @@ def _read(conn, user: dict | None, texts, names=()) -> dict:
 NOTHING = {'types': [], 'properties': [], 'query_text': None}
 
 
+def _kept_names(conn, user: dict | None) -> list[str]:
+    """What this person may not read, by name: the names of the types kept from them and the columns kept from them on the types they may read."""
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row
+    from ontology_poc_generator.type_access import hidden_columns
+    names = []
+    for (element_id,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
+        if not wq._may_see(conn, user, element_id):
+            row = element_row(conn, element_id)
+            content = _content(row) if row else {}
+            names += [content.get('name'), content.get('english_name')]
+        else:
+            names += list(hidden_columns(conn, element_id, user))
+    return [n for n in names if isinstance(n, str) and n]
+
+
+def _names_kept(section: dict, kept: list[str]) -> bool:
+    """Whether the author's own words for this section (its question and dimensions) name something kept from the reader."""
+    from ontology_poc_generator.convention_sections import _mentions
+    d = section.get('dimensions') or {}
+    parts = [section['question'], d.get('group_by') or '', (d.get('period') or {}).get('field') or '', *(x for f in d.get('filters') or [] for x in (f['field'], f['value']))]
+    text = ' '.join(parts).lower().replace('_', ' ')
+    return any(_mentions(text, n) for n in kept)
+
+
 def _query_section(conn, user: dict | None, s: dict) -> dict:
     spec = {'components': [{'id': s['id'], 'title': s['heading'], 'text': s['query'], 'chart': {'kind': 'query'}}], 'filters': [], 'params': []}
     got = dashboards.evaluate(conn, user, spec, {}, {}, author=False)[0]
@@ -297,10 +332,12 @@ def _query_section(conn, user: dict | None, s: dict) -> dict:
     return {**base, 'status': 'answered' if facts else 'no_answer', 'facts': facts, 'sources': {**_read(conn, user, [s['query']]), 'query_model_written': False}}
 
 
-def _question_section(conn, gateway, user: dict | None, s: dict) -> dict:
+def _question_section(conn, gateway, user: dict | None, s: dict, editor: bool, kept: list[str]) -> dict:
     from ontology_poc_generator import workspace_questions as wq
-    base = {'id': s['id'], 'heading': s['heading'], 'kind': 'question', 'question': s['question']}
+    base = {'id': s['id'], 'heading': s['heading'], 'kind': 'question', **({'question': s['question']} if editor else {})}   # a reader is given the heading and the answer, not what the author wrote
     failed = {**base, 'status': 'failed', 'facts': [], 'sources': NOTHING}
+    if _names_kept(s, kept):   # the author's words name a type or column kept from this reader: not asked, and not said why
+        return {**base, 'status': 'closed', 'facts': [], 'sources': NOTHING}
     try:
         if wq.model_missing(gateway):
             return failed
@@ -324,5 +361,7 @@ def _question_section(conn, gateway, user: dict | None, s: dict) -> dict:
 def run(conn, gateway, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/report-templates/run {id}: the report for this person, each section answered under their own access, with what each read."""
     record = _found(conn, user, payload.get('id'))
-    sections = [_query_section(conn, user, s) if 'query' in s else _question_section(conn, gateway, user, s) for s in record['spec']['sections']]
+    editor = _may_edit(user, record)
+    kept = _kept_names(conn, user) if any('question' in s for s in record['spec']['sections']) else []
+    sections = [_query_section(conn, user, s) if 'query' in s else _question_section(conn, gateway, user, s, editor, kept) for s in record['spec']['sections']]
     return {'template': {'id': record['id'], 'name': record['name'], 'version': record['version']}, 'read_at': _now(), 'sections': sections}

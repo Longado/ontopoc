@@ -24,7 +24,8 @@ K1, B = 1.5, 0.75
 VERSION = 'skill_sections.v1'   # added to the prompt version when a skill was cut
 
 _HEADING = re.compile(r'^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$')
-_FENCE = re.compile(r'^\s*(```|~~~)')
+_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')   # a fence opens on three or more of one character; a backtick fence's own line holds no backtick after it
+_CLOSE = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*$')
 _STOP = frozenset('a an and are as at be by do does for from how in is it many much of on or the to was were what when where which who why with'.split())
 
 
@@ -49,11 +50,20 @@ def split(path: str, text: str) -> list[dict]:
         if text and not (state['heading'] and text == state['lines'][0].strip()):
             sections.extend({'path': path, 'heading': state['heading'], 'text': text[i:i + SECTION_CHARS]} for i in range(0, len(text), SECTION_CHARS))
 
-    fenced = False
+    fence = None   # (character, length) of the open fence
     for line in _body(text).split('\n'):
-        if _FENCE.match(line):
-            fenced = not fenced
-        found = None if fenced else _HEADING.match(line)
+        if fence:
+            closing = _CLOSE.match(line)
+            if closing and closing.group(1)[0] == fence[0] and len(closing.group(1)) >= fence[1]:
+                fence = None
+            state['lines'].append(line)
+            continue
+        opening = _OPEN.match(line)
+        if opening and not (opening.group(1)[0] == '`' and '`' in opening.group(2)):
+            fence = (opening.group(1)[0], len(opening.group(1)))
+            state['lines'].append(line)
+            continue
+        found = _HEADING.match(line)
         if found:
             close()
             state['heading'], state['lines'] = found.group(2).strip(), [line]
@@ -74,17 +84,34 @@ def _words(text: str) -> list[str]:
     return out
 
 
+def _mentions(question: str, name: str) -> bool:
+    """Whether the question names this: a Chinese name anywhere in it, any other name only as a whole word (an underscore reads as a space on both sides), so
+    a short name such as `id` is not found inside `valid`."""
+    name = name.lower().replace('_', ' ').strip()
+    if not name:
+        return False
+    if re.search(r'[\u4e00-\u9fff]', name):
+        return name in question
+    return re.search(rf'(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])', question) is not None
+
+
 def terms(question: str, sc: dict) -> list[str]:
     """The query's words: the question's, and for each type or property of the scope the question mentions (by either name) the words of both its names."""
-    folded = question.lower()
+    folded = question.lower().replace('_', ' ')
     names = []
     for key, entry in (sc.get('types') or {}).items():
         content = entry['content']
-        for pair in [(content.get('name'), key)] + [(p.get('name') or p.get('column'), p.get('column')) for p in content.get('properties') or []]:
+        for pair in [(content.get('name'), key)] + [(p.get('name'), p.get('column')) for p in content.get('properties') or []]:
             pair = [n for n in dict.fromkeys(pair) if isinstance(n, str) and n]
-            if any(n.lower() in folded for n in pair):
+            if any(_mentions(folded, n) for n in pair):
                 names += pair
     return [*_words(question), *(w for n in names for w in _words(n.replace('_', ' ')))]
+
+
+def cites(skill: str, sections: list[dict]) -> list[dict]:
+    """The citations of these sections: each (file, heading) once, however many chunks of it went in."""
+    seen = dict.fromkeys((s['path'], s['heading']) for s in sections)
+    return [{'skill': skill, 'file': path, 'heading': heading} for path, heading in seen]
 
 
 def select(sections: list[dict], query: list[str], cap: int = MAX_CHARS) -> list[dict]:
@@ -131,7 +158,7 @@ def retrieved(profile: dict, question: str, sc: dict) -> dict:
             continue
         cut = True
         picked = select([s for f in skill['files'] for s in split(f['path'], f['text'])], query)
-        cited += [{'skill': skill['name'], 'file': s['path'], 'heading': s['heading']} for s in picked]
+        cited += cites(skill['name'], picked)
         if picked:
             shown.append({**skill, 'files': [{'path': s['path'], 'text': s['text']} for s in picked]})
     version = f'{profile["prompt_version"]}+{VERSION}' if cut else profile['prompt_version']

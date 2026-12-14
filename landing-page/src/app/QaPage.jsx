@@ -285,7 +285,7 @@ export function Basis({ record, onEdit }) {
           </>
         )}
         {profileLine(record.profile) && <><dt>{t("profiles.answer.title")}</dt><dd>{profileLine(record.profile)}{linkLine(record.link) && <span className="muted small block">{linkLine(record.link)}</span>}</dd></>}
-        {citedLines(record.profile).length > 0 && <><dt>{t("reports.cited.title")}</dt><dd>{citedLines(record.profile).map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
+        {citedLines(record.profile).length > 0 && <><dt>{t("reports.cited.title")}</dt><dd>{citedLines(record.profile).map((line, i) => <span className="block" key={`${i}:${line}`}>{line}</span>)}</dd></>}
         {read.length > 0 && <><dt>{t("ask.basis.read")}</dt><dd>{read.map((line) => <span className="block" key={line}>{line}</span>)}</dd></>}
         {record.limited_by_rule?.length > 0 && (
           <>

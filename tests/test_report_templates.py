@@ -230,8 +230,11 @@ class ReviewTests(ReportCase):
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann'], users['bob']]})[0], 200)
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [users['ann'], users['bob']]})[0], 200)
             hers = self.run_report(vera, made)
-            self.assertEqual([s['status'] for s in hers['sections']], ['closed', 'answered', 'closed'])
-            self.assertEqual(len(model.requests), 1)   # only the section that names nothing kept from her asked the model
+            self.assertEqual([s['status'] for s in hers['sections']], ['closed', 'no_answer', 'closed'])   # the plan sums a column she may not read: no answer
+            asked = json.dumps(model.requests, ensure_ascii=False)   # only the section that names nothing kept from her went to the model
+            self.assertIn('订单有多少', asked)
+            self.assertNotIn('售后工单有多少', asked)
+            self.assertNotIn(AMOUNT_QUESTION, asked)
             shown = json.dumps(hers, ensure_ascii=False)
             for word in ('金额', '售后工单', 'group_by', 'dimensions'):
                 self.assertNotIn(word, shown)
@@ -242,8 +245,8 @@ class ReviewTests(ReportCase):
     def test_the_length_check_holds_in_either_language(self):
         from ontology_poc_generator import report_templates as rt
         from ontology_poc_generator.workspace_questions import MAX_QUESTION
-        dims = {'group_by': 'g' * 60, 'period': {'field': 'f' * 60, 'from': '2026-01-01', 'to': '2026-03-31'}, 'filters': [{'field': 'a' * 60, 'value': 'b' * 100}] * 4}
-        for length in range(MAX_QUESTION - 100, 1, -1):
+        dims = {'group_by': 'g' * 20, 'period': {'field': 'f' * 20, 'from': '2026-01-01', 'to': '2026-03-31'}, 'filters': [{'field': 'a' * 20, 'value': 'b' * 20}] * 3}
+        for length in range(MAX_QUESTION, 1, -1):
             zh, en = rt._forms({'question': 'q' * length, 'dimensions': dims})
             if len(zh) <= MAX_QUESTION < len(en):
                 break
@@ -253,7 +256,7 @@ class ReviewTests(ReportCase):
             team, users = self.team(base)
             ann = team['ann']
             for lang in ('zh', 'en'):
-                headers = {'headers': {'Accept-Language': lang}, 'origin': None}
+                headers = {'headers': {'Accept-Language': lang}}
                 status, body = ann.post(URL, template(sections=[{'heading': 'Long', 'question': 'q' * length, 'dimensions': dims}]), **headers)
                 self.assertEqual(status, 400, (lang, body))
 
