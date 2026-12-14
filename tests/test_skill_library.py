@@ -483,7 +483,15 @@ class StageFourReviewTests(SkillCase):
             self.assertNotIn('script', shown)
             self.assertFalse([i for i in self.ok(bob.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run'])   # a request for what he may not see is not his to read or decide
             self.ok(bob.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 404)
-            self.assertNotIn('script', next(r for r in self.ok(bob.get(f'{URL}/runs'))['runs'] if r['id'] == number))
+            self.assertEqual(self.ok(bob.get(f'{URL}/runs'))['runs'], [])   # as if the type were not there: no run, not its reason either
+            self.ok(bob.get(f'{URL}/runs/{number}'), 404)
+            mine = self.ok(ann.get(f'{URL}/runs/{number}'))   # the one who asked still reads their own
+            self.assertEqual(mine['id'], number)
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'bob')]}))   # ann loses sight of it later
+            later = self.ok(ann.get(f'{URL}/runs/{number}'))
+            self.assertNotIn('script', later)
+            self.assertEqual(later['inputs'], [])
+            self.assertNotIn('output', later)
 
     def test_a_merged_profile_keeps_the_library_skill_and_cuts_the_imported_one_to_the_question(self):
         from tests.test_convention_sections import BIG
@@ -503,3 +511,27 @@ class StageFourReviewTests(SkillCase):
             self.assertIn('Motor products are sold in pairs', prompt)   # the relevant section of the imported one
             self.assertNotIn('Shipping fees are never refunded', prompt)
             self.assertEqual(body['profile']['cited'][0]['skill'], 'desk-rules')
+
+
+class ReviewTwoTests(SkillCase):
+    def test_may_use_is_read_from_the_confirmed_content_not_the_draft(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            published = self.publish(bob, self.make(ann))
+            self.edit(ann, published, use={'people': [self.user_id(team['admin'], 'ann')], 'roles': []})   # a draft that leaves Bob out: not yet in force
+            self.assertIs(self.ok(bob.get(f'{URL}/order-desk-tone'))['may_use'], True)
+
+    def test_a_token_is_refused_on_update_and_run_of_a_published_allowed_skill_by_its_owner(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            published = self.publish(bob, self.make(ann, script=SCRIPT, policy='allowed'))   # nothing but the token rule can refuse Ann here
+            made = self.ok(admin.post('/api/users/tokens', {'user_id': self.user_id(admin, 'ann'), 'label': 'agent', 'scope': 'all'}))
+            token = {'headers': {'Authorization': f'Bearer {made["token"]}'}, 'origin': None}
+            self.assertEqual(self.ok(ann.post(f'{URL}/update', {'id': 'order-desk-tone', 'version': published['version'], 'files': [{'path': 'SKILL.md', 'text': TONE_V2}]}))['id'], 'order-desk-tone')   # as a person she may
+            current = self.ok(ann.get(f'{URL}/order-desk-tone'))
+            for path, body in ((f'{URL}/update', {'id': 'order-desk-tone', 'version': current['version'], 'files': [{'path': 'SKILL.md', 'text': TONE_V2}]}),
+                               (f'{URL}/run', {'skill': 'order-desk-tone'})):
+                status, answer = ann.post(path, body, **token)
+                self.assertEqual((status, answer.get('needs_person')), (403, True), path)

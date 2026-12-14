@@ -442,7 +442,7 @@ def view(conn, user: dict | None, row: dict) -> dict:
                                         'policy': out_pub['content']['policy'], 'has_script': 'script' in out_pub['content']}
     out = {'id': public_id(content), 'name': content['name'], 'description': shown['description'], 'scope': content['scope'], 'outside': True,
            'state': 'personal' if personal else row['state'], 'version': row['version'], 'files': _files_view(shown['files']), 'policy': shown['policy'],
-           'has_script': 'script' in shown, 'published': pub, 'may_use': may_use(conn, row, user, shown), 'proposed_by': row['proposed_by']}
+           'has_script': 'script' in shown, 'published': pub, 'may_use': may_use(conn, row, user, out_pub['content'] if out_pub else shown), 'proposed_by': row['proposed_by']}
     if (person or personal) and 'script' in shown and _inputs_visible(conn, user, shown['script']):   # its code and inputs only for who may see all it reads
         out['script'] = shown['script']
     if personal:
@@ -608,7 +608,10 @@ def _record_view(conn, rec: dict, user: dict | None, with_output: bool = False) 
            'script_sha256': rec['script_sha256'], 'error': rec['error'], 'model_calls': 0, 'outside_text': True, 'inputs': json.loads(rec['inputs_json']) if rec['inputs_json'] else []}
     if rec['state'] in ('waiting', 'approved') and _inputs_visible(conn, user, json.loads(rec['script_json'])):
         out['script'] = json.loads(rec['script_json'])
-    if with_output and mine:
+    seen = _inputs_visible(conn, user, json.loads(rec['script_json']))
+    if not seen:
+        out['inputs'] = []   # the requester's own run, after they lost sight of an input: no inputs, no output
+    if with_output and mine and seen:
         out['output'] = _output_view(rec)
     return out
 
@@ -758,14 +761,19 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         return {'record': _record_view(conn, _record(conn, rec['id']), user)}
 
 
-def _seen_record(rec: dict, user: dict | None) -> bool:
-    """A run record is its requester's. A builder at the page also reads one of a space skill that waits for a decision (what they decide on), an admin every one of
-    a space skill. A personal skill's runs are its owner's alone, an admin's too not."""
+def _seen_record(conn, rec: dict, user: dict | None) -> bool:
+    """A run record is its requester's. A builder at the page also reads one of a space skill that waits for a decision, an admin every one of a space skill: but only
+    someone who may see everything the script reads, so that, as with a type that is not there, no run and no reason of it shows. A personal skill's runs are its
+    owner's alone, an admin's too."""
     if rec['scope'] == 'personal':
         return rec['requester_user_id'] == _me(user)
+    if rec['requester_user_id'] is not None and rec['requester_user_id'] == _me(user):
+        return True
+    if not _inputs_visible(conn, user, json.loads(rec['script_json'])):
+        return False
     if user is None or user.get('role') == 'admin':
         return True
-    return rec['requester_user_id'] == _me(user) or (_builder(user) and not _token(user) and rec['state'] in ('waiting', 'approved', 'rejected'))
+    return _builder(user) and not _token(user) and rec['state'] in ('waiting', 'approved', 'rejected')
 
 
 def runs(conn, user: dict | None) -> dict:
@@ -777,7 +785,7 @@ def runs(conn, user: dict | None) -> dict:
     out = []
     for r in found:
         rec = dict(zip(names, r))
-        if _seen_record(rec, user):
+        if _seen_record(conn, rec, user):
             out.append(_record_view(conn, rec, user))
         if len(out) >= RUNS_LISTED:
             break
@@ -791,7 +799,7 @@ def run_record(conn, user: dict | None, given) -> dict:
     except (TypeError, ValueError):
         number = None
     rec = _record(conn, number)
-    if rec is None or not _seen_record(rec, user):
+    if rec is None or not _seen_record(conn, rec, user):
         _refuse('没有这条运行记录', 'There is no such run record', 404)
     return {**_record_view(conn, rec, user, with_output=True)}
 
