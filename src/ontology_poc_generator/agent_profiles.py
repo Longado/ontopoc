@@ -636,12 +636,12 @@ def narrow(sc: dict, content: dict) -> dict:
 _LANGUAGE_WORDS = {'': 'the language the rules above set', 'zh': 'Chinese', 'en': 'English'}
 
 
-def prompt_block(content: dict) -> str:
+def prompt_block(content: dict, skills: list | None = None) -> str:
     """The block the question writer's prompt gains, after every system rule: what it is and that it cannot change a rule (fixed words), then everything the
     team chose or wrote (the style and the instructions) between two marker lines, which none of it can hold (_plain). Nothing a person wrote comes before them.
-    Then, for each imported skill, its own block (_skill_block); a profile without one gets the team's block alone, byte for byte as before."""
+    Then, for each imported skill, its own block (_skill_block; `skills` gives the ones to show, with the sections of a large one that bear on a question: convention_sections); a profile without one gets the team's block alone, byte for byte as before."""
     style = content['style']
-    return _team_block(style, content) + ''.join(_skill_block(s) for s in content.get('imported') or []) + (FOLLOW_UP_BLOCK if follow_ups_of(content) else '')
+    return _team_block(style, content) + ''.join(_skill_block(s) for s in (content.get('imported') or [] if skills is None else skills)) + (FOLLOW_UP_BLOCK if follow_ups_of(content) else '')
 
 
 FOLLOW_UP_BLOCK = ('\n\nFOLLOW-UP SUGGESTIONS\n'

@@ -15,8 +15,8 @@ from tests.test_skill_import import SKILLS, SkillCase, folder
 
 MOTOR = ('## Motor products\n\nWhen a question is about 电机类产品 and the 客户 who bought them, count each customer once and name the product category first. '
          + 'Motor products are sold in pairs, so say 客户 and 产品 counts apart. ' * 12)
-REFUND = ('## Refund desk\n\nA refund request is answered with the ticket number and the day it was received. Shipping fees are never refunded, and a parcel '
-          'lost in transit is replaced at once. ' * 12)
+REFUND = ('## Refund desk\n\nA refund request is answered with the request number and the day it was received. Shipping fees are never refunded, and a parcel '
+          'lost in transit is replaced at once. ' * 8)
 TONE = ('## Tone\n\nWrite two plain sentences. Never use exclamation marks. Say amounts with the currency code after the number. ' * 12)
 NOHEAD = 'plain words without any heading. ' * 120
 BIG = f'---\nname: desk-rules\ndescription: Rules of the desk.\n---\n\n# Desk rules\n\n{MOTOR}\n\n{REFUND}\n\n{TONE}\n'

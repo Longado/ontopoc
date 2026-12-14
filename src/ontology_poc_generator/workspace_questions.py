@@ -2110,6 +2110,9 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     sc = scope(conn, user)
     if chosen is not None:   # the asker's own scope, cut to the profile's: never more than they may see
         sc = agent_profiles.narrow(sc, chosen['content'])
+        if chosen['content'].get('imported'):   # an imported skill too large to send whole: the sections that bear on this question, cited (convention_sections)
+            from ontology_poc_generator import convention_sections
+            chosen = convention_sections.retrieved(chosen, question, sc)
     actions = action_drafts.told(conn, user, sc) if writes == 'json' and chosen is None else []   # the confirmed actions this person may submit: none (or a profile, which has no such skill), and asking is as it was
     blockers = _blockers(conn, user, question) or (action_drafts.blockers(conn, user, question) if actions else [])
     # no confirmed type in scope: a confirmed document may still answer (its quotes checked by code, document_answers); only a question its passages may
