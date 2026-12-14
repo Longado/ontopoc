@@ -343,6 +343,49 @@ class ReviewTests(ScheduleCase):
                 for person in (ann, vera):
                     self.assertEqual(len(self.notices(person)), 2)
 
+    def test_a_workspace_without_the_read_table_still_runs_deletes_and_lists(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, question = self.world(base)
+            ann = team['ann']
+            first = self.make(ann, question)
+            second = self.make(ann, question, name='Second')
+            conn = self.db(out)   # a workspace made before the table that keeps what a push read
+            conn.execute('DROP TABLE IF EXISTS ask_schedule_read')
+            conn.commit()
+            self.assertEqual(self.notices(ann), [])   # the bell does not crash
+            self.assertEqual(ann.post(f'{URL}/delete', {'id': first['id']})[0], 200)
+            self.run_at(BASE + timedelta(hours=1, minutes=1))   # a run makes the table, and its notice reads
+            self.assertEqual(len(self.notices(ann)), 1)
+            self.assertEqual(ann.post(f'{URL}/delete', {'id': second['id']})[0], 200)
+
+    def test_a_board_push_records_the_types_a_grouping_through_a_relation_reaches(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann = team['ann']
+            tile = {'id': 'g', 'title': 'By city', 'query': {'type': 'order'}, 'chart': {'kind': 'bar', 'fn': 'count', 'group': 'via:order_customer:城市'}}
+            board, _ = self.board(ann, [tile])
+            self.make(ann, board['id'], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            conn = self.db(out)
+            (reads,) = conn.execute('SELECT reads_json FROM ask_schedule_read').fetchall()
+            self.assertEqual(sorted(json.loads(reads[0])['types']), ['customer', 'order'])
+
+    def test_a_board_edited_in_place_keeps_no_old_notice(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann = team['ann']
+            board, spec = self.board(ann, self.TILES)
+            self.make(ann, board['id'], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(len(self.notices(ann)), 1)
+            changed = [{**self.TILES[0], 'chart': {'kind': 'number', 'fn': 'count'}}, self.TILES[1]]   # the same ids, a different number
+            status, body = ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': 'Two tiles', 'spec': {**spec, 'components': changed}, 'scope': 'everyone', 'version': board['version']})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.notices(ann), [])
+
     def test_an_admin_cannot_schedule_what_is_not_there_and_a_disabled_subscriber_can_be_removed(self):
         model = PlanModel(CHAIN)
         with self.service(gateway=model) as (base, out):
