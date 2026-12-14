@@ -5,6 +5,7 @@ on or off, and the cap cuts a list and the groups of a query.
 
 Walked through the real service with a model that writes the reply it is told to write (tests.test_ask_in_steps.PlanModel), on the invented planted workspace."""
 import json
+import sqlite3
 
 from ontology_poc_generator import agent_profiles
 from tests.test_access import Client
@@ -112,6 +113,24 @@ class FollowUpTests(ProfileCase):
             for gone in ('看看 金额 的合计', 'Show TICKET counts', 'Count Ticket', '售后工单有几张？', '看看问题类型'):
                 self.assertNotIn(gone, texts)
             self.assertIn('看看交付天数', texts)
+
+    def test_a_name_visible_in_scope_is_kept_and_other_names_of_hidden_things_are_dropped(self):
+        said = ['按订单号列出订单', '看看交付天数', 'Show Support Case counts', '看看 Issue Kind', '看看订单总额', 'Amount by day']
+        model = PlanModel({**LIST_ORDERS, 'follow_ups': said})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                for element, edit in (('objtype:ticket', lambda c: (c.update(other_names=['Support case']), [p.update(other_names=['Issue kind']) for p in c['properties'] if p['column'] == '问题类型'])),
+                                      ('objtype:order', lambda c: [p.update(name='订单总额', other_names=['Amount']) for p in c['properties'] if p['column'] == '金额'])):
+                    content = json.loads(conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (element,)).fetchone()[0])
+                    edit(content)
+                    conn.execute('UPDATE element_state SET content_json = ? WHERE element_id = ?', (json.dumps(content, ensure_ascii=False), element))
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            made = self.confirmed(team, follow_ups=True)
+            body = self.ask_through(team['ann'], made['id'], '列出订单')[1]
+            self.assertEqual(body['status'], 'answered', body)
+            self.assertEqual([f['text'] for f in body['follow_ups']], ['按订单号列出订单', '看看交付天数'])   # 订单号 is order's own key, whatever ticket also has
 
     def test_a_refused_or_unanswered_question_shows_no_follow_ups(self):
         model = PlanModel({'reasoning': '写不出', 'steps': [], 'missing': 'ontology', 'follow_ups': ['看看交付天数']})
