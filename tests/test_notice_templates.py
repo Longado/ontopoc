@@ -69,7 +69,7 @@ class SavingTests(TemplateCase):
             self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
             for bad in ({**TEMPLATE, 'body': 'Hi {{nobody}}'}, {**TEMPLATE, 'subject': '{{金额'}, {**TEMPLATE, 'body': 'x }} y'}, {**TEMPLATE, 'subject': ''},
                         {**TEMPLATE, 'subject': 'S' * 201}, {**TEMPLATE, 'body': 'b' * 4001}, {**TEMPLATE, 'link': {'label': ''}}, {**TEMPLATE, 'link': {'label': 'L' * 41}},
-                        {**TEMPLATE, 'body': '{{ }}'}, {**TEMPLATE, 'extra': 1}, 'text'):
+                        {**TEMPLATE, 'body': '{{ }}'}, {**TEMPLATE, 'subject': 'S {{订单号', 'body': '}} x'}, {**TEMPLATE, 'extra': 1}, 'text'):
                 status, body = self.template(ann, bad)
                 self.assertEqual(status, 400, (bad, body))
             self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)   # refused: nothing changed
@@ -428,7 +428,7 @@ class RevokedAndOldTests(TemplateCase):
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['bob'], ids['vera']]})[0], 200)
             # the text inserts 金额, kept from Bob (and not in any condition): he is offered nothing and may resend nothing, though Vera may read it
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
-            self.assertEqual(self.runs(bob)[0].get('deliveries', []), [])
+            self.assertEqual(self.runs(bob), [])   # the run's only e-mail says what he may not read: no run for him
             self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
             self.assertTrue(self.runs(ann)[0]['deliveries'][0]['can_resend'])
 

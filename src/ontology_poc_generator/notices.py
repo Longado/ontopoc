@@ -664,6 +664,13 @@ def _unseen(conn, run_id: int, user: dict | None) -> set[int]:
     return {i for i, c in conn.execute('SELECT id, columns_json FROM notify_delivery WHERE run_id = ? AND columns_json IS NOT NULL', (run_id,)) if kept & set(json.loads(c))}
 
 
+def _every_delivery_unseen(conn, run_id: int, user: dict | None) -> bool:
+    unseen = _unseen(conn, run_id, user)
+    if not unseen:
+        return False
+    return conn.execute('SELECT COUNT(*) FROM notify_delivery WHERE run_id = ? AND outcome != ?', (run_id, 'skipped')).fetchone()[0] == len(unseen)
+
+
 def run_counts(conn, run_id: int, user: dict | None = None) -> dict:
     """What one run did, as this person may count it: a delivery that inserted a property kept from them is left out (no `user`: all)."""
     counts = {'in_app_sent': 0, 'email_sent': 0, 'email_failed': 0, 'email_queued': 0, **{f'skipped_{r}': 0 for r in SKIP_REASONS}}
@@ -703,11 +710,15 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     told = counts_readable(conn, english, spec_of(conn, action_row['element_id']), user)   # how many it reached: only to who reads every row they were found over
     people = {u['id']: u for u in list_users(conn)}
     caches: dict = {}
-    for run_id, at, record_id, outcome, reason, detail in conn.execute(
-            "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?", (action_row['element_id'], RUNS_SHOWN)).fetchall():
+    for run_id, at, record_id, outcome, reason, detail in conn.execute(   # another person's test send is not a run of this person's, before the limit counts it
+            "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? "
+            "AND (detail_json IS NULL OR json_extract(detail_json, '$.test') IS NOT 1 OR json_extract(detail_json, '$.by') IS ?) ORDER BY id DESC LIMIT ?",
+            (action_row['element_id'], user.get('id') if user else None, RUNS_SHOWN)).fetchall():
         info = json.loads(detail) if detail else {}
         test = bool(info.get('test'))
         if test and (user is None or info.get('by') != user.get('id')):
+            continue
+        if not test and _every_delivery_unseen(conn, run_id, user):   # all it sent says what this person may not read: no run for them
             continue
         if test or _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
             doubled = info.get('doubled') or []
@@ -1186,6 +1197,8 @@ def _resend_problem(conn, delivery_id: int, action_row: dict, user: dict | None,
                      "WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone()
     if d is None or d[8] != action_row['element_id']:
         return 404, tr('没有这封邮件', 'There is no such e-mail')
+    if not notice_email.ready(conn):
+        return 409, tr('还没有设置邮件服务器', 'No mail server is set up')
     if (json.loads(d[7]) if d[7] else {}).get('test'):
         return 409, tr('试发不重发：再试发一次', 'A test is not sent again: test again')
     if d[0] not in ('sent', 'failed'):
