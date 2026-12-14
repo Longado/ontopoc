@@ -440,3 +440,66 @@ class ReviewFixTests(SkillCase):
             role = self.ok(admin.post('/api/users/roles', {'name': 'No profiles', 'base': 'builder', 'caps': [c for c in self.ok(admin.get('/api/users/roles'))['caps']['builder'] if c != 'edit_profiles']}))['role']
             self.ok(admin.post('/api/users/update', {'id': self.user_id(admin, 'ann'), 'custom_role': role['id']}))
             self.make(team['ann'], 403)
+
+
+class StageFourReviewTests(SkillCase):
+    """The review of the stage-4 batch (Antigravity, part 4): the right to confirm, and a script shown only to who may see everything it reads."""
+
+    def limited_builder(self, team, name, without):
+        admin = team['admin']
+        caps = self.ok(admin.get('/api/users/roles'))['caps']['builder']
+        role = self.ok(admin.post('/api/users/roles', {'name': name, 'base': 'builder', 'caps': [c for c in caps if c != without]}))['role']
+        self.ok(admin.post('/api/users/update', {'id': self.user_id(admin, 'bob'), 'custom_role': role['id']}))
+
+    def test_a_builder_whose_role_withholds_confirm_neither_confirms_a_skill_nor_decides_a_run(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            ann, bob, vera = team['ann'], team['bob'], team['vera']
+            made = self.make(ann, script=SCRIPT, policy='ask')
+            self.publish(team['admin'], made)
+            number = self.ok(vera.post(f'{URL}/run', {'skill': 'order-desk-tone'}))['record']['id']
+            self.limited_builder(team, 'No confirming', 'confirm')
+            self.ok(bob.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 403)
+            second = self.make(ann, **{'files': [{'path': 'SKILL.md', 'text': TONE.replace('order-desk-tone', 'other-one')}]})
+            self.ok(bob.post(f'{URL}/confirm', {'id': second['id'], 'version': second['version']}), 403)
+            card = next(i for i in self.ok(bob.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run')
+            self.assertFalse(card['can_confirm'])
+
+    def test_a_script_is_shown_and_run_only_for_who_may_see_everything_it_reads(self):
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            self.publish(bob, self.make(ann, script=SCRIPT, policy='ask', use={'people': [], 'roles': ['viewer', 'builder']}))
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]}))   # vera may not see the type
+            refused = self.ok(vera.post(f'{URL}/run', {'skill': 'order-desk-tone'}), 404)   # the same refusal as a skill that is not there
+            self.assertNotIn('order', json.dumps(refused))
+            self.assertEqual(self.ok(vera.get(f'{URL}/runs'))['runs'], [])
+            number = self.ok(ann.post(f'{URL}/run', {'skill': 'order-desk-tone'}))['record']['id']
+            self.ok(vera.get(f'{URL}/runs/{number}'), 404)
+            self.assertEqual([r for r in self.ok(vera.get(f'{URL}/runs'))['runs']], [])
+            self.ok(vera.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 403)
+            self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'ann')]}))   # now bob may not see it either
+            shown = self.ok(bob.get(f'{URL}/order-desk-tone'))
+            self.assertNotIn('script', shown)
+            self.assertFalse([i for i in self.ok(bob.get('/api/workspace/queue'))['items'] if i['kind'] == 'skill_run'])   # a request for what he may not see is not his to read or decide
+            self.ok(bob.post(f'{URL}/decide', {'request': number, 'decision': 'approve'}), 404)
+            self.assertNotIn('script', next(r for r in self.ok(bob.get(f'{URL}/runs'))['runs'] if r['id'] == number))
+
+    def test_a_merged_profile_keeps_the_library_skill_and_cuts_the_imported_one_to_the_question(self):
+        from tests.test_convention_sections import BIG
+        from tests.test_skill_import import SkillCase as ImportCase, folder
+        model = PlanModel(TWO_STEPS)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            self.shared(team)
+            made = self.attached(team, 'sales_desk')
+            edited = ImportCase.import_skill(self, team['bob'], made, files=folder({'desk-rules/SKILL.md': BIG}))
+            self.confirm(team['ann'], edited)
+            status, body = self.ask_through(team['vera'], 'sales_desk')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            prompt = model.prompts[-1]
+            self.assertIn('Name the customer first.', prompt)   # the library skill's block
+            self.assertIn('Skill: order-desk-tone', prompt)
+            self.assertIn('Motor products are sold in pairs', prompt)   # the relevant section of the imported one
+            self.assertNotIn('Shipping fees are never refunded', prompt)
+            self.assertEqual(body['profile']['cited'][0]['skill'], 'desk-rules')

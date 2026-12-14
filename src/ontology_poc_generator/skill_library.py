@@ -203,6 +203,18 @@ def _folder(value) -> dict:
     return _converted(skill_import.read_folder, entries)
 
 
+def _inputs_visible(conn, user: dict | None, script: dict | None) -> bool:
+    """Whether this person may see everything the script reads (each input's type, view, document or meaning): only then are its code and inputs shown to them, or a
+    run of it taken from or decided by them."""
+    return script is None or all(published_functions._input_visible(conn, user, spec) for spec in script['inputs'])
+
+
+def _may_confirm_cap(conn, user: dict | None) -> None:
+    verdict = rights.may(conn, user, 'confirm')
+    if not verdict.ok:
+        raise SkillRefused(verdict.text, 403, verdict.code)
+
+
 def _script(conn, user: dict | None, value) -> dict | None:
     """The script as written, checked as a published function's code is: table-mode code, 1 to three inputs this person may read, declared output columns."""
     if value is None:
@@ -372,6 +384,7 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     """POST /api/workspace/skills/confirm {id, version}: a space skill confirmed by `who` as its next version, unless they wrote or changed it since it was last
     confirmed (403), it moved since they read it (409), or a script input is not confirmed now or is kept from them (409). A personal skill is not confirmed (409)."""
     _person(user, '确认技能', 'Confirming a skill')
+    _may_confirm_cap(conn, user)
     if not _builder(user):
         _refuse('确认技能要搭建者', 'Confirming a skill needs a builder', 403)
     with published_functions._writing(conn):
@@ -430,7 +443,7 @@ def view(conn, user: dict | None, row: dict) -> dict:
     out = {'id': public_id(content), 'name': content['name'], 'description': shown['description'], 'scope': content['scope'], 'outside': True,
            'state': 'personal' if personal else row['state'], 'version': row['version'], 'files': _files_view(shown['files']), 'policy': shown['policy'],
            'has_script': 'script' in shown, 'published': pub, 'may_use': may_use(conn, row, user, shown), 'proposed_by': row['proposed_by']}
-    if person and 'script' in shown:
+    if (person or personal) and 'script' in shown and _inputs_visible(conn, user, shown['script']):   # its code and inputs only for who may see all it reads
         out['script'] = shown['script']
     if personal:
         out['profiles'] = content.get('profiles') or []
@@ -585,7 +598,7 @@ def _output_view(rec: dict) -> dict | None:
     return {'outside_text': True, 'confirmed': False, 'label': outside_mcp.label(), 'columns': out['columns'], 'rows': out['rows'], 'rows_sha256': rec['output_sha256']}
 
 
-def _record_view(rec: dict, user: dict | None, with_output: bool = False) -> dict:
+def _record_view(conn, rec: dict, user: dict | None, with_output: bool = False) -> dict:
     """A run record as this person reads it: the output only for the person who asked (it was read with their rights), the script only while it waits for a decision
     (what the approver reads)."""
     mine = _me(user) is not None and _me(user) == rec['requester_user_id']
@@ -593,7 +606,7 @@ def _record_view(rec: dict, user: dict | None, with_output: bool = False) -> dic
            'requester': rec['requester'], 'mine': mine, 'profile': rec['profile'], 'requested_at': rec['requested_at'], 'decided_by': rec['decided_by'],
            'decided_at': rec['decided_at'], 'reason': rec['reason'], 'ran_at': rec['ran_at'], 'ms': rec['ms'], 'rows_out': rec['rows_out'], 'output_sha256': rec['output_sha256'],
            'script_sha256': rec['script_sha256'], 'error': rec['error'], 'model_calls': 0, 'outside_text': True, 'inputs': json.loads(rec['inputs_json']) if rec['inputs_json'] else []}
-    if rec['state'] in ('waiting', 'approved'):
+    if rec['state'] in ('waiting', 'approved') and _inputs_visible(conn, user, json.loads(rec['script_json'])):
         out['script'] = json.loads(rec['script_json'])
     if with_output and mine:
         out['output'] = _output_view(rec)
@@ -629,7 +642,7 @@ def _execute(conn, user: dict | None, rec: dict, content: dict, who: str | None)
                 reads.append(said)
     except SkillRefused:
         _finish(conn, rec, 'failed', who, user, error=tr('输入读不了', 'An input could not be read'))
-        raise
+        _refuse('脚本的一个输入现在读不了', 'An input of the script cannot be read now', 409, 'input')   # the input's own refusal may name what it reads: not passed on
     names = [c['name'] for c in script['columns']]
     try:
         got = pipeline_python.run_table(conn, user, tables, script['code'], script['columns'])
@@ -672,6 +685,8 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     with published_functions._writing(conn):
         row = _row(conn, user, payload.get('skill'))
         content, version = _usable(conn, user, row)
+        if content.get('script') and not _inputs_visible(conn, user, content['script']):
+            _refuse('没有这个技能', 'There is no such skill', 404, 'no_skill')   # as one that is not there: nothing of what it reads is named
         if not content.get('script'):
             _refuse('这个技能没有脚本', 'This skill has no script', 409, 'no_script')
         if content['policy'] == 'off':
@@ -682,11 +697,11 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             waiting = conn.execute("SELECT id FROM skill_run WHERE element_id = ? AND requester_user_id IS ? AND state = 'waiting' AND script_sha256 = ?",
                                    (row['element_id'], _me(user), _script_sha256(content['script']))).fetchone() if _table(conn) else None
             rec = _record(conn, waiting[0]) if waiting else _new_record(conn, user, row, content, version, 'waiting', profile, who)
-            return {'record': _record_view(rec, user), 'waiting': True}
+            return {'record': _record_view(conn, rec, user), 'waiting': True}
         else:
             rec = _new_record(conn, user, row, content, version, 'running', profile, who)
     done = _execute(conn, user, rec, content, who)
-    return {'record': _record_view(done, user), **({'output': _output_view(done)} if done['state'] == 'ran' else {})}
+    return {'record': _record_view(conn, done, user), **({'output': _output_view(done)} if done['state'] == 'ran' else {})}
 
 
 def _table(conn) -> bool:
@@ -718,6 +733,7 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse(f'没有这些字段：{"、".join(extra)}', f'No such field: {", ".join(extra)}')
     _person(user, '批准技能的脚本运行', "Approving a skill's script run")
     rights.withheld('confirm')   # a custom role that withdrew confirming approves nothing, whichever route reached here
+    _may_confirm_cap(conn, user)
     if not _builder(user):
         _refuse('批准运行要搭建者', 'Approving a run needs a builder', 403)
     decision, reason = payload.get('decision'), payload.get('reason')
@@ -729,7 +745,7 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         rec = _record(conn, payload.get('request'))
         if rec is None:
             _refuse('没有这个申请', 'There is no such request', 404, 'no_request')
-        if rec['scope'] == 'personal':   # a personal skill's runs are its owner's: nobody else decides on them or sees them
+        if rec['scope'] == 'personal' or not _inputs_visible(conn, user, json.loads(rec['script_json'])):   # a personal skill's runs are its owner's: nobody else decides on them or sees them
             _refuse('没有这个申请', 'There is no such request', 404, 'no_request')
         if rec['state'] != 'waiting':
             _refuse(f'这个申请已经是“{rec["state"]}”', f'This request is already {rec["state"]}', 409, 'decided')
@@ -739,7 +755,7 @@ def decide(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         conn.execute('UPDATE skill_run SET state = ?, decided_by = ?, decided_user_id = ?, decided_at = ?, reason = ? WHERE id = ? AND state = ?',
                      (state, _name_of(user), _me(user), now_text(), reason.strip() if reason else None, rec['id'], 'waiting'))
         log_line(conn, who or _name_of(user), rec['element_id'], f'skill_run_{state}', after={'run': rec['id'], 'requester': rec['requester'], 'reason': reason}, user_id=_me(user))
-        return {'record': _record_view(_record(conn, rec['id']), user)}
+        return {'record': _record_view(conn, _record(conn, rec['id']), user)}
 
 
 def _seen_record(rec: dict, user: dict | None) -> bool:
@@ -762,7 +778,7 @@ def runs(conn, user: dict | None) -> dict:
     for r in found:
         rec = dict(zip(names, r))
         if _seen_record(rec, user):
-            out.append(_record_view(rec, user))
+            out.append(_record_view(conn, rec, user))
         if len(out) >= RUNS_LISTED:
             break
     return {'runs': out}
@@ -777,7 +793,7 @@ def run_record(conn, user: dict | None, given) -> dict:
     rec = _record(conn, number)
     if rec is None or not _seen_record(rec, user):
         _refuse('没有这条运行记录', 'There is no such run record', 404)
-    return {**_record_view(rec, user, with_output=True)}
+    return {**_record_view(conn, rec, user, with_output=True)}
 
 
 def waiting_cards(conn, user: dict | None) -> list[dict]:
@@ -790,11 +806,16 @@ def waiting_cards(conn, user: dict | None) -> list[dict]:
     for r in found.fetchall():
         rec = dict(zip(names, r))
         mine = rec['requester_user_id'] is not None and rec['requester_user_id'] == _me(user)
+        script = json.loads(rec['script_json'])
+        seen = _inputs_visible(conn, user, script)
+        if not seen and not mine:
+            continue   # a request for what this person may not see is not theirs to read or decide
+        may = rights.may(conn, user, 'confirm').ok
         out.append({'element': f'skillrun:{rec["id"]}', 'kind': 'skill_run', 'record': rec['id'], 'skill': rec['skill'], 'scope': rec['scope'], 'policy': rec['policy'],
                     'title': tr(f'运行技能 {rec["skill"]} 的脚本', f'Run the script of the skill {rec["skill"]}'), 'id': rec['skill'], 'version': 0, 'state': 'pending',
                     'lines': [{'ok': True, 'text': tr(f'{rec["requester"]} 想运行这个技能的脚本：读的是 {rec["requester"]} 自己能读的数据，输出是外部文字，不算确认',
                                                       f'{rec["requester"]} wants to run this skill\'s script: it reads what {rec["requester"]} may read, and its output is outside text, never confirmed')},
                               {'ok': True, 'text': tr(f'脚本哈希 {rec["script_sha256"][:12]}；批准只对这一次、这份脚本有效', f'Script hash {rec["script_sha256"][:12]}; the approval is for this one run of this script')}],
-                    'script': json.loads(rec['script_json']), 'can_confirm': not mine, 'can_withdraw': False, 'confirmers': [], 'proposed_by': rec['requester'],
+                    **({'script': script} if seen else {}), 'can_confirm': bool(not mine and seen and may), 'can_withdraw': False, 'confirmers': [], 'proposed_by': rec['requester'],
                     'written_at': rec['requested_at'], 'reason': None, 'model_draft': False, 'meanings_blocking': [], 'waiting_on': []})
     return out
