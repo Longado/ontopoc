@@ -531,6 +531,38 @@ class WriteTests(ScheduleCase):
             self.assertTrue(seen and seen[0], seen)   # walked from the kept record's definitions
 
 
+class ReviewFiveTests(ScheduleCase):
+    def test_a_board_owner_demoted_to_viewer_edits_no_schedule_and_reads_no_one_elses_pushes(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann, admin, vera = team['ann'], team['admin'], team['vera']
+            board, _ = ReviewTests.board(self, ann, ReviewTests.TILES)
+            made = self.make(ann, board['id'], [users['vera']], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(admin.post('/api/users/update', {'id': users['ann'], 'role': 'viewer'})[0], 200)
+            for route, payload in (('', {'kind': 'board', 'target': board['id'], 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}), ('/update', {'id': made['id'], 'version': made['version'], 'name': 'x'}),
+                                   ('/pause', {'id': made['id']}), ('/resume', {'id': made['id']}), ('/delete', {'id': made['id']}),
+                                   ('/subscribe', {'id': made['id'], 'on': True, 'user_id': users['vera']})):
+                self.assertEqual(ann.post(URL + route, payload)[0], 403, route)
+            status, seen = ann.get(f'{URL}/{made["id"]}')
+            self.assertEqual((status, seen['can_edit'], seen['subscribers']), (200, False, []))
+            self.assertEqual([[p['name'] for p in r['pushes']] for r in seen['runs']], [['Ann']])   # only her own push
+
+    def test_a_blank_name_takes_the_questions_words_cleaned_and_clipped_and_a_typed_one_is_still_refused_when_too_long(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            long = QUESTION + '\n' + '，' .join(['再补充一段很长的说明'] * 8)
+            status, asked = ann.post('/api/workspace/ask', {'question': long, 'thread': 'new'})
+            self.assertEqual(status, 200, asked)
+            made = self.make(ann, asked['id'])
+            self.assertTrue(len(made['name']) <= ask_schedules.MAX_NAME and made['name'].endswith('…') and '\n' not in made['name'], made['name'])
+            status, body = ann.post(URL, {'kind': 'question', 'target': asked['id'], 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC', 'name': 'x' * 61})
+            self.assertEqual(status, 400, body)
+
+
 class PauseTests(ScheduleCase):
     def test_a_paused_schedule_does_not_run_and_resuming_does_not_backfill(self):
         model = PlanModel(CHAIN)
