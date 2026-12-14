@@ -471,7 +471,8 @@ class StageFourReviewTests(SkillCase):
             admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
             self.publish(bob, self.make(ann, script=SCRIPT, policy='ask', use={'people': [], 'roles': ['viewer', 'builder']}))
             self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]}))   # vera may not see the type
-            refused = self.ok(vera.post(f'{URL}/run', {'skill': 'order-desk-tone'}), 404)   # the same refusal as a skill that is not there
+            refused = self.ok(vera.post(f'{URL}/run', {'skill': 'order-desk-tone'}), 409)   # the same refusal as a skill that has no script
+            self.assertEqual(refused['code'], 'no_script')
             self.assertNotIn('order', json.dumps(refused))
             self.assertEqual(self.ok(vera.get(f'{URL}/runs'))['runs'], [])
             number = self.ok(ann.post(f'{URL}/run', {'skill': 'order-desk-tone'}))['record']['id']
@@ -609,3 +610,44 @@ class RoundFourTests(SkillCase):
                 self.assertIs(shown['published']['has_script'], False)
                 self.assertEqual(shown['published']['policy'], 'off')
             self.assertIs(self.ok(ann.get(f'{URL}/order-desk-tone'))['has_script'], True)
+
+
+class RoundFiveTests(SkillCase):
+    """A script that reads what an editor may not see is, to that editor, no script: the same answers as a skill that has none."""
+
+    def hidden_world(self, base):
+        team = self.planted_team(base)
+        admin, ann, bob = team['admin'], team['ann'], team['bob']
+        self.publish(bob, self.make(ann, script=SCRIPT, policy='allowed'))
+        self.ok(admin.post('/api/workspace/permissions', {'type': 'order', 'visible_to': [self.user_id(admin, 'ann')]}))   # Bob may not see the type the script reads
+        return team
+
+    def bare_world(self, base):
+        team = self.planted_team(base)
+        self.publish(team['bob'], self.make(team['ann']))   # the twin: the same skill with no script
+        return team
+
+    def test_an_editor_who_may_not_see_the_script_gets_the_answers_a_skill_without_one_gives(self):
+        answers = []
+        for build in (self.hidden_world, self.bare_world):
+            with self.service() as (base, out):
+                team = build(base)
+                bob = team['bob']
+                shown = self.ok(bob.get(f'{URL}/order-desk-tone'))
+                tries = []
+                for change in ({'policy': 'allowed'}, {'policy': 'ask'}, {'script': None}, {'policy': 'off'}):
+                    status, body = bob.post(f'{URL}/update', {'id': 'order-desk-tone', 'version': shown['version'], **change})
+                    tries.append((status, body.get('code'), body.get('error') if status != 200 else None))
+                    if status == 200:
+                        shown = self.ok(bob.get(f'{URL}/order-desk-tone'))
+                status, body = bob.post(f'{URL}/run', {'skill': 'order-desk-tone'})
+                tries.append((status, body.get('code'), body.get('error')))
+                answers.append(tries)
+                if build == self.hidden_world:   # nothing Bob did touched the script or its policy
+                    ann = team['ann']
+                    mine = self.ok(ann.get(f'{URL}/order-desk-tone'))
+                    self.assertEqual((mine['state'], mine['policy'], 'script' in mine), ('confirmed', 'allowed', True), mine)
+                    self.assertEqual(mine['script']['code'], CODE)
+        self.assertEqual(answers[0], answers[1])
+        self.assertEqual([t[0] for t in answers[0]], [400, 400, 200, 200, 409])
+        self.assertEqual(answers[0][0][1], 'no_script')

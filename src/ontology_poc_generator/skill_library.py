@@ -295,7 +295,7 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     if scope == 'personal' and policy == 'ask':
         _refuse('个人技能的脚本不能设为 ask：没有第二个人能看到它，要么 off，要么 allowed', 'A personal skill\'s script cannot be set to ask: no second person may see it, so it is off or allowed', 400, 'personal_ask')
     if script is None and policy != 'off':
-        _refuse('没有脚本的技能，policy 只能是 off', 'A skill with no script has the policy off')
+        _refuse('这个技能没有脚本', 'This skill has no script', 400, 'no_script')
     out = {'kind': KIND, 'name': folder['name'], 'description': folder['description'], 'scope': scope, 'files': folder['files'], 'policy': policy}
     if scope == 'personal':
         out['owner'] = (old or {}).get('owner', _me(user))
@@ -373,8 +373,14 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         row = _row(conn, user, payload.get('id'))
         _may_edit(conn, user, row)
         _version(row, payload)
-        content = _check(conn, user, payload, _content(row))
         old = _content(row)
+        if 'script' in old and not _inputs_visible(conn, user, old['script']):
+            # a script this editor may not see is, to them, no script: a policy that needs one is refused as for a skill without one, and neither the script nor its
+            # policy is changed by what they send (a script or a policy of `off` they send is passed over)
+            if payload.get('policy', 'off') != 'off':
+                _refuse('这个技能没有脚本', 'This skill has no script', 400, 'no_script')
+            payload = {k: v for k, v in payload.items() if k not in ('script', 'policy')}
+        content = _check(conn, user, payload, old)
         if any(content.get(k) != old.get(k) for k in ('use', 'editors')) and not _may_set_lists(conn, user, row):
             _refuse('只有管理员和提出这个技能的人能改谁可以用它、谁可以编辑它', 'Only an admin or whoever first put this skill forward may change who can use it and who can edit it', 403)
         if content != old:
@@ -695,9 +701,7 @@ def run(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     with published_functions._writing(conn):
         row = _row(conn, user, payload.get('skill'))
         content, version = _usable(conn, user, row)
-        if content.get('script') and not _inputs_visible(conn, user, content['script']):
-            _refuse('没有这个技能', 'There is no such skill', 404, 'no_skill')   # as one that is not there: nothing of what it reads is named
-        if not content.get('script'):
+        if not content.get('script') or not _inputs_visible(conn, user, content['script']):   # a script this person may not see is, to them, no script
             _refuse('这个技能没有脚本', 'This skill has no script', 409, 'no_script')
         if content['policy'] == 'off':
             _refuse('这个技能的脚本被设为不运行（off）', "This skill's script is set never to run (off)", 403, 'off')
