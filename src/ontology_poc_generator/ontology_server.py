@@ -108,6 +108,7 @@ from ontology_poc_generator import writeback
 from ontology_poc_generator.derived_properties import time_limit as derived_time_limit, check_expression as check_derived_expression, confirm_derived, create_derived, derived_form, derived_log, derived_shape, list_derived, trial_payload, update_derived
 from ontology_poc_generator.object_views import confirm_view, create_view, list_views, update_view, view_form, view_id
 from ontology_poc_generator.notices import list_notices, mark_read, set_notify
+from ontology_poc_generator import notices
 from ontology_poc_generator.row_rules import RuleRefused, set_rules
 from ontology_poc_generator.object_relations import (
     confirm_relation, create_relation, link_datasets, list_relations, preview_relation, relation_columns, relation_detail, relation_log, update_relation)
@@ -1722,7 +1723,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 try:
                     with runs_lock:   # the lock an upload takes (see types_post)
                         handlers = {'': create_action, '/update': update_action, '/confirm': confirm_action, '/submit': submit_action, '/decide': decide_record, '/withdraw': withdraw_record, '/undo': undo_record,
-                                    '/notify': set_notify, '/batch': action_batches.submit, '/batch/decide': action_batches.decide, '/batch/withdraw': action_batches.withdraw,
+                                    '/notify': set_notify, '/notify/preview': notices.preview, '/notify/test': notices.test_send, '/notify/resend': notices.resend, '/batch': action_batches.submit, '/batch/decide': action_batches.decide, '/batch/withdraw': action_batches.withdraw,
                                     '/batch/undo': action_batches.undo}
                         if route not in handlers:
                             self.reply(404, {'error': lang.unknown_endpoint()})

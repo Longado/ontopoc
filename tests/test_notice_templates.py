@@ -1,0 +1,342 @@
+"""Notice templates and delivery (stage 1, items 1.5 and 1.6). A notice may carry a subject and a body that insert the object's properties ({{column}}), the
+recipient ({{recipient}}) and the operator ({{operator}}), and a link button to the object; it is rendered for each recipient under that person's own access
+(a column kept from them is blank, and not named), escaped in HTML e-mail, and its placeholders are checked when it is saved. A person test-sends it to
+themself; failed e-mail is tried 3 times with a wait between, each try in the log; a person who may edit the action sends it again from the log, a token never.
+E-mail goes to the fake SMTP sink of tests/test_notify_more.py."""
+import email
+import email.policy
+import sqlite3
+from unittest import mock
+
+from ontology_poc_generator import notice_email
+from tests.api_v1_case import TokenClient
+from tests.test_notify_more import ACTION, ACTION_URL, THE_ORDER, NotifyCase, Sink, SECRET
+
+KEY = {'订单号': THE_ORDER['订单号']}
+TEMPLATE = {'subject': 'Order {{订单号}} changed', 'body': 'Hello {{recipient}}. Amount: [{{金额}}]. Days: {{交付天数}}. Approved by {{operator}}.',
+            'link': {'label': 'Open the order'}}
+NOTIFY = '/api/workspace/actions/notify'
+
+
+class TemplateCase(NotifyCase):
+    def template(self, client, template=TEMPLATE, recipients=None, channel='in_app', conditions=()):
+        status, body = client.post(NOTIFY, {'action': ACTION['name'], 'recipients': recipients or [], 'channel': channel, 'conditions': list(conditions), 'template': template})
+        return status, body
+
+    def smtp(self, admin, sink):
+        status, body = admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': sink.port, 'from_address': 'ontopoc@example.test', 'tls': 'none',
+                                                             'username': 'mailer', 'password': SECRET}})
+        self.assertEqual(status, 200, body)
+
+    def address(self, admin, ids, **people):
+        for name, address in people.items():
+            self.assertEqual(admin.post('/api/users/update', {'id': ids[name], 'attrs': {'email': address}})[0], 200)
+
+    def mails(self, sink):
+        return [email.message_from_string(m['data'], policy=email.policy.default) for m in sink.messages]
+
+    def deliveries(self, out):
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            return conn.execute("SELECT id, user_id, channel, outcome, reason, tries, resend_of FROM notify_delivery WHERE channel = 'email' ORDER BY id").fetchall()
+        finally:
+            conn.close()
+
+
+class SavingTests(TemplateCase):
+    def test_a_template_is_saved_shown_and_kept_when_the_recipients_are_saved_again_and_unknown_placeholders_are_refused(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, vera = team['ann'], team['vera']
+            self.ready(team)
+            self.assertEqual(self.template(vera)[0], 403)
+            status, body = self.template(ann)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['template'], TEMPLATE)
+            self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
+            self.notify(ann, [])   # the older form of the page, which sends no template: the saved one stays
+            self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
+            for bad in ({**TEMPLATE, 'body': 'Hi {{nobody}}'}, {**TEMPLATE, 'subject': '{{金额'}, {**TEMPLATE, 'body': 'x }} y'}, {**TEMPLATE, 'subject': ''},
+                        {**TEMPLATE, 'subject': 'S' * 201}, {**TEMPLATE, 'body': 'b' * 4001}, {**TEMPLATE, 'link': {'label': ''}}, {**TEMPLATE, 'link': {'label': 'L' * 41}},
+                        {**TEMPLATE, 'body': '{{ }}'}, {**TEMPLATE, 'extra': 1}, 'text'):
+                status, body = self.template(ann, bad)
+                self.assertEqual(status, 400, (bad, body))
+            self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)   # refused: nothing changed
+            status, body = self.template(ann, {'subject': 'S', 'body': '', 'link': None})
+            self.assertEqual((status, body['template']), (200, {'subject': 'S', 'body': '', 'link': None}))
+            self.assertEqual(self.template(ann, None)[1]['template'], None)   # cleared
+            logged = [e['text'] for e in ann.get(ACTION_URL)[1]['log'] if e['change'] == 'notify_changed']
+            self.assertTrue(logged)
+            self.assertFalse([t for t in logged if '金额' in t])   # the log goes to everyone who sees the action: it never names a column
+
+    def test_a_builder_kept_from_a_column_a_template_inserts_neither_sees_nor_replaces_it(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(self.template(ann)[0], 200)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            shown = bob.get(ACTION_URL)[1]['notify']['template']
+            self.assertEqual(shown, {'hidden': True})
+            self.assertNotIn('金额', str(bob.get(ACTION_URL)[1]['notify']))
+            self.assertEqual(self.template(bob, {'subject': 'x', 'body': 'y'})[0], 403)
+            self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
+
+
+class RenderingTests(TemplateCase):
+    def test_each_person_is_told_what_they_may_read_and_a_column_kept_from_them_is_blank_and_not_named(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
+            people = [{'kind': 'people', 'user_ids': [ids['vera'], ids['root'], ids['bob']]}]
+            self.assertEqual(self.template(ann, recipients=people)[0], 200)
+            self.change(bob, ann)
+            order = THE_ORDER['订单号']
+            self.assertEqual(self.notices(vera)[0]['text'], f'Order {order} changed\nHello Vera. Amount: []. Days: 45. Approved by Ann.')
+            root = self.notices(admin)[0]['text']
+            self.assertEqual(root, f'Order {order} changed\nHello {self.name(admin, ids["root"])}. Amount: [{THE_ORDER["金额"]}]. Days: 45. Approved by Ann.')
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            for (text,) in conn.execute('SELECT text FROM notice WHERE user_id = ?', (ids['vera'],)):
+                self.assertNotIn('金额', text)
+            self.assertEqual(conn.execute("SELECT columns_json FROM notify_delivery WHERE user_id = ? AND channel = 'in_app'", (ids['vera'],)).fetchone()[0], '["订单号", "交付天数"]')
+
+    def name(self, admin, user_id):
+        return next(u['display_name'] for u in admin.get('/api/users')[1]['users'] if u['id'] == user_id)
+
+    def test_a_row_rule_and_the_filter_still_decide_who_is_told_and_in_app_notices_keep_working_with_no_template(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            rule = [{'column': '客户编号', 'value': 'KH002', 'user_ids': [ids['vera']]}, {'user_ids': [ids['ann'], ids['bob'], ids['root']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rule})[0], 200)
+            people = [{'kind': 'people', 'user_ids': [ids['vera'], ids['root']]}]
+            self.assertEqual(self.template(ann, recipients=people, conditions=[{'column': '交付天数', 'op': 'ge', 'value': '100'}])[0], 200)
+            self.change(bob, ann)   # the filter does not hold: nobody
+            self.assertEqual((self.notices(vera), self.notices(admin)), ([], []))
+            self.assertEqual(self.template(ann, recipients=people)[0], 200)
+            self.change(bob, ann, days='46')
+            self.assertEqual(self.notices(vera), [])   # a row kept from her
+            self.assertIn('Days: 46', self.notices(admin)[0]['text'])
+            self.assertEqual(self.template(ann, None, recipients=people)[0], 200)   # no template: the plain notice as before
+            self.change(bob, ann, days='47')
+            self.assertIn('47', self.notices(admin)[0]['text'])
+            self.assertNotIn('Hello', self.notices(admin)[0]['text'])
+
+    def test_the_preview_fills_the_text_for_a_chosen_object_under_the_readers_own_access(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            ask = {'action': ACTION['name'], 'key': KEY, 'template': TEMPLATE}
+            status, shown = ann.post(NOTIFY + '/preview', ask)
+            self.assertEqual(status, 200, shown)
+            self.assertEqual((shown['subject'], shown['blanked']), (f'Order {THE_ORDER["订单号"]} changed', 0))
+            self.assertIn(f'Amount: [{THE_ORDER["金额"]}]', shown['body'])
+            self.assertEqual(shown['link'], {'label': 'Open the order', 'type': 'order', 'q': THE_ORDER['订单号']})
+            self.assertEqual(bob.post(NOTIFY + '/preview', ask)[0], 400)   # a draft names only what its writer sees
+            self.assertEqual(self.template(ann)[0], 200)
+            status, shown = bob.post(NOTIFY + '/preview', {'action': ACTION['name'], 'key': KEY})
+            self.assertEqual((status, shown['blanked']), (200, 1))
+            self.assertIn('Amount: []', shown['body'])
+            self.assertNotIn('金额', str(shown))
+            self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'template': {**TEMPLATE, 'body': '{{nobody}}'}})[0], 400)
+            self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'key': {'订单号': 'none'}})[0], 404)
+            self.assertEqual(team['vera'].post(NOTIFY + '/preview', ask)[0], 403)
+            self.assertEqual(ann.post(NOTIFY + '/preview', {'action': ACTION['name'], 'key': KEY})[1]['subject'], shown['subject'])   # the saved template when none is sent
+
+    def test_the_html_mail_is_escaped_and_the_plain_one_is_not(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.address(admin, ids, root='root@example.test')
+            self.smtp(admin, sink)
+            template = {'subject': 'A & B', 'body': '<script>alert(1)</script>\n"quoted" {{operator}}', 'link': {'label': '<Open>'}}
+            self.assertEqual(self.template(ann, template, [{'kind': 'people', 'user_ids': [ids['root']]}], channel='email')[0], 200)
+            self.change(bob, ann)
+            self.drained(out)
+            (mail,) = self.mails(sink)
+            self.assertEqual(mail['Subject'], 'A & B')
+            plain = mail.get_body(preferencelist=('plain',)).get_content()
+            html = mail.get_body(preferencelist=('html',)).get_content()
+            self.assertIn('<script>alert(1)</script>', plain)
+            self.assertNotIn('<script>', html)
+            self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+            self.assertIn('&lt;Open&gt;', html)
+            self.assertIn('&quot;quoted&quot;', html)
+
+
+class DeliveryTests(TemplateCase):
+    def mailed(self, team, out, sink, **people):
+        """The action ready with a template that e-mails Vera and the admin; both have an address."""
+        ann, admin = team['ann'], team['admin']
+        self.ready(team)
+        ids = self.ids(admin)
+        self.address(admin, ids, vera='vera@example.test', root='root@example.test', **people)
+        self.smtp(admin, sink)
+        self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
+        return ids
+
+    def test_a_failed_mail_is_tried_three_times_with_a_wait_each_try_is_in_the_log_and_the_third_sends(self):
+        with Sink(tempfail=2) as sink, self.service() as (base, out), mock.patch.object(notice_email, 'BACKOFF', (0, 0)):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            self.assertEqual(sink.rcpt_tries, 3)
+            self.assertEqual(len(sink.messages), 1)
+            (row,) = self.deliveries(out)
+            self.assertEqual((row[3], row[4], row[5]), ('sent', None, 3))
+            (shown,) = self.runs(ann)[0]['deliveries']
+            self.assertEqual([(a['attempt'], a['outcome'], a['reason'], a['status']) for a in shown['tries']],
+                             [(1, 'failed', 'rejected_recipient', 451), (2, 'failed', 'rejected_recipient', 451), (3, 'sent', None, None)])
+            self.assertEqual(shown['outcome'], 'sent')
+            self.assertNotIn(SECRET, str(self.runs(ann)))
+
+    def test_a_mail_that_fails_every_time_stops_after_three_tries_and_a_refusal_for_good_is_not_tried_again(self):
+        with Sink(tempfail=99) as sink, self.service() as (base, out), mock.patch.object(notice_email, 'BACKOFF', (0, 0)):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            self.assertEqual(sink.rcpt_tries, 3)
+            (row,) = self.deliveries(out)
+            self.assertEqual((row[3], row[4], row[5]), ('failed', 'rejected_recipient', 3))
+            (shown,) = self.runs(ann)[0]['deliveries']
+            self.assertEqual((shown['outcome'], len(shown['tries'])), ('failed', 3))
+            self.assertEqual(self.runs(ann)[0]['counts']['email_failed'], 1)
+        with Sink(refuse_rcpt=True) as sink, self.service() as (base, out), mock.patch.object(notice_email, 'BACKOFF', (0, 0)):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            self.assertEqual(sink.rcpt_tries, 1)   # 550: for good
+            self.assertEqual(self.deliveries(out)[0][3:6], ('failed', 'rejected_recipient', 1))
+
+    def test_the_wait_between_tries_is_kept_a_try_is_not_made_before_it(self):
+        with Sink(tempfail=1) as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.assertEqual(notice_email.BACKOFF, (60, 300))
+            end = __import__('time').monotonic() + 5
+            while sink.rcpt_tries < 1 and __import__('time').monotonic() < end:
+                __import__('time').sleep(0.05)
+            __import__('time').sleep(0.5)
+            self.assertEqual(sink.rcpt_tries, 1)   # one try; the next waits a minute
+            (row,) = self.deliveries(out)
+            self.assertEqual((row[3], row[5]), ('queued', 1))
+
+    def test_a_test_send_goes_to_the_person_themself_only(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            ids = self.mailed(team, out, sink, ann='ann@example.test')
+            ask = {'action': ACTION['name'], 'key': KEY}
+            self.assertEqual(vera.post(NOTIFY + '/test', ask)[0], 403)
+            self.assertEqual(bob.post(NOTIFY + '/test', ask)[0], 409)   # no address of her own
+            status, body = ann.post(NOTIFY + '/test', ask)
+            self.assertEqual(status, 200, body)
+            self.drained(out)
+            (mail,) = self.mails(sink)
+            self.assertEqual((mail['To'], sink.messages[0]['to']), ('ann@example.test', ['ann@example.test']))
+            self.assertTrue(mail['Subject'].startswith('[Test] '))
+            self.assertIn('Hello Ann.', mail.get_body(preferencelist=('plain',)).get_content())
+            self.assertEqual(ann.post(NOTIFY + '/test', {**ask, 'key': {'订单号': 'none'}})[0], 404)
+            run = self.runs(ann)[0]   # the sender's own test, shown to the sender only
+            self.assertEqual((run['test'], run['deliveries'][0]['outcome']), (True, 'sent'))
+            self.assertEqual(self.runs(bob), [])
+            self.assertEqual(self.template(ann, None)[0], 200)
+            self.assertEqual(ann.post(NOTIFY + '/test', ask)[0], 409)   # nothing to try: no template
+
+    def test_a_test_send_with_no_mail_server_is_refused(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, admin = team['ann'], team['admin']
+            self.ready(team)
+            self.address(admin, self.ids(admin), ann='ann@example.test')
+            self.assertEqual(self.template(ann)[0], 200)
+            self.assertEqual(ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})[0], 409)
+
+    def test_a_resend_from_the_log_delivers_again_for_a_person_who_may_edit_the_action_and_never_for_a_token_or_a_viewer(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, vera, admin = team['ann'], team['bob'], team['vera'], team['admin']
+            ids = self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            self.assertEqual(len(sink.messages), 1)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            self.assertTrue(shown['can_resend'])
+            self.assertEqual(vera.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 403)
+            status, made = admin.post('/api/users/tokens', {'user_id': ids['ann'], 'label': 'ann script', 'scope': 'all'})
+            self.assertEqual(status, 200, made)
+            token = TokenClient(base, made['token'])
+            self.assertEqual(token.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 403)   # only people resend
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': '99999.1'})[0], 404)
+            self.assertEqual(sink.messages and len(sink.messages), 1)
+            status, body = bob.post(NOTIFY + '/resend', {'delivery': shown['id']})
+            self.assertEqual(status, 200, body)
+            self.drained(out)
+            self.assertEqual([m['to'] for m in sink.messages], [['vera@example.test']] * 2)
+            rows = self.deliveries(out)
+            self.assertEqual([(r[3], r[6]) for r in rows], [('sent', None), ('sent', rows[0][0])])
+            first, second = self.mails(sink)
+            self.assertEqual([first['Subject'], first.get_body(preferencelist=('plain',)).get_content(), first.get_body(preferencelist=('html',)).get_content()],
+                             [second['Subject'], second.get_body(preferencelist=('plain',)).get_content(), second.get_body(preferencelist=('html',)).get_content()])   # the same text
+            again = self.runs(ann)[0]['deliveries']
+            self.assertEqual(sorted(d['resend_of'] for d in again if d['resend_of']), [shown['id']])
+            self.assertEqual(sorted(d['id'] for d in again), [shown['id'], body['delivery']])   # a place in its run, not a number counting the whole workspace's e-mail
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': body['delivery']})[0], 200)   # a resend may itself be sent again
+
+    def test_a_failed_mail_can_be_resent_and_a_resend_is_refused_once_the_person_may_no_longer_read_what_it_says(self):
+        with Sink(tempfail=99) as sink, self.service() as (base, out), mock.patch.object(notice_email, 'BACKOFF', (0, 0)):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink)
+            self.assertEqual(self.template(ann, {'subject': 'Changed', 'body': 'Days: {{交付天数}}'}, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
+            self.change(bob, ann)
+            self.drained(out)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            self.assertEqual(shown['outcome'], 'failed')
+            self.assertEqual(self.template(ann, {**TEMPLATE, 'body': 'Amount: {{金额}}'}, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
+            self.change(bob, ann, days='46')
+            self.drained(out)
+            second = self.runs(ann)[0]['deliveries'][0]
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['bob']]})[0], 200)
+            status, body = ann.post(NOTIFY + '/resend', {'delivery': second['id']})
+            self.assertEqual(status, 409, body)   # Vera may not read 金额 now
+            self.assertNotIn('金额', str(body))
+            self.assertFalse([d for d in self.runs(ann)[0]['deliveries'] if d['id'] == second['id']][0]['can_resend'])
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': shown['id']})[0], 200)   # the first said nothing of it
+
+    def test_an_in_app_delivery_and_a_test_send_are_not_resent(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink, ann='ann@example.test')
+            self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['vera']]}], channel='both')[0], 200)
+            self.change(bob, ann)
+            self.drained(out)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            run = conn.execute("SELECT MIN(run_id) FROM notify_delivery WHERE channel = 'in_app'").fetchone()[0]
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': f'{run}.9'})[0], 404)   # an in-app notice is no e-mail of the run: nothing to send again
+            for bad in (3, None, '1', 'x.y', '0.1', f'{run}.0'):
+                self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': bad})[0], 404, bad)
+            status, made = ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})
+            self.assertEqual(status, 200, made)
+            self.drained(out)
+            self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': made['delivery']})[0], 409)

@@ -42,6 +42,8 @@ ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, thr
     'tests.test_agent_action_requests.RouteTests.test_a_request_through_api_v1_is_kept_like_the_workspace_route',   # /api/v1/actions/request
     'tests.test_outside_mcp.ReadOnlyTests.test_a_tool_that_lost_its_read_only_mark_is_refused_at_call_time_for_a_person_and_a_token',
     'tests.test_writeback.LimitTests.test_three_tries_then_failed_and_a_manual_resend_sends_again_and_is_recorded',
+    'tests.test_notice_templates.DeliveryTests.test_a_test_send_goes_to_the_person_themself_only',   # actions/notify/test
+    'tests.test_notice_templates.DeliveryTests.test_a_resend_from_the_log_delivers_again_for_a_person_who_may_edit_the_action_and_never_for_a_token_or_a_viewer',   # actions/notify/resend
     'tests.test_sources.SourceServerTests.test_a_source_with_a_dataset_cannot_be_deleted_until_the_dataset_is_gone_and_its_schedules_go_with_it',
     'tests.test_sources.SourceServerTests.test_the_password_is_in_no_page_error_log_or_file',   # a pull that fails
     'tests.test_ontology_library.OntologyLibraryTests.test_import_preserves_namespaces_types_units_enums_and_unknown_cardinality',

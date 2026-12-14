@@ -27,10 +27,19 @@ outcome is in the run record, not the log). A person is skipped as "no access" w
 read (the text never holds a column kept from them), or, for an aggregate, every row and the column at the other end. A condition, and the outcome of each run,
 are shown only to a person who may read every column and row it reads (condition_readable); anyone else sees "a condition you can't see" and no outcomes, and
 may not change the notice. Watchers (watches.py) record their runs and deliveries the same way.
+
+A notice may carry a template (stage 1, item 1.5): a subject and a body that insert, by {{name}}, a property of the object, the recipient ({{recipient}}) and the
+operator who approved it ({{operator}}), and an optional link button to the object. The conditions above are its recipient filter. An unknown or unfinished
+placeholder is refused when the notice is saved. The text is rendered once for each person, under that person's own access: a property kept from them is blank in
+it and never named, in the preview too. In an e-mail the HTML part is escaped (notice_email.html_of). The log of an action names no placeholder. Delivery (item 1.6):
+a person test-sends the template to themself (test_send), every try of an e-mail is in the run's deliveries (notice_email: 3 tries, a wait between), and a person
+who may edit the action sends one again from there (resend; a token never does), as long as the recipient may still read what it says.
 """
 from __future__ import annotations
 
 import json
+import re
+from urllib.parse import quote
 
 from ontology_poc_generator import model_text, notice_email, reader_rows
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
@@ -61,8 +70,12 @@ CREATE TABLE IF NOT EXISTS notify_run (
 CREATE TABLE IF NOT EXISTS notify_delivery (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, user_id INTEGER NOT NULL, channel TEXT CHECK (channel IN ('in_app', 'email')),
     outcome TEXT NOT NULL CHECK (outcome IN ('queued', 'sending', 'sent', 'failed', 'skipped')), reason TEXT, smtp_status INTEGER, address TEXT, subject TEXT, text TEXT,
-    at TEXT NOT NULL);
+    at TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at REAL, resend_of INTEGER, html TEXT, columns_json TEXT);
 CREATE INDEX IF NOT EXISTS notify_delivery_run ON notify_delivery(run_id);
+-- each try of an e-mail (notice_email.drain)
+CREATE TABLE IF NOT EXISTS notify_attempt (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, delivery_id INTEGER NOT NULL, attempt INTEGER NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, smtp_status INTEGER);
+CREATE INDEX IF NOT EXISTS notify_attempt_delivery ON notify_attempt(delivery_id);
 -- watchers (watches.py): a confirmed number a person watches, who hears, and who subscribed to it
 CREATE TABLE IF NOT EXISTS watch (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, owner_id INTEGER, owner TEXT NOT NULL, spec_json TEXT NOT NULL, version INTEGER NOT NULL,
@@ -76,6 +89,7 @@ def ensure_schema(conn) -> None:
     for statement in (part.strip() for part in NOTIFY_SCHEMA.split(';')):
         if statement and not all(line.startswith('--') for line in statement.splitlines()):
             conn.execute(statement)
+    notice_email.migrate(conn)   # a file made before retries: the columns of a delivery that they need
 
 
 def has_schema(conn) -> bool:
@@ -83,12 +97,12 @@ def has_schema(conn) -> bool:
 
 
 def spec_of(conn, action_element_id: str) -> dict:
-    """{recipients, channel, conditions} of an action's notice. A list on file (before A14) is its recipients, in-app, with no condition."""
+    """{recipients, channel, conditions, template} of an action's notice. A list on file (before A14) is its recipients, in-app, with no condition and no template."""
     row = conn.execute('SELECT spec_json FROM action_notify WHERE action_id = ?', (action_element_id,)).fetchone()
     raw = json.loads(row[0]) if row else []
     if isinstance(raw, list):
-        return {'recipients': raw, 'channel': 'in_app', 'conditions': []}
-    return {'recipients': raw.get('recipients') or [], 'channel': raw.get('channel') or 'in_app', 'conditions': raw.get('conditions') or []}
+        return {'recipients': raw, 'channel': 'in_app', 'conditions': [], 'template': None}
+    return {'recipients': raw.get('recipients') or [], 'channel': raw.get('channel') or 'in_app', 'conditions': raw.get('conditions') or [], 'template': raw.get('template') or None}
 
 
 def recipients_of(conn, action_element_id: str) -> list[dict]:
@@ -169,19 +183,22 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     if channel not in CHANNELS:
         raise TypeRefused(tr('通知方式只能是 in_app（站内）、email（邮件）或 both（两种都发）', 'The channel must be in_app, email or both'))
     conditions = _check_notice_conditions(conn, t, payload.get('conditions'), user)
-    spec = {'recipients': clean, 'channel': channel, 'conditions': conditions}
     before = spec_of(conn, row['element_id'])
-    if not conditions_readable(conn, content['type'], [*before['conditions'], *conditions], user):   # what they cannot read, they cannot replace or set
-        raise TypeRefused(tr('这个通知的条件读到你看不到的列或行，只有能看全的人可以改', 'A condition of this notice reads columns or rows you cannot see: only someone who can read all of it may change the notice'), 403)
+    template = _check_template(t, payload['template']) if 'template' in payload else before['template']   # a save with none (the page before templates) keeps the one on file
+    spec = {'recipients': clean, 'channel': channel, 'conditions': conditions, 'template': template}
+    if not conditions_readable(conn, content['type'], [*before['conditions'], *conditions], user) or not template_readable(conn, content['type'], [before['template'], template], user):   # what they cannot read, they cannot replace or set
+        raise TypeRefused(tr('这个通知的条件或文字读到你看不到的列或行，只有能看全的人可以改', 'A condition or the text of this notice reads columns or rows you cannot see: only someone who can read all of it may change the notice'), 403)
     if spec != before:
         conn.execute('BEGIN IMMEDIATE')
         try:
             conn.execute('DELETE FROM action_notify WHERE action_id = ?', (row['element_id'],))
-            if clean or conditions or channel != 'in_app':   # recipients only, in-app, no condition: kept as the plain list it was before A14
-                stored = clean if channel == 'in_app' and not conditions else spec
+            if clean or conditions or template or channel != 'in_app':   # recipients only, in-app, no condition, no template: kept as the plain list it was before A14
+                stored = clean if channel == 'in_app' and not conditions and not template else {k: v for k, v in spec.items() if k != 'template' or v}
                 conn.execute('INSERT INTO action_notify(action_id, spec_json) VALUES (?, ?)', (row['element_id'], json.dumps(stored, ensure_ascii=False)))
             said = lines(conn, clean, content['type'])
             how = _how_text(channel, condition_lines(conn, content['type'], conditions))
+            if template != before['template']:   # said without a placeholder: the log goes to everyone who may see the action
+                how += tr('；通知文字已设置' if template else '；通知文字已清除', '; notice text set' if template else '; notice text cleared')
             log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_changed', before={'lines': lines(conn, before['recipients'], content['type'])},
                      after={'lines': said, 'channel': channel, 'conditions': conditions,
                             'summary': tr('批准后通知：' + (tr('；', '; ').join(said) or '不通知任何人'), 'Notify after approval: ' + ('; '.join(said) or 'nobody')) + how})
@@ -190,7 +207,110 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             conn.execute('ROLLBACK')
             raise
     return {'recipients': clean, 'lines': lines(conn, clean, content['type']), 'channel': channel, 'conditions': conditions,
-            'condition_lines': condition_lines(conn, content['type'], conditions)}
+            'condition_lines': condition_lines(conn, content['type'], conditions), 'template': template}
+
+
+# --- templates ---------------------------------------------------------------------------------------------------------------------------------------
+
+FIXED_PLACEHOLDERS = ('recipient', 'operator')
+MAX_SUBJECT, MAX_BODY, MAX_LINK_LABEL = 200, 4000, 40
+_PLACEHOLDER = re.compile(r'\{\{([^{}]*)\}\}')
+
+
+def _names(t: dict) -> dict[str, str]:
+    """What a placeholder may name -> the property's column: a column, or its name (a column wins when both read the same)."""
+    names = {p['name']: p['column'] for p in t['properties'] if p.get('name')}
+    names.update({p['column']: p['column'] for p in t['properties']})
+    return names
+
+
+def _check_template(t: dict, raw) -> dict | None:
+    """The template as it is kept: {subject, body, link: {label} | None}, or None for none. Refused (400) when a field is too long or missing, a placeholder is unknown or
+    not closed, or anything else is in it."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {'subject', 'body', 'link'}:
+        raise TypeRefused(tr('通知文字要写成 {subject, body, link}', 'The notice text must be {subject, body, link}'))
+    subject, body, link = raw.get('subject'), raw.get('body', ''), raw.get('link')
+    if not isinstance(subject, str) or not subject.strip() or len(subject) > MAX_SUBJECT or not isinstance(body, str) or len(body) > MAX_BODY:
+        raise TypeRefused(tr(f'主题要写 1 到 {MAX_SUBJECT} 个字，正文最多 {MAX_BODY} 个字', f'The subject must be 1 to {MAX_SUBJECT} characters and the body at most {MAX_BODY}'))
+    if link is not None:
+        label = link.get('label') if isinstance(link, dict) and set(link) == {'label'} else None
+        if not isinstance(label, str) or not label.strip() or len(label) > MAX_LINK_LABEL or not label.isprintable():
+            raise TypeRefused(tr(f'链接按钮的文字要写 1 到 {MAX_LINK_LABEL} 个字，不能换行', f'The link button text must be 1 to {MAX_LINK_LABEL} characters, on one line'))
+        link = {'label': label.strip()}
+    known = _names(t)
+    for text in (subject, body):
+        for name in (m.strip() for m in _PLACEHOLDER.findall(text)):
+            if name not in known and name not in FIXED_PLACEHOLDERS:
+                raise TypeRefused(tr(f'“{{{{{name}}}}}”不是“{t["name"]}”的属性，也不是 recipient 或 operator', f'"{{{{{name}}}}}" is not a property of "{t["name"]}", nor recipient or operator'))
+        rest = _PLACEHOLDER.sub('', text)
+        if '{{' in rest or '}}' in rest:
+            raise TypeRefused(tr('有一处 {{ 或 }} 没有配成一个完整的占位符', 'A {{ or }} is not part of a complete placeholder'))
+    return {'subject': subject.strip(), 'body': body, 'link': link}
+
+
+def template_columns(t: dict, template: dict | None) -> set[str]:
+    """The properties a template inserts."""
+    if not template:
+        return set()
+    known = _names(t)
+    return {known[n] for text in (template['subject'], template['body']) for n in (m.strip() for m in _PLACEHOLDER.findall(text)) if n in known and n not in FIXED_PLACEHOLDERS}
+
+
+def template_readable(conn, english: str, templates: list, user: dict | None) -> bool:
+    """Whether this person may read every property these templates insert (a template is shown, and replaced, only by who can)."""
+    row = element_row(conn, type_id(english))
+    if row is None:
+        return False
+    t = _content(row)
+    kept = hidden_columns(conn, row['element_id'], user) if user is not None else set()
+    return not any(template_columns(t, template) & kept for template in templates if template)
+
+
+def _plain(value) -> str:
+    return '' if value is None else str(value).replace(NOTICE_SEPARATOR, ' ')
+
+
+def render(t: dict, template: dict, row: dict, kept: set[str], recipient: str, operator: str) -> dict:
+    """The template filled for one person: {subject, body, columns (the properties inserted, in the type's order), blanked (how many distinct properties were kept
+    from them: blank in the text, never named)}. `kept`: the properties kept from this person. A value is inserted once, as text: a placeholder in a value is not read."""
+    known = _names(t)
+    used, blank = set(), set()
+
+    def one(match) -> str:
+        name = match.group(1).strip()
+        if name == 'recipient':
+            return recipient
+        if name == 'operator':
+            return operator
+        column = known.get(name)
+        if column is None:   # a property gone since it was saved
+            return ''
+        if column in kept:
+            blank.add(column)
+            return ''
+        used.add(column)
+        return _plain(row.get(column))
+    subject = ' '.join(_PLACEHOLDER.sub(one, template['subject']).split())
+    body = _PLACEHOLDER.sub(one, template['body'])
+    return {'subject': subject, 'body': body, 'columns': [p['column'] for p in t['properties'] if p['column'] in used], 'blanked': len(blank)}
+
+
+def link_of(template: dict | None, type_english: str, t: dict, row: dict) -> dict | None:
+    """The link button for an object: its words, the type, and the search that finds it on the type's objects tab (the key's values)."""
+    if not template or not template.get('link'):
+        return None
+    return {'label': template['link']['label'], 'type': type_english, 'q': ' '.join(_plain(row.get(c)) for c in t['key'])}
+
+
+def _link_line(link: dict | None) -> str | None:
+    """The link as a line of an e-mail: its words and where it goes in the app."""
+    return f'{link["label"]}: #/types/{quote(link["type"], safe="")}/objects?q={quote(link["q"], safe="")}' if link else None
+
+
+def _in_app_text(rendered: dict) -> str:
+    return rendered['subject'] + ('\n' + rendered['body'] if rendered['body'].strip() else '')
 
 
 CHANNEL_WORDS = TrMap({'in_app': ('站内', 'in-app'), 'email': ('邮件', 'by e-mail'), 'both': ('站内和邮件', 'in-app and by e-mail')})
@@ -411,6 +531,7 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         said = text
         text = lambda: f'{said() if callable(said) else said} {_doubled_sentence(flags)}'
     text = kept_in_both(text)
+    template = spec['template']
     people = [p for p in list_users(conn) if not p['disabled']]
     found: dict[int, dict] = {}
     for r in recipients:
@@ -436,7 +557,9 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                             found[p['id']] = p
         except (KeyError, TypeError, AttributeError):
             continue
-    quoted = set(t['key']) | set(columns if columns is not None else content.get('properties') or []) | {c['column'] for c in spec['conditions'] if 'aggregate' not in c}
+    # a template quotes nothing the person may not read: what it inserts is blank for them (below), so only the key and the conditions' columns decide
+    quoted = (set(t['key']) | {c['column'] for c in spec['conditions'] if 'aggregate' not in c} if template
+              else set(t['key']) | set(columns if columns is not None else content.get('properties') or []) | {c['column'] for c in spec['conditions'] if 'aggregate' not in c})
     told = 0
     for person in found.values():
         if approver is not None and person['id'] == approver.get('id'):
@@ -447,6 +570,15 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
                 or quoted & hidden_columns(conn, type_row['element_id'], person) or not _aggregates_readable(conn, content['type'], spec['conditions'], person)
                 or (readable is not None and not readable(person))):
             skip(conn, run_id, person['id'], 'no_access')
+            continue
+        if template:   # this person's own text: what they may not read is blank in it
+            made = render(t, template, row, hidden_columns(conn, type_row['element_id'], person), person['display_name'], (approver or {}).get('display_name') or (approver or {}).get('username') or '')
+            link = _link_line(link_of(template, content['type'], t, row))
+            mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')
+            if model_text.ENABLED:
+                model_text.check('record', 'notice/approved', {'text': _in_app_text(made)})
+            told += send(conn, run_id, person, spec['channel'], content['name'], record_id, _in_app_text(made), made['subject'], email_text=mail,
+                         page=notice_email.html_of(made['subject'], made['body'], link), columns=made['columns'])
             continue
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
             model_text.check('record', 'notice/approved', {'text': text})
@@ -493,13 +625,15 @@ def skip(conn, run_id: int, user_id: int, reason: str, channel: str | None = Non
     conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, reason, at) VALUES (?, ?, ?, 'skipped', ?, ?)", (run_id, user_id, channel, reason, now_text()))
 
 
-def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: int | None, text: str, subject: str) -> int:
+def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: int | None, text: str, subject: str, email_text: str | None = None,
+         page: str | None = None, columns: list[str] | None = None) -> int:
     """Tell one person on the channel(s): an in-app notice (named `name`: an action's name, or watch:<id>), and/or an e-mail queued to their address. 1 when
-    anything reached them or was queued for them."""
+    anything reached them or was queued for them. A template's notice sends its own e-mail text and HTML part, and records the properties it inserted (`columns`)."""
     reached = 0
+    shown = json.dumps(columns, ensure_ascii=False) if columns is not None else None
     if channel in ('in_app', 'both'):
         conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), name, record_id, text))
-        conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, at) VALUES (?, ?, 'in_app', 'sent', ?)", (run_id, person['id'], now_text()))
+        conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, columns_json, at) VALUES (?, ?, 'in_app', 'sent', ?, ?)", (run_id, person['id'], shown, now_text()))
         reached = 1
     if channel in ('email', 'both'):
         address = notice_email.address_of((person.get('attrs') or {}).get(notice_email.EMAIL_ATTR))
@@ -508,8 +642,8 @@ def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: in
         elif not notice_email.ready(conn):
             skip(conn, run_id, person['id'], 'no_mail_server', 'email')
         else:
-            conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?)",
-                         (run_id, person['id'], address, subject, text.replace(NOTICE_SEPARATOR, '\n\n'), now_text()))
+            conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, html, columns_json, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?, ?, ?)",
+                         (run_id, person['id'], address, subject, (email_text if email_text is not None else text).replace(NOTICE_SEPARATOR, '\n\n'), page, shown, now_text()))
             reached = 1
     return reached
 
@@ -537,22 +671,64 @@ def _log_run(conn, element_id: str, record_id: int | None, run_id: int, outcome:
     log_line(conn, 'system', element_id, 'action_notified', None, {'record': record_id, 'run': run_id, 'text': text}, user_id=None)
 
 
+def _migrated(conn) -> bool:
+    """Whether a workspace file has the delivery columns of retries (a read of one made before them shows no tries until a write or the sender moves it)."""
+    return any(row[1] == 'tries' for row in conn.execute('PRAGMA table_info(notify_delivery)'))
+
+
 def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
-    """The last RUNS_SHOWN notice runs of an action this person may read (a run about a row a rule keeps from them is not shown)."""
+    """The last RUNS_SHOWN notice runs of an action this person may read (a run about a row a rule keeps from them is not shown). A test send is shown to the
+    person who made it only. Each run lists its e-mails with every try (`deliveries`), to whoever reads the counts."""
     from ontology_poc_generator.object_types import _action_line_readable
     out = []
     if not has_schema(conn):
         return out
     english = _content(action_row)['type']
     told = counts_readable(conn, english, spec_of(conn, action_row['element_id']), user)   # how many it reached: only to who reads every row they were found over
+    people = {u['id']: u for u in list_users(conn)}
+    caches: dict = {}
     for run_id, at, record_id, outcome, reason, detail in conn.execute(
             "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? ORDER BY id DESC LIMIT ?", (action_row['element_id'], RUNS_SHOWN)).fetchall():
-        if _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
-            doubled = (json.loads(detail) if detail else {}).get('doubled') or []
+        info = json.loads(detail) if detail else {}
+        test = bool(info.get('test'))
+        if test and (user is None or info.get('by') != user.get('id')):
+            continue
+        if test or _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
+            doubled = info.get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
-            shown = outcome if told or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told else {}),
-                        **({'doubled': seen} if seen else {})})
+            shown = outcome if told or test or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id)} if told or test else {}),
+                        **({'doubled': seen} if seen else {}), **({'test': True} if test else {}),
+                        **({'deliveries': _deliveries(conn, run_id, action_row, user, people, caches)} if (told or test) and _migrated(conn) else {})})
+    return out
+
+
+def _handle(conn, run_id: int, delivery_id: int) -> str:
+    """What a page calls an e-mail of a run: "<run>.<its place among the run's e-mails>". Not the row's own number, which counts every delivery of the workspace, and so
+    every one to a person or about a row this reader cannot see."""
+    place = conn.execute("SELECT COUNT(*) FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' AND id <= ?", (run_id, delivery_id)).fetchone()[0]
+    return f'{run_id}.{place}'
+
+
+def _delivery_of(conn, handle) -> int | None:
+    """The row of a handle (_handle), or None when there is no such e-mail."""
+    found = re.fullmatch(r'([1-9][0-9]{0,15})\.([1-9][0-9]{0,6})', handle) if isinstance(handle, str) else None
+    if found is None:
+        return None
+    row = conn.execute("SELECT id FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT 1 OFFSET ?", (int(found[1]), int(found[2]) - 1)).fetchone()
+    return row[0] if row else None
+
+
+def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> list[dict]:
+    """The e-mails of one run, each with every try, and whether this person may send it again."""
+    out = []
+    for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
+                          (run_id, RUNS_SHOWN)).fetchall():
+        who = people.get(d[1])
+        out.append({'id': _handle(conn, run_id, d[0]), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
+                    'resend_of': _handle(conn, run_id, d[7]) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
+                    'tries': [{'attempt': n, 'at': when, 'outcome': result, 'reason': why, 'status': code}
+                              for n, when, result, why, code in conn.execute('SELECT attempt, at, outcome, reason, smtp_status FROM notify_attempt WHERE delivery_id = ? ORDER BY attempt', (d[0],))]})
     return out
 
 
@@ -635,7 +811,12 @@ def notify_view(conn, action_row: dict, user: dict | None) -> dict:
     readable = [condition_readable(conn, english, c, user) for c in spec['conditions']]
     said = condition_lines(conn, english, spec['conditions'])
     hidden = not all(readable)
+    t = _content(element_row(conn, type_id(english)))
+    kept = hidden_columns(conn, type_id(english), user) if user is not None else set()
+    template_shown = template_readable(conn, english, [spec['template']], user)
     return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'],
+            'template': (spec['template'] if template_shown else {'hidden': True}) if spec['template'] else None,
+            'placeholders': {'properties': [{'column': p['column'], 'name': p.get('name') or p['column']} for p in t['properties'] if p['column'] not in kept], 'fixed': list(FIXED_PLACEHOLDERS)},
             'conditions': [c if ok else {'hidden': True} for c, ok in zip(spec['conditions'], readable)],
             'condition_lines': [line if ok else tr('一个你看不到的条件', "a condition you can't see") for line, ok in zip(said, readable)], 'conditions_hidden': hidden,
             'email_ready': notice_email.ready(conn), 'aggregate_relations': aggregate_relations(conn, english, user), 'runs': [] if hidden else action_runs(conn, action_row, user)}
@@ -667,6 +848,19 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
     return tuple(_canonical(wanted.get(c)) for c in key) in kept
 
 
+def _object_link(conn, record_id: int, cache: dict) -> dict:
+    """{'link': {label, type, q}} for a notice whose action's template has a link button, else nothing: where the button goes (the object on its type's objects tab)."""
+    rec = conn.execute('SELECT action_id, type_id, key_json FROM action_record WHERE id = ?', (record_id,)).fetchone()
+    if rec is None:
+        return {}
+    spec = cache.setdefault(('spec', rec[0]), spec_of(conn, rec[0]))
+    link = (spec['template'] or {}).get('link')
+    if not link:
+        return {}
+    key = json.loads(rec[2])
+    return {'link': {'label': link['label'], 'type': rec[1][len(TYPE_PREFIX):], 'q': ' '.join(_plain(v) for v in key.values())}}
+
+
 def list_notices(conn, user: dict | None) -> dict:
     """This person's notices, newest first (the last LISTED that they may still read), and how many of those are unread. Each is checked again as it is read:
     access taken away since (the type, a column, a row rule) takes the notice with it."""
@@ -686,7 +880,7 @@ def list_notices(conn, user: dict | None) -> dict:
             if definition is not None:
                 shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'definition': definition})
         elif _still_readable(conn, r, user, cache):
-            shown.append({'id': i, 'at': at, 'action': a, 'record': r, 'text': in_language(t), 'read': read is not None})
+            shown.append({'id': i, 'at': at, 'action': a, 'record': r, 'text': in_language(t), 'read': read is not None, **_object_link(conn, r, cache)})
     return {'notices': shown, 'unread': sum(1 for n in shown if not n['read'])}
 
 
@@ -869,3 +1063,135 @@ def deliver_packets(conn, document_row: dict, walk: dict) -> int:
         conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, NULL, ?)', (packet['user_id'], now_text(), document_row['element_id'], text))
         told += 1
     return told
+
+
+# --- preview, test send and resend --------------------------------------------------------------------------------------------------------------------
+
+def _person(conn, user: dict | None) -> dict:
+    """This person's own account, as the people notices go to are read (their attributes, their address): never a token's."""
+    if user is None or user.get('token_id') is not None:
+        raise TypeRefused(tr('通知文字的预览、试发和重发要由本人登录页面来做，令牌不能做', 'Previewing, test-sending and resending a notice are done by a person signed in to the page, not by a token'), 403)
+    found = next((u for u in list_users(conn) if u['id'] == user.get('id')), None)
+    if found is None:
+        raise TypeRefused(tr('没有这个账号', 'There is no such account'), 403)
+    return found
+
+
+def _rendered(conn, payload: dict, user: dict | None, person: dict):
+    """(action row, content, type, spec, template, the chosen row, its rendering for this person): the template of the request, or the saved one, filled for the
+    object they chose, under their own access."""
+    from ontology_poc_generator.object_actions import _action_row
+    from ontology_poc_generator.writeback import _chosen_row   # the row a person may read, picked by its key, as a test send of a write-back picks it
+    row = _action_row(conn, payload.get('action'), user)
+    content = _content(row)
+    spec = spec_of(conn, row['element_id'])
+    full = _content(element_row(conn, type_id(content['type'])))
+    seen = {**full, 'properties': [p for p in full['properties'] if p['column'] not in hidden_columns(conn, type_id(content['type']), user)]}   # a draft names only what its writer sees
+    template = _check_template(seen, payload['template']) if payload.get('template') is not None else spec['template']
+    if template is None:
+        raise TypeRefused(tr('这个通知还没有写文字', 'This notice has no text yet'), 409)
+    t, found, _ = _chosen_row(conn, content, payload, user)
+    name = person['display_name']
+    made = render(t, template, found, hidden_columns(conn, type_id(content['type']), user), name, name)   # a preview and a test name the reader as both: they are the only person in it
+    return row, content, t, spec, template, found, made
+
+
+def preview(conn, payload: dict, who: str | None, user: dict | None) -> dict:
+    """{action, key, template?}: the text for the object the key names, filled as this person would read it (a property kept from them blank, and only counted in
+    `blanked`). The template is the one sent, or the saved one. Nothing is written."""
+    person = _person(conn, user)
+    _, content, t, _, template, found, made = _rendered(conn, payload, user, person)
+    return {'subject': made['subject'], 'body': made['body'], 'link': link_of(template, content['type'], t, found), 'blanked': made['blanked']}
+
+
+def test_send(conn, payload: dict, who: str | None, user: dict | None) -> dict:
+    """{action, key}: send the saved template, filled for the object the key names, by e-mail to this person only, marked as a test (the subject begins [Test]).
+    Needs a mail server and an address of their own; the sender sends it, with the same tries as any e-mail."""
+    person = _person(conn, user)
+    from ontology_poc_generator.object_actions import _action_row
+    saved = spec_of(conn, _action_row(conn, payload.get('action'), user)['element_id'])['template']
+    if saved is None:
+        raise TypeRefused(tr('这个通知还没有写文字，先保存再试发', 'This notice has no text yet: save it before a test send'), 409)
+    address = notice_email.address_of((person.get('attrs') or {}).get(notice_email.EMAIL_ATTR))
+    if address is None:
+        raise TypeRefused(tr('你自己还没有邮箱地址，试发要发到你自己', 'You have no e-mail address of your own, and a test goes to you'), 409)
+    if not notice_email.ready(conn):
+        raise TypeRefused(tr('还没有设置邮件服务器', 'No mail server is set up'), 409)
+    row, content, t, _, template, found, made = _rendered(conn, {**payload, 'template': None}, user, person)
+    link = _link_line(link_of(template, content['type'], t, found))
+    mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')
+    subject = f'[Test] {made["subject"]}'
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        run_id = open_run(conn, 'action', row['element_id'], None, 'test')
+        delivery = conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, html, columns_json, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?, ?, ?)",
+                                (run_id, person['id'], address, subject, mail, notice_email.html_of(subject, made['body'], link), json.dumps(made['columns'], ensure_ascii=False), now_text())).lastrowid
+        close_run(conn, run_id, detail={'test': True, 'by': person['id']})
+        log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_test', after={'delivery': delivery, 'summary': tr('给自己试发了一封通知邮件', 'Sent a test notice e-mail to themself')})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    notice_email.wake(conn)
+    return {'delivery': _handle(conn, run_id, delivery), 'state': 'queued'}
+
+
+def _resend_problem(conn, delivery_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> tuple[int, str] | None:
+    """Why this e-mail cannot be sent again by this person: (status, words), or None when it can. A person, not a token; an e-mail of this action that went or
+    failed, not a test and not one still on its way; to a person who is active, has an address and may still read what it says (the properties it inserted and the
+    object's row)."""
+    if user is None or user.get('token_id') is not None or user.get('role') == 'viewer':
+        return 403, tr('只有能改这个行为的人可以重发', 'Only a person who may edit the action can send it again')
+    d = conn.execute("SELECT d.outcome, d.user_id, d.columns_json, d.subject, d.text, d.html, r.record_id, r.detail_json, r.subject FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id "
+                     "WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone()
+    if d is None or d[8] != action_row['element_id']:
+        return 404, tr('没有这封邮件', 'There is no such e-mail')
+    if (json.loads(d[7]) if d[7] else {}).get('test'):
+        return 409, tr('试发不重发：再试发一次', 'A test is not sent again: test again')
+    if d[0] not in ('sent', 'failed'):
+        return 409, tr('这封邮件还没有结束', 'This e-mail has not finished yet')
+    who = people.get(d[1])
+    if who is None or who['disabled']:
+        return 409, tr('这个人已停用', 'This person is disabled')
+    if notice_email.address_of((who.get('attrs') or {}).get(notice_email.EMAIL_ATTR)) is None:
+        return 409, tr('这个人没有邮箱地址', 'This person has no e-mail address')
+    english = _content(action_row)['type']
+    if hidden_columns(conn, type_id(english), who) & set(json.loads(d[2] or '[]')) or not _still_readable(conn, d[6], who, caches.setdefault(who['id'], {})):
+        return 409, tr('这个人现在已经不能读这封邮件里的内容', 'This person may no longer read what this e-mail says')
+    return None
+
+
+def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
+    """{delivery}: send an e-mail of a run again: the same subject, text and HTML part, to the person's address now, recorded as a new delivery of the same run
+    (`resend_of`) with its own tries. Refused as _resend_problem says. The sender sends it."""
+    _person(conn, user)
+    delivery_id = _delivery_of(conn, payload.get('delivery')) if has_schema(conn) else None
+    if delivery_id is None:
+        raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
+    found = conn.execute("SELECT r.subject FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone() if has_schema(conn) else None
+    action = element_row(conn, found[0]) if found else None
+    if action is None:
+        raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
+    from ontology_poc_generator.object_actions import _action_row
+    _action_row(conn, _content(action)['name'], user)
+    english = _content(action)['type']
+    if not counts_readable(conn, english, spec_of(conn, action['element_id']), user):   # its run is shown only to who reads what it was found over
+        raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
+    people = {u['id']: u for u in list_users(conn)}
+    problem = _resend_problem(conn, delivery_id, action, user, people, {})
+    if problem is not None:
+        raise TypeRefused(problem[1], problem[0])
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        old = conn.execute('SELECT run_id, user_id, subject, text, html, columns_json FROM notify_delivery WHERE id = ?', (delivery_id,)).fetchone()
+        address = notice_email.address_of((people[old[1]].get('attrs') or {}).get(notice_email.EMAIL_ATTR))
+        made = conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, address, subject, text, html, columns_json, resend_of, at) VALUES (?, ?, 'email', 'queued', ?, ?, ?, ?, ?, ?, ?)",
+                            (old[0], old[1], address, old[2], old[3], old[4], old[5], delivery_id, now_text())).lastrowid
+        log_line(conn, who or tr('未署名', 'unsigned'), action['element_id'], 'notify_resend', after={'delivery': made, 'resend_of': delivery_id,
+                                                                                                  'summary': tr('把一封通知邮件又发了一次', 'Sent a notice e-mail again')})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    notice_email.wake(conn)
+    return {'delivery': _handle(conn, old[0], made), 'state': 'queued'}
