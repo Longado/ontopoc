@@ -278,7 +278,7 @@ HIDDEN = lambda: tr('你看不到这一轮的回答：它用到了你不能看�
 AGAIN_STEP = lambda: tr('按这一轮的计划、在你能看的范围里重新算了一遍，没有再问模型', 'Worked out again from this turn\'s plan, on what you may see; the model was not asked again')
 NOT_AGAIN = lambda: tr('这一轮没有可以重新算的计划。', 'This turn has no plan to work out again.')
 NUMBERED = ('answered', 'no_data', 'from_documents', 'from_outside')
-DROPPED = ('id', 'question', 'asked_at', 'reasoning', 'model', 'conversation', 'outside', 'outside_text')
+DROPPED = ('id', 'question', 'asked_at', 'reasoning', 'model', 'conversation', 'outside', 'outside_text', 'follow_ups')
 
 
 def _hidden(reason: str | None = None, **more) -> dict:

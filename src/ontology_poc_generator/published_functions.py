@@ -499,7 +499,7 @@ def _granted(conn, user: dict | None, english: str, profile) -> str | None:
     if not isinstance(profile, str) or not ENGLISH_NAME.fullmatch(profile):
         _refuse('profile 写智能体配置的英文名', 'profile is the English name of an agent profile')
     row = element_row(conn, agent_profiles.profile_id(profile))
-    if not agent_profiles.visible(row, user, conn) or row['state'] != 'confirmed' or english not in (_content(row).get('functions') or []):
+    if not agent_profiles.visible(row, user, conn) or row['state'] != 'confirmed' or english not in {g.partition('@')[0] for g in _content(row).get('functions') or []}:   # a grant is a name, or name@version (function_asks)
         _refuse(f'智能体配置“{profile}”没有允许调用这个函数（它要已确认，你能用，并写明这个函数）', f'The agent profile "{profile}" does not grant this function (it must be confirmed, yours to use, and name the function)',
                 403, 'no_grant')
     return profile
@@ -612,6 +612,9 @@ def call(conn, user: dict | None, payload: dict) -> dict:
     with _reading(conn):
         row, out = _callable(conn, user, payload.get('function'))
         profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
+        if profile is not None:   # a profile that pins the version (name@N) gets that one
+            from ontology_poc_generator import function_asks
+            out = function_asks.pinned(conn, profile, out)
     return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True)
 
 
