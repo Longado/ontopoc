@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 
 from ontology_poc_generator import published_functions as pf
 from ontology_poc_generator.lang import tr
@@ -91,8 +92,14 @@ def grants(conn, user: dict | None, value) -> list[str]:
         pf._refuse('一个函数只能写一次', 'A function may be named once')
     pf.profile_functions(conn, user, [n for n, _ in named])   # published now, and this person's to see
     for name, number in named:
-        if number is not None and version_content(conn, name, number) is None:
+        if number is None:
+            continue
+        content = version_content(conn, name, number)
+        if content is None:
             pf._refuse(f'函数“{name}”没有发布过版本 {number}', f'The function "{name}" never had a version {number} published')
+        for spec in content['inputs']:   # the version that will run: its inputs are this person's to read
+            if not pf._input_visible(conn, user, spec):
+                pf._refuse(f'函数“{name}”的版本 {number} 读的输入 {spec["name"]} 你看不到', f'Version {number} of the function "{name}" reads the input {spec["name"]}, which you may not see')
     return sorted(value, key=lambda g: parts(g)[0])
 
 
@@ -114,6 +121,12 @@ def _hidden_names(conn, user: dict | None, content: dict) -> set[str]:
     return out
 
 
+def _hit(text, kept: set[str]) -> bool:
+    """Whether the text holds the name of a column kept from the reader, in any casing (a substring: 订单金额 holds 金额)."""
+    folded = unicodedata.normalize('NFKC', str(text or '')).casefold()
+    return any(unicodedata.normalize('NFKC', k).casefold() in folded for k in kept if k)
+
+
 def _runnable(conn, user: dict | None, grant: str) -> dict | None:
     """The version a grant runs now, as {'name', 'version', 'content', 'pinned'}, when it is published and every input is this person's to read; else None."""
     name, number = parts(grant)
@@ -127,14 +140,20 @@ def _runnable(conn, user: dict | None, grant: str) -> dict | None:
     return {'name': name, 'version': version, 'content': content, 'pinned': number is not None}
 
 
-def pinned(conn, profile: str, out: dict) -> dict:
-    """`out` (published_functions.published) as the confirmed profile `profile` grants it: the version it pins, when it pins one."""
+def pinned(conn, user: dict | None, profile: str, out: dict) -> dict:
+    """`out` (published_functions.published) as the confirmed profile `profile` grants it: the version it pins, when it pins one. A pinned version that is not
+    there is refused (409), never replaced by the latest; the inputs of the version that will run must be this person's to read (404 naming the input)."""
     from ontology_poc_generator import agent_profiles
     name = out['content']['english_name']
     for grant in pf._content(element_row(conn, agent_profiles.profile_id(profile))).get('functions') or []:
         if parts(grant)[0] == name and parts(grant)[1] is not None:
             content = version_content(conn, name, parts(grant)[1])
-            return out if content is None else {**out, 'version': parts(grant)[1], 'content': content}
+            if content is None:
+                pf._refuse(f'这个智能体配置固定的版本 {parts(grant)[1]} 现在没有了，不能调用', f'The version {parts(grant)[1]} this agent profile pins is not available, so it cannot be called', 409, 'not_published')
+            for spec in content['inputs']:
+                if not pf._input_visible(conn, user, spec):
+                    pf._no_input(spec)
+            return {**out, 'version': parts(grant)[1], 'content': content}
     return out
 
 
@@ -151,9 +170,11 @@ def offered(conn, user: dict | None, profile: dict | None) -> list[dict]:
                 continue
             content = found['content']
             kept = _hidden_names(conn, user, content)
-            columns = [c['name'] for c in content['columns'] if c['name'] not in kept]
-            described = content['description'] if content['description'] and not marker_found(content['description']) and not any(h in content['description'] for h in kept) else ''
-            out.append({**found, 'description': described, 'columns': columns})
+            if _hit(found['name'], kept):   # its own English name holds one: not offered, and nothing of it is named
+                continue
+            columns = [c['name'] for c in content['columns'] if not _hit(c['name'], kept)]
+            described = content['description'] if content['description'] and not marker_found(content['description']) and not _hit(content['description'], kept) else ''
+            out.append({**found, 'description': described, 'columns': columns, 'hidden': kept})
     return out
 
 
@@ -243,13 +264,16 @@ def run(conn, user: dict | None, profile: dict, functions: list[dict], asked, ca
 
 def _answer(profile: dict, found: dict, got: dict, line: int, run_id: int, rows_out: int, cap: int, said: dict) -> dict:
     table = got['table']
-    shown = table['rows'][:cap]
     content = found['content']
-    marked = any(c.get('model_written') for c in table['columns'])
-    columns = [{'column': c['name'], 'name': c['name'], 'type': c.get('type'), 'key': False, **({'model_written': True} if c.get('model_written') else {})} for c in table['columns']]
-    path = tr(f'调用已发布的函数“{content["name"]}”（版本 {found["version"]}）', f'Called the published function "{content["name"]}" (version {found["version"]})')
+    kept = found.get('hidden') or set()
+    at = [i for i, c in enumerate(table['columns']) if not _hit(c['name'], kept)]   # a column kept from the reader, or named like one, goes with its values
+    shown = [[r[i] for i in at] for r in table['rows'][:cap]]
+    marked = any(table['columns'][i].get('model_written') for i in at)
+    columns = [{'column': c['name'], 'name': c['name'], 'type': c.get('type'), 'key': False, **({'model_written': True} if c.get('model_written') else {})} for c in (table['columns'][i] for i in at)]
+    title = content['english_name'] if _hit(content['name'], kept) else content['name']
+    path = tr(f'调用已发布的函数“{title}”（版本 {found["version"]}）', f'Called the published function "{title}" (version {found["version"]})')
     note = tr(f'一共 {rows_out} 行，只显示前 {len(shown)} 行（这个智能体配置每次查询最多返回 {cap} 行）。', f'{rows_out} rows in all; the first {len(shown)} are shown (this agent profile returns at most {cap} rows a query).') if rows_out > cap else ''
-    function = {'id': content['english_name'], 'name': content['name'], 'version': found['version'], 'pinned': found['pinned'], 'record': run_id, 'call': line,
+    function = {'id': content['english_name'], 'name': title, 'version': found['version'], 'pinned': found['pinned'], 'record': run_id, 'call': line,
                 'rows': rows_out, 'shown': len(shown), **({'cut_at': cap} if rows_out > cap else {}), **({'model_written': True} if marked else {})}
     return {'status': 'answered', 'path': path,
             'answer': {'total': rows_out, 'function': function,

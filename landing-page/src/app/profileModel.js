@@ -171,8 +171,11 @@ export const presetsOf = (profiles, id) => (profiles ?? []).find((p) => p.id ===
 /** What goes in the box under a picked preset: its input hint, or "" once the text is no longer that question. */
 export const hintFor = (presets, text) => presets.find((p) => p.question === text)?.hint ?? "";
 
-/** The follow-up questions an answer offers (the profile's switch is on and the writer gave some; each is the model's, checked by code). */
-export const followUpsOf = (record) => (record?.follow_ups ?? []).map((f) => f.text).filter(Boolean);
+/** The follow-up questions an answer offers, each {text, model}: the profile's switch is on and the writer gave some; each is the model's, checked by code. */
+export const followUpsOf = (record) => (record?.follow_ups ?? []).filter((f) => f.text).map((f) => ({ text: f.text, model: Boolean(f.from_model) }));
+
+/** The mark a model-written text carries on the page (the one the other model-written columns and cells show). */
+export const modelMark = (model) => (model ? t("data.modelWritten.badge") : "");
 
 /** The line under an answer a function gave: which function and version, whether it was pinned, and how many rows of the total are shown. "" for any other answer. */
 export function functionLine(record) {

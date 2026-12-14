@@ -568,7 +568,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     box = {}
     result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread)
     result = outside_mcp.attach(result, box.get('outside'))
-    shown = _follow_ups(sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
+    shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
     return {**result, 'follow_ups': shown} if shown else result
 
 
@@ -652,20 +652,44 @@ def agent_profiles_cap(profile: dict) -> int:
 FOLLOW_UPS = 3   # suggestions shown with an answer
 
 
-def _follow_ups(sc: dict, profile: dict | None, given) -> list[dict]:
+def _folded(text: str) -> str:
+    return unicodedata.normalize('NFKC', text).casefold()
+
+
+def _unsayable(conn, sc: dict) -> set[str]:
+    """The names a suggestion may not hold, folded: the columns kept from the asker on the types they read (the column and its display name), and every name
+    (English and display, and the properties') of each object type that is not in this asker's scope for this profile: a type hidden from them, not confirmed
+    for them, or outside the profile. A name of one character is left out: it would match everything."""
+    from ontology_poc_generator.object_types import TYPE_PREFIX, _content, element_row
+    names = set()
+    for t in sc['types'].values():
+        for p in t['content']['properties']:
+            if p['column'] in t['hidden']:
+                names |= {p['column'], p.get('name') or ''}
+        names |= set(t['hidden'])
+    for (element,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ?', (len(TYPE_PREFIX), TYPE_PREFIX)).fetchall():
+        if element[len(TYPE_PREFIX):] in sc['types']:
+            continue
+        row = element_row(conn, element)
+        content = _content(row) if row is not None and row['content_json'] else {}
+        names |= {element[len(TYPE_PREFIX):], content.get('name') or '', *(x for p in content.get('properties') or [] for x in (p.get('column') or '', p.get('name') or ''))}
+    return {_folded(n) for n in names if isinstance(n, str) and len(n.strip()) >= 2}
+
+
+def _follow_ups(conn, sc: dict, profile: dict | None, given) -> list[dict]:
     """The follow-up questions the writer offered (a profile that asked for them), checked by code: text, one line, at most MAX_QUESTION characters, no marker
     words, none that names a column kept from the asker, none twice, the first FOLLOW_UPS. Each is labelled as the model's; none for a profile without the switch."""
     if profile is None or not profile['content'].get('follow_ups') or not isinstance(given, list):
         return []
     from ontology_poc_generator.marker_text import hidden, marker_found
-    kept = {c for t in sc['types'].values() for c in t.get('hidden', ())}
+    kept = _unsayable(conn, sc)
     out = []
     for text in given:
         if not isinstance(text, str):
             continue
         text = text.strip()
         if not text or len(text) > wq.MAX_QUESTION or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text) or hidden(text) or marker_found(text) \
-                or any(c in text for c in kept) or any(text == o['text'] for o in out):
+                or any(c in _folded(text) for c in kept) or any(text == o['text'] for o in out):
             continue
         out.append({'text': text, 'from_model': True})
         if len(out) == FOLLOW_UPS:

@@ -21,7 +21,7 @@ import { State } from "./TypesPage.jsx";
 import { formatDate, useT } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { answerFromDocuments } from "./documentModel.js";
-import { followUpsOf, functionLine, hintFor, pickable, presetsOf, profileLine } from "./profileModel.js";
+import { followUpsOf, functionLine, hintFor, modelMark, pickable, presetsOf, profileLine } from "./profileModel.js";
 import { linkLine } from "./linkModel.js";
 import { isFromOutside, outsideView } from "./outsideModel.js";
 import { OutsideText } from "./McpServersPage.jsx";
@@ -475,7 +475,10 @@ function FollowUps({ list, onAsk, disabled }) {
   return (
     <div className="followups">
       <span className="muted small">{t("ask.chat.followUp")}</span>
-      <div className="chips">{list.map((q) => <button key={q} className="chip" disabled={disabled} onClick={() => onAsk(q)}>{q}</button>)}</div>
+      <div className="chips">{list.map((item) => {
+        const q = typeof item === "string" ? item : item.text;   // a code-made suggestion is text; the model's carries its mark
+        return <button key={q} className="chip" disabled={disabled} title={item.model ? modelMark(true) : undefined} onClick={() => onAsk(q)}>{q}{item.model && <span className="chip-mark small muted"> · {modelMark(true)}</span>}</button>;
+      })}</div>
     </div>
   );
 }

@@ -614,7 +614,7 @@ def call(conn, user: dict | None, payload: dict) -> dict:
         profile = _granted(conn, user, out['content']['english_name'], payload.get('profile'))
         if profile is not None:   # a profile that pins the version (name@N) gets that one
             from ontology_poc_generator import function_asks
-            out = function_asks.pinned(conn, profile, out)
+            out = function_asks.pinned(conn, user, profile, out)
     return _run(conn, user, out['content'], 'call', out['version'], profile, granted=True)
 
 

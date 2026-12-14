@@ -189,8 +189,8 @@ class AccessTests(AskFunctionCase):
             body = self.ask_through(team['ann'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
             self.assertEqual(body['status'], 'answered', body)
             self.assertEqual(body['answer']['total'], len(annes))   # Ann's own rows, not Vera's
-            amounts = {r[1] for r in body['answer']['objects']['rows']}
-            self.assertEqual(amounts, {None})   # kept from Ann: the code never read it (kept_amounts' own column holds None too)
+            self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])   # the column kept from Ann is not in her answer at all
+            self.assertTrue(all(len(r) == 1 for r in body['answer']['objects']['rows']))
             kept = self.ask_through(team['bob'], made['id'], '每张订单的金额是多少？', writes='steps')[1]
             self.assertIn('金额', model.prompts[2])   # Bob may read it: the column is named to the model for him
             self.assertEqual((kept['status'], kept['answer']['total']), ('answered', len(annes)), kept)
@@ -253,8 +253,8 @@ class HiddenNamesTests(AskFunctionCase):
             body = self.ask_through(team['ann'], made['id'], '订单')[1]
             self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])
             self.assertNotIn('金额', model.prompts[1])   # neither the column 订单金额 nor the function's name 金额表 reach the model
-            self.assertNotIn('金额', json.dumps({k: v for k, v in body.items() if k != 'question'}, ensure_ascii=False).replace('订单', ''))
-            self.assertNotIn('named_amounts', model.prompts[1])   # a function whose own name holds it is not offered
+            self.assertNotIn('金额', json.dumps({k: body[k] for k in ('path', 'answer')}, ensure_ascii=False).replace('订单', ''))   # what code wrote; the recorded model reply is its own words
+            self.assertIn('Function: named_amounts (version 1)\nDescription: Orders with an amount\nOutput columns: order_no\n', model.prompts[1])   # offered by its English name, with the one column she may read
             bob = self.ask_through(team['bob'], made['id'], '订单')[1]
             self.assertIn('订单金额', [c['column'] for c in bob['answer']['objects']['columns']])
 
