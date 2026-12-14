@@ -17,7 +17,6 @@ from ontology_poc_generator import accounts, explorer, query_sql, workspace_stor
 from ontology_poc_generator.reader_rows import whole_marker
 from ontology_poc_generator.workspace_store import _quote, open_workspace
 from tests import test_query_sql as world
-from tests.test_query_sql import setUpModule   # noqa: F401  (the regex worker's start budget for QueryWorld, as in that module)
 
 
 class _Bound:
@@ -79,6 +78,13 @@ def outcome(read):
 
 class FieldList(world.QueryWorld):
     test_query_and_qa_answer_as_the_python_engine_does = None
+
+    @classmethod
+    def setUpClass(cls):
+        """test_query_sql's regex-worker start budget (its setUpModule), held for this class itself: WriterBound runs other modules' tests inside this
+        one, and their module tear-down would end a module-level patch before this class runs."""
+        super().setUpClass()
+        cls.enterClassContext(mock.patch.object(world.pipeline_regex, 'BUDGET_PREVIEW', world.INCIDENTAL_PATTERN_BUDGET))
 
     def options_each(self, conn, user, english):
         """Every field's options as _options reads them one field at a time (the reading before this slice)."""
