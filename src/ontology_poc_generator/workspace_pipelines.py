@@ -253,11 +253,11 @@ def _may_write(conn, names, user: dict | None) -> None:
 
 def _may_write_now(conn, names, user: dict | None) -> None:
     """_may_write inside the run's write: an output kept from the runner since the run began is not there for them now (the words _check_outputs says), so it is
-    refused here rather than left out of the check and written."""
+    refused here rather than left out of the check and written. The edit lists first, then sight, in the order of the checks before the run (run_now)."""
+    _may_write(conn, names, user)
     for name in dict.fromkeys(names):
         if dataset_hidden(conn, name, user):
             raise TypeRefused(tr(f'没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'There is no dataset called "{name}" to write to, and this name cannot be used to create one'), 409)
-    _may_write(conn, names, user)
 
 
 def _may_write_outputs(conn, spec: dict, user: dict | None) -> None:
