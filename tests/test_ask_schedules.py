@@ -279,6 +279,70 @@ class ReviewTests(ScheduleCase):
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['bob']]})[0], 200)
             self.assertEqual(self.notices(ann), [])   # the asker no longer reads the column its values came from
 
+    def board(self, ann, tiles, **more):
+        spec = {'components': tiles, 'filters': []}
+        status, board = ann.post('/api/workspace/dashboards', {'name': 'Two tiles', 'spec': spec, 'scope': 'everyone', **more})
+        self.assertEqual(status, 200, board)
+        return board, spec
+
+    TILES = [{'id': 'a', 'title': 'Amount', 'query': {'type': 'order'}, 'chart': {'kind': 'number', 'fn': 'sum', 'measure': '金额'}},
+             {'id': 'b', 'title': 'Customers', 'query': {'type': 'customer'}, 'chart': {'kind': 'number', 'fn': 'count'}}]
+
+    def test_a_board_notice_goes_when_one_tiles_column_is_kept_from_the_reader_though_the_other_tile_still_works(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann, admin = team['ann'], team['admin']
+            board, _ = self.board(ann, self.TILES)
+            self.make(ann, board['id'], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            (notice,) = self.notices(ann)
+            self.assertIn('Amount', notice['text'])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['bob']]})[0], 200)
+            self.assertEqual(self.notices(ann), [])   # the customers tile still works for her, but the notice held amounts
+
+    def test_a_board_notice_goes_when_the_board_is_edited_to_drop_a_tile(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, _ = self.world(base)
+            ann = team['ann']
+            board, spec = self.board(ann, self.TILES)
+            self.make(ann, board['id'], kind='board')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(len(self.notices(ann)), 1)
+            status, body = ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': 'Two tiles', 'spec': {**spec, 'components': self.TILES[1:]}, 'scope': 'everyone', 'version': board['version']})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.notices(ann), [])
+
+    def test_a_notice_goes_when_the_readers_row_rule_changes(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, question = self.world(base)
+            ann, vera, admin = team['ann'], team['vera'], team['admin']
+            self.make(ann, question, [users['vera']])
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            self.assertEqual(len(self.notices(vera)), 1)
+            rules = [{'column': '城市', 'value': '苏州', 'user_ids': [users['vera']]}, {'column': '城市', 'value': '宁波', 'user_ids': [users['walt']]},
+                     {'column': '', 'value': '', 'user_ids': [users['ann'], users['bob']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
+            self.assertEqual(self.notices(vera), [])   # her number was worked out under the rule she had
+
+    def test_the_bell_reads_no_data_and_runs_no_query(self):
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users, question = self.world(base)
+            ann, vera = team['ann'], team['vera']
+            board, _ = self.board(ann, self.TILES)
+            self.make(ann, question, [users['vera']])
+            self.make(ann, board['id'], [users['vera']], kind='board', name='B')
+            self.run_at(BASE + timedelta(hours=1, minutes=1))
+            from ontology_poc_generator import ask_threads, dashboards, workspace_questions as wq
+            boom = AssertionError('the notice list worked something out')
+            with mock.patch.object(ask_schedules, 'answer_for', side_effect=boom), mock.patch.object(dashboards, 'evaluate', side_effect=boom), \
+                    mock.patch.object(wq, 'run_text', side_effect=boom), mock.patch.object(ask_threads, '_again', side_effect=boom), mock.patch.object(wq, '_heavy', side_effect=boom):
+                for person in (ann, vera):
+                    self.assertEqual(len(self.notices(person)), 2)
+
     def test_an_admin_cannot_schedule_what_is_not_there_and_a_disabled_subscriber_can_be_removed(self):
         model = PlanModel(CHAIN)
         with self.service(gateway=model) as (base, out):
