@@ -558,6 +558,9 @@ NEW_ROUTES = {
     ('GET', r'/api/workspace/ask-schedules(/[0-9]+)?'): ('viewer', 'builder', 'admin'),   # scheduled questions (ask_schedules): who may edit one is checked on the row, not by role
     ('POST', r'/api/workspace/ask-schedules(/(update|delete|pause|resume))?'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/ask-schedules/subscribe'): ('viewer', 'builder', 'admin'),
+    ('GET', r'/api/workspace/report-templates(/[0-9]+)?'): ('viewer', 'builder', 'admin'),   # report templates (report_templates): who may open one is checked on the row
+    ('POST', r'/api/workspace/report-templates(/(update|delete))?'): ('builder', 'admin'),
+    ('POST', r'/api/workspace/report-templates/run'): ('viewer', 'builder', 'admin'),
     # /api/v1 (api_v1): reads for everyone signed in; the action request reaches a viewer, whose handler refuses them with its code (BELOW_RANK)
     ('GET', r'/api/v1/ontology'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/v1/types/[^/]+'): ('viewer', 'builder', 'admin'),

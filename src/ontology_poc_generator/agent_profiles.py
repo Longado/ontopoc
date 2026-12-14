@@ -618,7 +618,7 @@ def for_asking(conn, user: dict | None, given, test=None) -> dict:
     content = _content(row)
     from ontology_poc_generator import skill_library
     library = skill_library.attached(conn, user, content)   # the space skills it holds as last confirmed, the asker's own personal ones attached to it
-    return {'content': content, 'block': prompt_block(content, library), 'prompt_version': prompt_version(content, bool(library)),
+    return {'content': content, 'library': library, 'block': prompt_block(content, library), 'prompt_version': prompt_version(content, bool(library)),
             'said': {'id': content['english_name'], 'name': content['name'], 'version': row['version'], 'state': row['state'], 'test': testing}}
 
 
@@ -653,13 +653,15 @@ def narrow(sc: dict, content: dict) -> dict:
 _LANGUAGE_WORDS = {'': 'the language the rules above set', 'zh': 'Chinese', 'en': 'English'}
 
 
-def prompt_block(content: dict, library: list[dict] | tuple = ()) -> str:
+def prompt_block(content: dict, library: list[dict] | tuple = (), skills: list | None = None) -> str:
     """The block the question writer's prompt gains, after every system rule: what it is and that it cannot change a rule (fixed words), then everything the
     team chose or wrote (the style and the instructions) between two marker lines, which none of it can hold (_plain). Nothing a person wrote comes before them.
-    Then, for each imported skill, its own block (_skill_block), and for each library skill its own (_skill_block, with the words of the library); a profile
-    without one gets the team's block alone, byte for byte as before."""
+    Then, for each imported skill, its own block (_skill_block; `skills` gives the ones to show, with the sections of a large one that bear on a question:
+    convention_sections), and for each library skill its own (_skill_block, with the words of the library); a profile without one gets the team's block
+    alone, byte for byte as before."""
     style = content['style']
-    return (_team_block(style, content) + ''.join(_skill_block(s) for s in content.get('imported') or []) + ''.join(_skill_block(s, True) for s in library)
+    imported = content.get('imported') or [] if skills is None else skills
+    return (_team_block(style, content) + ''.join(_skill_block(s) for s in imported) + ''.join(_skill_block(s, True) for s in library)
             + (FOLLOW_UP_BLOCK if follow_ups_of(content) else ''))
 
 

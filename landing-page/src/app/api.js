@@ -511,3 +511,10 @@ export async function fileToBase64(file) {
 export const getHealth = () => request("/api/ontology/health");
 /** Whether the service has a model to call (the AI buttons need one): false when it has no credentials. */
 export const getModelReady = () => request("/api/ontology/health").then((b) => Boolean(b.model_ready), () => true);
+
+export const getReportTemplates = () => request("/api/workspace/report-templates");
+export const getReportTemplate = (id) => request(`/api/workspace/report-templates/${encodeURIComponent(id)}`);
+export const createReportTemplate = (fields) => send("/api/workspace/report-templates", fields);
+export const updateReportTemplate = (fields) => send("/api/workspace/report-templates/update", fields);
+export const deleteReportTemplate = (id) => send("/api/workspace/report-templates/delete", { id });
+export const runReportTemplate = (id) => send("/api/workspace/report-templates/run", { id });

@@ -4,6 +4,7 @@ export default {
   "boards": "看板",
   "pages": "应用页面",
   "watches": "关注",
+  "reports": "报告",
   "scheduled": "定时推送",
   "audit": "审计日志",
   "notices": "消息",

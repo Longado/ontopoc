@@ -152,6 +152,9 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/ask-schedules(/[0-9]+)?', 'viewer', None),   # the scheduled questions and boards a person may read, with the counts of all, running and paused; the run history is theirs (or every push, for who may edit it)
     ('POST', r'/api/workspace/ask-schedules(/(update|delete|pause|resume))?', 'viewer', 'ask'),   # made and changed by a person who may edit the question or board (checked on the row: ask_schedules); a token never
     ('POST', r'/api/workspace/ask-schedules/subscribe', 'viewer', 'subscribe'),   # yourself if you may read it, someone else if you may edit it
+    ('GET', r'/api/workspace/report-templates(/[0-9]+)?', 'viewer', None),   # the templates a person may open (report_templates): the owner and admins every one of theirs, others the published ones' headings
+    ('POST', r'/api/workspace/report-templates(/(update|delete))?', 'builder', 'edit_boards'),   # made and changed by a person at the page, the owner or an admin on the row (report_templates); a token never
+    ('POST', r'/api/workspace/report-templates/run', 'viewer', 'ask'),   # filled in under the reader's own access; a section may ask the model, so a person at the page only (SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/notices/read', 'viewer', None),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder', by_path('edit_pipelines', {'/api/workspace/pipelines/confirm': 'confirm'})),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
     ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder', 'manage_sources'),   # reading a table into a dataset is a builder's, like an upload (and the dataset's types' edit lists: rights.may_write_dataset)
@@ -319,6 +322,8 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a question or board worked out on a clock and pushed to its subscribers: made, changed, paused and subscribed by a person at the page (ask_schedules)
                    '/api/workspace/ask-schedules', '/api/workspace/ask-schedules/update', '/api/workspace/ask-schedules/delete', '/api/workspace/ask-schedules/pause',
                    '/api/workspace/ask-schedules/resume', '/api/workspace/ask-schedules/subscribe',
+                   # a report template (report_templates): made, changed and deleted by a person at the page; filling one in can ask the model, which spends the person's own allowance
+                   '/api/workspace/report-templates', '/api/workspace/report-templates/update', '/api/workspace/report-templates/delete', '/api/workspace/report-templates/run',
                    '/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/skills/run', '/api/workspace/skills/decide',   # a script run asked or approved: by a named person, who reads what they may (skill_library)
