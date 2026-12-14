@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { askPayload } from "./assistantModel.js";
 import { setLocale } from "./i18n/index.js";
-import { DEFAULT_ROW_CAP, capOk, capValue, charsLeft, editPayload, emptyForm, followUpsOf, formOf, functionLine, grantParts, grantSet, grantsText, hintFor, importedSkills, offered, pickable, presetsOf, profileLine, profilePayload, pruned, skillDeletePayload, skillImportPayload, testPayload, toBase64 } from "./profileModel.js";
+import { DEFAULT_ROW_CAP, capOk, capValue, charsLeft, editPayload, emptyForm, followUpsOf, formOf, functionLine, grantParts, grantSet, grantsText, hintFor, modelMark, importedSkills, offered, pickable, presetsOf, profileLine, profilePayload, pruned, skillDeletePayload, skillImportPayload, testPayload, toBase64 } from "./profileModel.js";
 
 const CHOICES = {
   types: [{ id: "order", name: "Order" }, { id: "customer", name: "Customer" }, { id: "product", name: "Product" }],
@@ -99,10 +99,19 @@ test("the chat offers the picked agent's presets with their hint, the model's fo
   assert.deepEqual([presetsOf(profiles, "other"), presetsOf(profiles, null), presetsOf(undefined, "desk")], [[], [], []]);
   assert.equal(hintFor(presetsOf(profiles, "desk"), "How many orders?"), "change the month");
   assert.equal(hintFor(presetsOf(profiles, "desk"), "How many orders? and"), "");
-  assert.deepEqual(followUpsOf({ follow_ups: [{ text: "a", from_model: true }, { text: "" }] }), ["a"]);
+  assert.deepEqual(followUpsOf({ follow_ups: [{ text: "a", from_model: true }, { text: "" }] }).map((f) => f.text), ["a"]);
   assert.deepEqual(followUpsOf({}), []);
   assert.equal(functionLine({}), "");
   assert.equal(functionLine({ answer: { function: { id: "f", name: "F", version: 2, pinned: false } } }), "Answered by the function F, version 2.");
   assert.match(functionLine({ answer: { function: { id: "f", name: "F", version: 1, pinned: true, cut_at: 10, shown: 10, rows: 55 } } }), /pinned to version 1.*10 of 55 rows.*at most 10/);
   assert.deepEqual(grantsText({ functions: ["a", "b@2"] }), ["a (the version published last)", "b (version 2)"]);
+});
+
+test("a follow-up keeps its model mark so the chat can show it", () => {
+  setLocale("en");
+  assert.deepEqual(followUpsOf({ follow_ups: [{ text: "a", from_model: true }, { text: "b" }] }), [{ text: "a", model: true }, { text: "b", model: false }]);
+  assert.equal(modelMark(true), "AI-written");
+  setLocale("zh");
+  assert.equal(modelMark(true), "AI 写的");
+  setLocale("en");
 });

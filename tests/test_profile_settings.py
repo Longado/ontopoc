@@ -97,6 +97,22 @@ class FollowUpTests(ProfileCase):
             self.assertEqual(kept[0], 200, kept)
             self.assertEqual([s['text'] for s in kept[1]['follow_ups']], texts)   # kept with the answer, still labelled
 
+    def test_a_suggestion_that_names_a_hidden_column_or_a_type_the_reader_may_not_use_is_dropped_in_any_casing(self):
+        """Review: the check covers the display names of hidden columns, the names of types outside the profile, and any casing; in doubt it drops."""
+        said = ['看看交付天数', '看看 金额 的合计', 'Show TICKET counts', 'Count Ticket', '售后工单有几张？', '看看问题类型', '看看产品品类', 'show Order by day']
+        model = PlanModel({**LIST_ORDERS, 'follow_ups': said})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            made = self.confirmed(team, follow_ups=True)   # its scope holds order, customer and product: the ticket type is outside it
+            body = self.ask_through(team['ann'], made['id'], '列出订单')[1]
+            self.assertEqual(body['status'], 'answered', body)
+            texts = [f['text'] for f in body['follow_ups']]
+            for gone in ('看看 金额 的合计', 'Show TICKET counts', 'Count Ticket', '售后工单有几张？', '看看问题类型'):
+                self.assertNotIn(gone, texts)
+            self.assertIn('看看交付天数', texts)
+
     def test_a_refused_or_unanswered_question_shows_no_follow_ups(self):
         model = PlanModel({'reasoning': '写不出', 'steps': [], 'missing': 'ontology', 'follow_ups': ['看看交付天数']})
         with self.service(gateway=model) as (base, out):

@@ -229,3 +229,75 @@ class PinnedVersionTests(AskFunctionCase):
                 with self.subTest(grant=bad):
                     status, body = team['ann'].post('/api/workspace/profiles', {**DESK, 'english_name': 'bad_desk', 'functions': bad})
                     self.assertEqual(status, 400, body)
+
+
+NAMED = {**FUNCTION, 'english_name': 'named_amounts', 'name': '金额表', 'description': 'Orders with an amount', 'columns': [{'name': 'order_no', 'type': 'text'}, {'name': '订单金额', 'type': 'text'}],
+         'code': "def process(tables):\n    return [{'order_no': r['订单号'], '订单金额': r.get('金额')} for r in tables['orders']]\n"}
+
+
+class HiddenNamesTests(AskFunctionCase):
+    def test_a_column_kept_from_the_reader_is_not_in_the_answer_the_prompt_or_the_function_name_whatever_the_output_column_is_called(self):
+        model = PlanModel({**CALL, 'functions': [{'function': 'kept_amounts'}]}, {**CALL, 'functions': [{'function': 'named_amounts'}]}, {**CALL, 'functions': [{'function': 'named_amounts'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            self.publish(team, KEPT)
+            self.publish(team, NAMED)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            made = self.confirmed(team, **{**DESK, 'functions': ['kept_amounts', 'named_amounts']})
+            body = self.ask_through(team['ann'], made['id'], '订单')[1]
+            self.assertEqual(body['status'], 'answered', body)
+            self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])
+            self.assertTrue(all(len(r) == 1 for r in body['answer']['objects']['rows']))
+            self.assertNotIn('金额', json.dumps(body['answer'], ensure_ascii=False))
+            body = self.ask_through(team['ann'], made['id'], '订单')[1]
+            self.assertEqual([c['column'] for c in body['answer']['objects']['columns']], ['order_no'])
+            self.assertNotIn('金额', model.prompts[1])   # neither the column 订单金额 nor the function's name 金额表 reach the model
+            self.assertNotIn('金额', json.dumps({k: v for k, v in body.items() if k != 'question'}, ensure_ascii=False).replace('订单', ''))
+            self.assertNotIn('named_amounts', model.prompts[1])   # a function whose own name holds it is not offered
+            bob = self.ask_through(team['bob'], made['id'], '订单')[1]
+            self.assertIn('订单金额', [c['column'] for c in bob['answer']['objects']['columns']])
+
+
+class PinnedBoundaryTests(AskFunctionCase):
+    V2 = {'code': CODE_V2}
+
+    def two_versions(self, team, inputs_v1):
+        self.publish(team, {**FUNCTION, 'inputs': inputs_v1})
+        shown = team['ann'].get('/api/workspace/functions/order_amounts')[1]
+        status, body = team['ann'].post('/api/workspace/functions/update', {'id': 'order_amounts', 'version': shown['version'], 'inputs': [{'name': 'orders', 'type': 'order'}], 'code': CODE_V2})
+        self.assertEqual(status, 200, body)
+        shown = team['bob'].get('/api/workspace/functions/order_amounts')[1]
+        self.assertEqual(team['bob'].post('/api/workspace/functions/confirm', {'id': 'order_amounts', 'version': shown['version']})[0], 200)
+
+    def test_a_pinned_version_whose_content_is_gone_is_refused_not_replaced_by_the_latest(self):
+        model = PlanModel(CALL)
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base)
+            self.two_versions(team, [{'name': 'orders', 'type': 'order'}])
+            made = self.confirmed(team, **{**DESK, 'functions': ['order_amounts@1']})
+            with sqlite3.connect(out / 'workspace.sqlite') as conn:
+                conn.execute("DROP TRIGGER IF EXISTS confirmation_no_update")
+                first = conn.execute("SELECT id FROM confirmation WHERE element_id = 'function:order_amounts' ORDER BY id LIMIT 1").fetchone()[0]
+                conn.execute('UPDATE confirmation SET content_json = NULL WHERE id = ?', (first,))
+            status, body = team['ann'].post('/api/workspace/functions/call', {'function': 'order_amounts', 'profile': made['id']})
+            self.assertEqual(status, 409, body)
+            self.assertEqual(self.runs(out), [])
+            body = self.ask_through(team['ann'], made['id'], '订单', writes='steps')[1]
+            self.assertEqual(body['status'], 'refused', body)
+            self.assertEqual(self.runs(out), [])
+
+    def test_the_inputs_of_the_version_that_runs_are_checked_on_a_call_and_when_a_pin_is_saved(self):
+        statuses = {'name': 'statuses', 'meanings': {'type': 'order', 'column': '状态码'}}
+        with self.service(gateway=PlanModel(CALL)) as (base, out):
+            team = self.world(base)
+            admin = team['admin']
+            self.two_versions(team, [statuses, {'name': 'orders', 'type': 'order'}])   # version 1 reads a column's meanings, version 2 only the orders
+            made = self.confirmed(team, **{**DESK, 'functions': ['order_amounts@1']})
+            self.assertEqual(team['ann'].post('/api/workspace/functions/call', {'function': 'order_amounts', 'profile': made['id']})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '状态码', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            status, body = team['ann'].post('/api/workspace/functions/call', {'function': 'order_amounts', 'profile': made['id']})   # version 2 would pass; version 1 runs
+            self.assertEqual(status, 404, body)
+            status, body = team['ann'].post('/api/workspace/profiles', {**DESK, 'english_name': 'late_pin', 'functions': ['order_amounts@1']})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(team['ann'].post('/api/workspace/profiles', {**DESK, 'english_name': 'late_latest', 'functions': ['order_amounts@2']})[0], 200)
