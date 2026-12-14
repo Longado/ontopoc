@@ -35,6 +35,16 @@ class TemplateCase(NotifyCase):
     def mails(self, sink):
         return [email.message_from_string(m['data'], policy=email.policy.default) for m in sink.messages]
 
+    def mailed(self, team, out, sink, **people):
+        """The action ready with a template that e-mails Vera and the admin; both have an address."""
+        ann, admin = team['ann'], team['admin']
+        self.ready(team)
+        ids = self.ids(admin)
+        self.address(admin, ids, vera='vera@example.test', root='root@example.test', **people)
+        self.smtp(admin, sink)
+        self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
+        return ids
+
     def deliveries(self, out):
         conn = sqlite3.connect(out / 'workspace.sqlite')
         try:
@@ -82,6 +92,18 @@ class SavingTests(TemplateCase):
             self.assertNotIn('金额', str(bob.get(ACTION_URL)[1]['notify']))
             self.assertEqual(self.template(bob, {'subject': 'x', 'body': 'y'})[0], 403)
             self.assertEqual(ann.get(ACTION_URL)[1]['notify']['template'], TEMPLATE)
+
+
+    def test_a_person_kept_from_a_column_gets_the_same_refusal_for_it_as_for_any_save_so_no_name_is_tested(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            answers = {name: bob.post(NOTIFY, {'action': ACTION['name'], 'recipients': [], 'template': {'subject': name, 'body': ''}}) for name in ('{{金额}}', '{{bogus}}', 'plain')}
+            self.assertEqual({n: a[0] for n, a in answers.items()}, {'{{金额}}': 403, '{{bogus}}': 403, 'plain': 403})
+            self.assertEqual(len({str(a[1]) for a in answers.values()}), 1)   # the same words: nothing tells a hidden name from an unknown one
 
 
 class RenderingTests(TemplateCase):
@@ -138,15 +160,17 @@ class RenderingTests(TemplateCase):
             ask = {'action': ACTION['name'], 'key': KEY, 'template': TEMPLATE}
             status, shown = ann.post(NOTIFY + '/preview', ask)
             self.assertEqual(status, 200, shown)
-            self.assertEqual((shown['subject'], shown['blanked']), (f'Order {THE_ORDER["订单号"]} changed', 0))
+            self.assertEqual(shown['subject'], f'Order {THE_ORDER["订单号"]} changed')
             self.assertIn(f'Amount: [{THE_ORDER["金额"]}]', shown['body'])
             self.assertEqual(shown['link'], {'label': 'Open the order', 'type': 'order', 'q': THE_ORDER['订单号']})
             self.assertEqual(bob.post(NOTIFY + '/preview', ask)[0], 400)   # a draft names only what its writer sees
             self.assertEqual(self.template(ann)[0], 200)
             status, shown = bob.post(NOTIFY + '/preview', {'action': ACTION['name'], 'key': KEY})
-            self.assertEqual((status, shown['blanked']), (200, 1))
+            self.assertEqual(status, 200)
+            self.assertNotIn('blanked', shown)   # how many columns were kept from this person is itself something kept from them
             self.assertIn('Amount: []', shown['body'])
             self.assertNotIn('金额', str(shown))
+            self.assertNotIn('blanked', ann.post(NOTIFY + '/preview', ask)[1])
             self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'template': {**TEMPLATE, 'body': '{{nobody}}'}})[0], 400)
             self.assertEqual(ann.post(NOTIFY + '/preview', {**ask, 'key': {'订单号': 'none'}})[0], 404)
             self.assertEqual(team['vera'].post(NOTIFY + '/preview', ask)[0], 403)
@@ -176,16 +200,6 @@ class RenderingTests(TemplateCase):
 
 
 class DeliveryTests(TemplateCase):
-    def mailed(self, team, out, sink, **people):
-        """The action ready with a template that e-mails Vera and the admin; both have an address."""
-        ann, admin = team['ann'], team['admin']
-        self.ready(team)
-        ids = self.ids(admin)
-        self.address(admin, ids, vera='vera@example.test', root='root@example.test', **people)
-        self.smtp(admin, sink)
-        self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email')[0], 200)
-        return ids
-
     def test_a_failed_mail_is_tried_three_times_with_a_wait_each_try_is_in_the_log_and_the_third_sends(self):
         with Sink(tempfail=2) as sink, self.service() as (base, out), mock.patch.object(notice_email, 'BACKOFF', (0, 0)):
             team = self.team(base)
@@ -340,3 +354,79 @@ class DeliveryTests(TemplateCase):
             self.assertEqual(status, 200, made)
             self.drained(out)
             self.assertEqual(ann.post(NOTIFY + '/resend', {'delivery': made['delivery']})[0], 409)
+
+
+class RevokedAndOldTests(TemplateCase):
+    def test_an_in_app_notice_is_hidden_once_a_column_it_inserted_is_kept_from_the_person(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            self.ready(team)
+            ids = self.ids(admin)
+            self.assertEqual(self.template(ann, recipients=[{'kind': 'people', 'user_ids': [ids['bob']]}])[0], 200)
+            self.change(ann, admin)   # approved by the admin: told to Bob, who may read 金额 now
+            self.assertIn(THE_ORDER['金额'], self.notices(bob)[0]['text'])
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            self.assertEqual(self.notices(bob), [])   # what it inserted of 金额 is kept from him now
+            self.assertEqual(len(self.notices(admin)), 0)
+
+    def test_a_resend_on_a_workspace_made_before_the_columns_works(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob = team['ann'], team['bob']
+            self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            for column in ('tries', 'next_at', 'resend_of', 'html', 'columns_json'):
+                conn.execute(f'ALTER TABLE notify_delivery DROP COLUMN {column}')
+            conn.execute('DROP TABLE notify_attempt')
+            conn.commit()
+            conn.close()
+            status, body = ann.post(NOTIFY + '/resend', {'delivery': shown['id']})
+            self.assertEqual(status, 200, body)
+
+    def test_a_resend_is_not_found_for_a_private_test_a_hidden_condition_or_a_row_kept_from_the_person(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink, ann='ann@example.test', bob='bob@example.test')
+            status, made = ann.post(NOTIFY + '/test', {'action': ACTION['name'], 'key': KEY})
+            self.assertEqual(status, 200, made)
+            self.drained(out)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': made['delivery']})[0], 404)   # as if it were not there
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': '99999.1'})[0], 404)
+            self.change(bob, ann)
+            self.drained(out)
+            (own,) = [d for d in self.runs(ann)[0]['deliveries']]
+            rule = [{'column': '客户编号', 'value': 'KH002', 'user_ids': [ids['bob']]}, {'user_ids': [ids['ann'], ids['root'], ids['vera']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rule})[0], 200)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': own['id']})[0], 404)   # the object is a row kept from him
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': []})[0], 200)
+            self.assertEqual(self.template(ann, TEMPLATE, [{'kind': 'people', 'user_ids': [ids['vera']]}], channel='email', conditions=[{'column': '金额', 'op': 'ge', 'value': '0'}])[0], 200)
+            self.change(bob, ann, days='46')
+            self.drained(out)
+            second = self.runs(ann)[0]['deliveries'][0]['id']
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': second})[0], 404)   # its condition reads a column kept from him
+
+    def test_a_resend_that_cannot_be_seen_is_the_same_answer_as_one_that_does_not_exist(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            nothing = bob.post(NOTIFY + '/resend', {'delivery': '99999.1'})
+            self.assertEqual(nothing[0], 404)
+            # the action reads 交付天数: kept from Bob, the action is not his to see
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['bob'], ids['vera']]})[0], 200)
+            # the text inserts 金额, kept from Bob (and not in any condition): he is offered nothing and may resend nothing, though Vera may read it
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
+            self.assertEqual(self.runs(bob)[0].get('deliveries', []), [])
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
+            self.assertTrue(self.runs(ann)[0]['deliveries'][0]['can_resend'])

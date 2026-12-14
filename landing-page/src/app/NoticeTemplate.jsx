@@ -45,7 +45,6 @@ function Preview({ name, type, template, saved }) {
           <strong>{shown.subject}</strong>
           <p style={{ whiteSpace: "pre-wrap" }}>{shown.body}</p>
           {shown.link && <p className="small"><a href={linkHref(shown.link)}>{shown.link.label}</a></p>}
-          {shown.blanked > 0 && <p className="muted small">{t("notices.tpl.blanked", { count: shown.blanked })}</p>}
         </div>
       )}
     </div>
@@ -116,7 +115,7 @@ export function NoticeTemplate({ name, type, notify, emailReady, onSaved }) {
           </div>
         </>
       )}
-      {(form.on || notify.template) && <Preview name={name} type={type} template={draft} saved={!!notify.template} />}
+      {(form.on || (notify.template && !hidden)) && <Preview name={name} type={type} template={draft} saved={!!notify.template} />}
       {notify.template && !hidden && (
         <div className="inline wide" style={{ flexWrap: "wrap" }}>
           {(type.key ?? []).map((c) => (

@@ -722,8 +722,11 @@ def _delivery_of(conn, handle) -> int | None:
 def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: dict, caches: dict) -> list[dict]:
     """The e-mails of one run, each with every try, and whether this person may send it again."""
     out = []
-    for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
+    kept = hidden_columns(conn, type_id(_content(action_row)['type']), user) if user is not None else set()
+    for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of, columns_json FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
                           (run_id, RUNS_SHOWN)).fetchall():
+        if kept & set(json.loads(d[8] or '[]')):   # it says what this person may not read: not there for them
+            continue
         who = people.get(d[1])
         out.append({'id': _handle(conn, run_id, d[0]), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
                     'resend_of': _handle(conn, run_id, d[7]) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
@@ -848,6 +851,24 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
     return tuple(_canonical(wanted.get(c)) for c in key) in kept
 
 
+def _inserted_readable(conn, record_id: int, user: dict, cache: dict) -> bool:
+    """Whether this person may still read every property the notice about this record inserted (its in-app delivery's columns_json): one kept from them since
+    takes the notice with it, as an e-mail is not sent again for it (_resend_problem)."""
+    if not has_schema(conn) or not _migrated(conn):
+        return True
+    rec = conn.execute('SELECT type_id FROM action_record WHERE id = ?', (record_id,)).fetchone()
+    if rec is None:
+        return True
+    if ('hidden', rec[0]) not in cache:
+        cache[('hidden', rec[0])] = hidden_columns(conn, rec[0], user)
+    kept = cache[('hidden', rec[0])]
+    if not kept:
+        return True
+    return not any(set(json.loads(c)) & kept for (c,) in conn.execute(
+        "SELECT d.columns_json FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.record_id = ? AND r.kind = 'action' AND d.user_id = ? AND d.channel = 'in_app' AND d.columns_json IS NOT NULL",
+        (record_id, user['id'])))
+
+
 def _object_link(conn, record_id: int, cache: dict) -> dict:
     """{'link': {label, type, q}} for a notice whose action's template has a link button, else nothing: where the button goes (the object on its type's objects tab)."""
     rec = conn.execute('SELECT action_id, type_id, key_json FROM action_record WHERE id = ?', (record_id,)).fetchone()
@@ -879,7 +900,7 @@ def list_notices(conn, user: dict | None) -> dict:
             definition = _definition_link(conn, a, user)
             if definition is not None:
                 shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'definition': definition})
-        elif _still_readable(conn, r, user, cache):
+        elif _still_readable(conn, r, user, cache) and _inserted_readable(conn, r, user, cache):
             shown.append({'id': i, 'at': at, 'action': a, 'record': r, 'text': in_language(t), 'read': read is not None, **_object_link(conn, r, cache)})
     return {'notices': shown, 'unread': sum(1 for n in shown if not n['read'])}
 
@@ -1097,11 +1118,11 @@ def _rendered(conn, payload: dict, user: dict | None, person: dict):
 
 
 def preview(conn, payload: dict, who: str | None, user: dict | None) -> dict:
-    """{action, key, template?}: the text for the object the key names, filled as this person would read it (a property kept from them blank, and only counted in
-    `blanked`). The template is the one sent, or the saved one. Nothing is written."""
+    """{action, key, template?}: the text for the object the key names, filled as this person would read it (a property kept from them blank, and not
+    a count). The template is the one sent, or the saved one. Nothing is written."""
     person = _person(conn, user)
     _, content, t, _, template, found, made = _rendered(conn, payload, user, person)
-    return {'subject': made['subject'], 'body': made['body'], 'link': link_of(template, content['type'], t, found), 'blanked': made['blanked']}
+    return {'subject': made['subject'], 'body': made['body'], 'link': link_of(template, content['type'], t, found)}   # no count of what was kept from this person: that is kept from them too
 
 
 def test_send(conn, payload: dict, who: str | None, user: dict | None) -> dict:
@@ -1165,17 +1186,32 @@ def resend(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{delivery}: send an e-mail of a run again: the same subject, text and HTML part, to the person's address now, recorded as a new delivery of the same run
     (`resend_of`) with its own tries. Refused as _resend_problem says. The sender sends it."""
     _person(conn, user)
+    if has_schema(conn) and not _migrated(conn):   # a workspace made before the columns of retries and templates
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            ensure_schema(conn)
+            conn.execute('COMMIT')
+        except BaseException:
+            conn.execute('ROLLBACK')
+            raise
     delivery_id = _delivery_of(conn, payload.get('delivery')) if has_schema(conn) else None
     if delivery_id is None:
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
-    found = conn.execute("SELECT r.subject FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone() if has_schema(conn) else None
+    found = conn.execute("SELECT r.subject, r.record_id, r.detail_json FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.id = ? AND d.channel = 'email' AND r.kind = 'action'", (delivery_id,)).fetchone() if has_schema(conn) else None
     action = element_row(conn, found[0]) if found else None
     if action is None:
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
-    from ontology_poc_generator.object_actions import _action_row
-    _action_row(conn, _content(action)['name'], user)
+    from ontology_poc_generator.object_actions import action_visible
+    if not action_visible(conn, action, user):   # an action this person may not see: the same answer as no such e-mail
+        raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     english = _content(action)['type']
-    if not counts_readable(conn, english, spec_of(conn, action['element_id']), user):   # its run is shown only to who reads what it was found over
+    info = json.loads(found[2]) if found[2] else {}
+    spec = spec_of(conn, action['element_id'])
+    from ontology_poc_generator.object_types import _action_line_readable
+    inserted = set(json.loads(conn.execute('SELECT columns_json FROM notify_delivery WHERE id = ?', (delivery_id,)).fetchone()[0] or '[]'))
+    seen = not (inserted & hidden_columns(conn, type_id(english), user)) and ((info.get('by') == user.get('id')) if info.get('test')
+                                                                           else (_action_line_readable(conn, action['element_id'], {'record': found[1]}, user) and conditions_readable(conn, english, spec['conditions'], user)))
+    if not seen or not counts_readable(conn, english, spec, user):   # a run is shown only to who may read it (action_runs): any other is as if it were not there
         raise TypeRefused(tr('没有这封邮件', 'There is no such e-mail'), 404)
     people = {u['id']: u for u in list_users(conn)}
     problem = _resend_problem(conn, delivery_id, action, user, people, {})
