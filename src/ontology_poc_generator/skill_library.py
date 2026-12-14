@@ -498,7 +498,7 @@ def listing(conn, user: dict | None) -> dict:
     rows = [element_row(conn, e) for (e,) in conn.execute('SELECT element_id FROM element_state WHERE substr(element_id, 1, ?) = ? ORDER BY element_id', (len(PREFIX), PREFIX)).fetchall()]
     shown = [view(conn, user, r) for r in rows if visible(conn, r, user)]
     shown.sort(key=lambda s: (s['scope'] != 'space', s['name']))
-    return {'skills': shown, 'profile_local': profile_local(conn, user) if _builder(user) else [], 'limits': limits()}
+    return {'skills': shown, 'profile_local': profile_local(conn, user) if _builder(user) and not _token(user) else [], 'limits': limits()}   # a profile draft's skills: at the page only
 
 
 def read(conn, user: dict | None, given) -> dict:
@@ -783,7 +783,7 @@ def _seen_record(conn, rec: dict, user: dict | None) -> bool:
         return True
     if not _inputs_visible(conn, user, json.loads(rec['script_json'])):
         return False
-    if user is None or user.get('role') == 'admin':
+    if user is None or (user.get('role') == 'admin' and not _token(user)):
         return True
     return _builder(user) and not _token(user) and rec['state'] in ('waiting', 'approved', 'rejected')
 

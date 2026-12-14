@@ -671,3 +671,20 @@ class RoundSixTests(SkillCase):
                 seen.append(({k: shown[k] for k in ('state', 'version', 'proposed_by', 'description')}, [(s['state'], s['version'], s['proposed_by']) for s in listed]))
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0][0]['state'], 'confirmed')
+
+
+class RoundSevenTests(SkillCase):
+    """A token reads what is confirmed only: no skill of a profile draft. (An admin is never given a token, so the admin branch of _seen_record has no token test.)"""
+
+    def token_of(self, admin, name):
+        made = self.ok(admin.post('/api/users/tokens', {'user_id': self.user_id(admin, name), 'label': 'agent', 'scope': 'all'}))
+        return {'headers': {'Authorization': f'Bearer {made["token"]}'}, 'origin': None}
+
+    def test_a_builder_token_lists_no_skill_of_a_profile_draft(self):
+        from tests.test_skill_import import GOOD, SkillCase as ImportCase, folder
+        with self.service() as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            ImportCase.import_skill(self, team['bob'], made, files=folder(GOOD))   # waits: not confirmed
+            self.assertEqual(len(self.ok(team['ann'].get(URL))['profile_local']), 1)   # a builder at the page sees the draft
+            self.assertEqual(self.ok(team['ann'].get(URL, **self.token_of(team['admin'], 'ann')))['profile_local'], [])
