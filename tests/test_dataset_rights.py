@@ -458,7 +458,9 @@ class CaseDraftRightsTests(drafting.Case):
 
 
 WRITERS = ('import_records', 'apply_upload', '_set_current')   # the calls that store a dataset version and make it current
-CURRENT_SQL = re.compile(r'(INSERT|REPLACE|UPDATE|DELETE)\b[^;]*\bcurrent_dataset\b', re.IGNORECASE | re.DOTALL)   # SQL that changes which version is current
+# SQL that stores, changes or removes a version, its columns, or which is current: the tables of workspace_store, by name (f-strings read with their holes)
+DATASET_SQL = re.compile(r'\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?("?(current_dataset|dataset|column)"?)(\s|\(|$)',
+                         re.IGNORECASE)
 PRIMITIVES = {   # the writers themselves, and the migration: what calls them is what the sweep holds to a check
     'workspace_store.import_records': 'stores a version; its callers are listed',
     'workspace_store.apply_upload': 'stores a planned upload through import_records; its callers are listed',
@@ -467,22 +469,36 @@ PRIMITIVES = {   # the writers themselves, and the migration: what calls them is
 }
 
 
-def dataset_writers() -> set[str]:
-    """module.function of every place in the product that calls a writer or changes current_dataset (the innermost function around it)."""
-    found = set()
-    for path in sorted((Path(rights.__file__).parent).glob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
+def _text(node) -> str | None:
+    """A string constant, or an f-string with each hole read as ?: what the SQL says around what is filled in."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return ''.join(v.value if isinstance(v, ast.Constant) else '?' for v in node.values)
+    return None
 
-        def visit(node, where):
+
+def dataset_writers() -> set[str]:
+    """module.function of every place in the product (subpackages too) that calls a writer, under any name it was imported as or handed on as a value, or
+    whose SQL writes the dataset tables (the innermost function around it)."""
+    found = set()
+    root = Path(rights.__file__).parent
+    for path in sorted(root.rglob('*.py')):
+        module = '.'.join(path.relative_to(root).with_suffix('').parts)
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        names = set(WRITERS) | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.name in WRITERS and a.asname}
+
+        def visit(node, where, skip=False):
             for child in ast.iter_child_nodes(node):
-                inner = f'{path.stem}.{child.name}' if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
-                if isinstance(child, ast.Call):
-                    name = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, 'id', None)
-                    if name in WRITERS and where:
-                        found.add(where)
-                if isinstance(child, ast.Constant) and isinstance(child.value, str) and CURRENT_SQL.search(child.value) and where:
+                inner = f'{module}.{child.name}' if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
+                if where and isinstance(child, ast.Name) and child.id in names:   # called, or handed on (a callback)
                     found.add(where)
-                visit(child, inner)
+                if where and isinstance(child, ast.Attribute) and child.attr in WRITERS:
+                    found.add(where)
+                text = None if skip else _text(child)
+                if where and text is not None and DATASET_SQL.search(text):
+                    found.add(where)
+                visit(child, inner, skip or isinstance(child, ast.JoinedStr))
         visit(tree, None)
     return found
 
