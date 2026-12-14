@@ -410,3 +410,23 @@ class RevokedAndOldTests(TemplateCase):
             second = self.runs(ann)[0]['deliveries'][0]['id']
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann']]})[0], 200)
             self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': second})[0], 404)   # its condition reads a column kept from him
+
+    def test_a_resend_that_cannot_be_seen_is_the_same_answer_as_one_that_does_not_exist(self):
+        with Sink() as sink, self.service() as (base, out):
+            team = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            ids = self.mailed(team, out, sink)
+            self.change(bob, ann)
+            self.drained(out)
+            (shown,) = self.runs(ann)[0]['deliveries']
+            nothing = bob.post(NOTIFY + '/resend', {'delivery': '99999.1'})
+            self.assertEqual(nothing[0], 404)
+            # the action reads 交付天数: kept from Bob, the action is not his to see
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [ids['ann'], ids['bob'], ids['vera']]})[0], 200)
+            # the text inserts 金额, kept from Bob (and not in any condition): he is offered nothing and may resend nothing, though Vera may read it
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [ids['ann'], ids['vera']]})[0], 200)
+            self.assertEqual(self.runs(bob)[0].get('deliveries', []), [])
+            self.assertEqual(bob.post(NOTIFY + '/resend', {'delivery': shown['id']}), nothing)
+            self.assertTrue(self.runs(ann)[0]['deliveries'][0]['can_resend'])
