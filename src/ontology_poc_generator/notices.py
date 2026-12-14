@@ -54,6 +54,7 @@ MAX_RECIPIENTS = 5
 MAX_NOTICE_CONDITIONS = 5
 LISTED = 100
 RUNS_SHOWN = 20
+MAX_SCANNED = 5000   # how many runs are looked through for the RUNS_SHOWN a person may see
 NOTICE_SEPARATOR = '\x1f'
 CHANNELS = ('in_app', 'email', 'both')
 AGGREGATE_FNS = ('count', 'sum', 'avg', 'min', 'max')
@@ -713,12 +714,14 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     for run_id, at, record_id, outcome, reason, detail in conn.execute(   # another person's test send is not a run of this person's, before the limit counts it
             "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? "
             "AND (detail_json IS NULL OR json_extract(detail_json, '$.test') IS NOT 1 OR json_extract(detail_json, '$.by') IS ?) ORDER BY id DESC LIMIT ?",
-            (action_row['element_id'], user.get('id') if user else None, RUNS_SHOWN)).fetchall():
+            (action_row['element_id'], user.get('id') if user else None, MAX_SCANNED)):
+        if len(out) >= RUNS_SHOWN:   # the limit counts the runs this person is shown, not the ones skipped for them
+            break
         info = json.loads(detail) if detail else {}
         test = bool(info.get('test'))
         if test and (user is None or info.get('by') != user.get('id')):
             continue
-        if not test and _every_delivery_unseen(conn, run_id, user):   # all it sent says what this person may not read: no run for them
+        if _every_delivery_unseen(conn, run_id, user):   # all it sent says what this person may not read: no run for them
             continue
         if test or _action_line_readable(conn, action_row['element_id'], {'record': record_id}, user):
             doubled = info.get('doubled') or []
@@ -754,9 +757,11 @@ def _deliveries(conn, run_id: int, action_row: dict, user: dict | None, people: 
     out = []
     kept = hidden_columns(conn, type_id(_content(action_row)['type']), user) if user is not None else set()
     for d in conn.execute("SELECT id, user_id, outcome, reason, smtp_status, at, tries, resend_of, columns_json FROM notify_delivery WHERE run_id = ? AND channel = 'email' AND outcome != 'skipped' ORDER BY id LIMIT ?",
-                          (run_id, RUNS_SHOWN)).fetchall():
+                          (run_id, MAX_SCANNED)).fetchall():
         if kept & set(json.loads(d[8] or '[]')):   # it says what this person may not read: not there for them
             continue
+        if len(out) >= RUNS_SHOWN:   # the limit counts what they are shown
+            break
         who = people.get(d[1])
         out.append({'id': _handle(conn, run_id, d[0], user), 'user': who['display_name'] if who else f'#{d[1]}', 'outcome': d[2], 'reason': d[3] if d[2] in ('failed', 'queued') else None, 'status': d[4], 'at': d[5],
                     'resend_of': _handle(conn, run_id, d[7], user) if d[7] else None, 'can_resend': _resend_problem(conn, d[0], action_row, user, people, caches) is None,
