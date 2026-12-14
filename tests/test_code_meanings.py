@@ -3,7 +3,9 @@ fields, and a model's guess at what a value means is shown only as strong as the
 
 Expected numbers come from the planted fixture (tests/fixtures/planted), counted by hand: 状态码 0 in 96 orders, 1 in 48,
 2 in 16, and no 交付天数 is empty under any of them."""
+from contextlib import contextmanager
 import json
+import threading
 import unittest
 
 from ontology_poc_generator.code_meanings import (
@@ -475,6 +477,39 @@ class AnswersFollowWhatIsConfirmedTests(unittest.TestCase):
         self.assertNotIn('rerun', item)
 
 
+@contextmanager
+def extra_runs_ask_after_the_key_read(test):
+    """Around a build request: its extra stability runs (finish_build's threads) ask the model only once the shown run has read its draft's rows for the key
+    check (key_errors), and the shown run goes on only once they have asked. They are then asked while a slot that read took would still be held, on every
+    build, not only when they happen to start late (on an idle machine they were done before the read, and the heavy probe failed one run in a few). Each
+    extra run notes whether the request held a slot as it began, so this fails with the probe off too."""
+    from ontology_poc_generator import company_ontology, heavy_work, ontology_server
+    from ontology_poc_generator.ontology_stability import STABILITY_RUNS
+    read, asked, held, waits = threading.Event(), threading.Semaphore(0), [], []
+    build, check = ontology_server.build_company_ontology, company_ontology.key_errors
+
+    def extra(*args, **kwargs):
+        try:
+            waits.append(read.wait(30))   # a bound, not the order: the order is the event
+            held.append(heavy_work.request_holds())
+            return build(*args, **kwargs)
+        finally:
+            asked.release()
+
+    def key_errors(*args, **kwargs):
+        try:
+            return check(*args, **kwargs)
+        finally:
+            if not read.is_set():
+                read.set()
+                waits.extend(asked.acquire(timeout=30) for _ in range(STABILITY_RUNS - 1))
+    from unittest import mock
+    with mock.patch.object(ontology_server, 'build_company_ontology', extra), mock.patch.object(company_ontology, 'key_errors', key_errors):
+        yield
+    test.assertEqual(waits, [True] * (2 * (STABILITY_RUNS - 1)), 'the build did not run its key check and its extra runs in the order the test sets')
+    test.assertEqual(held, [False] * (STABILITY_RUNS - 1), 'an extra run asked the model while the request held a slot of heavy_work')
+
+
 class ServerCodeMeaningsTests(unittest.TestCase):
     def setUp(self):
         from tests.test_ontology_ask_server import call
@@ -485,7 +520,8 @@ class ServerCodeMeaningsTests(unittest.TestCase):
         server = OntologyServerTests().server(gateway=self.model)
         self.base, self.out = server.__enter__()
         self.addCleanup(server.__exit__, None, None, None)
-        status, self.run = call(self.base, '/api/ontology/build', {'files': self.files})
+        with extra_runs_ask_after_the_key_read(self):
+            status, self.run = call(self.base, '/api/ontology/build', {'files': self.files})
         self.assertEqual(status, 200, self.run)
 
     def get(self, path):
