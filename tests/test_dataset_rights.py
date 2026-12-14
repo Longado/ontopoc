@@ -144,11 +144,9 @@ class DatasetWriteTests(DatasetRightsCase):
             self.assertEqual(status, 400, body)   # the dataset is kept from him (dataset_hidden): not there, as before
             self.assertNotIn('Order line', body['error'])
             conn = open_workspace(out / 'workspace.sqlite')
-            try:   # asked directly, past the sight check: the type is not named, nor its editors
+            try:   # asked directly, past the sight check: a type he may not see is as one that is not there (review agy, item 4), so its list says nothing
                 verdict = rights.may_write_dataset(conn, accounts.get_user(conn, ids['carl']), '订单')
-                self.assertEqual((verdict.ok, verdict.code), (False, 'list'))
-                self.assertNotIn('Order line', verdict.text)
-                self.assertNotIn('Ann', verdict.text)
+                self.assertEqual((verdict.ok, verdict.code), (True, None))
             finally:
                 conn.close()
 

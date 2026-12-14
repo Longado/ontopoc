@@ -326,11 +326,10 @@ def types_backed(conn, name: str) -> list[str]:
 
 
 def _dataset_text(conn, user: dict | None, name: str, english: str, verdict: Verdict) -> str:
-    """The refusal of a write to a dataset: the type it holds the rows of and why this person may not edit it, or, for a type they may not open, only that
-    there is one (neither its name nor its editors)."""
-    from ontology_poc_generator.object_types import _content, _visible, element_row, type_id
+    """The refusal of a write to a dataset: the type it holds the rows of and why this person may not edit it (a type they may see: may_write_dataset)."""
+    from ontology_poc_generator.object_types import _content, element_row, type_id
     row = element_row(conn, type_id(english))
-    if row is None or not _visible(conn, row, user):
+    if row is None:
         return tr(f'数据集“{name}”是一个你不能改的类型的数据。', f'The dataset "{name}" holds the rows of a type you may not edit.')
     shown = _content(row).get('name') or english
     return tr(f'数据集“{name}”是类型“{shown}”的数据。{verdict.text}', f'The dataset "{name}" holds the rows of the type "{shown}". {verdict.text}')
@@ -340,10 +339,15 @@ def may_write_dataset(conn, user: dict | None, name: str) -> Verdict:
     """Whether this person may write the dataset `name`: upload to it (a new version, overwrite, update by key), pull or refresh it, write it as a pipeline's
     output (or write, edit or confirm the pipeline that does), approve an action that writes it, draft a case set into it, delete it, or make a schedule that
     does one of these later. They must be allowed to edit every type that reads it (may, edit_types, on each); the
-    first refusal is the answer, with its code (base, role or list). A dataset no type reads keeps the builder's rule: the route's capability decides."""
+    first refusal is the answer, with its code (base, role or list). A dataset no type reads keeps the builder's rule: the route's capability decides. A type
+    this person may not see is as one that is not there (its list would say it exists): a write that must not reach it is refused by dataset_hidden first."""
     if user is None or user.get('role') == 'admin':
         return YES
+    from ontology_poc_generator.object_types import _visible, element_row, type_id
     for english in types_backed(conn, name):
+        row = element_row(conn, type_id(english))
+        if row is not None and not _visible(conn, row, user):
+            continue
         verdict = may(conn, user, 'edit_types', ('type', english))
         if not verdict.ok:
             return Verdict(False, verdict.code, _dataset_text(conn, user, name, english, verdict))
