@@ -120,6 +120,16 @@ class ServiceTests(SkillCase):
             self.assertEqual(kept['profile']['cited'], body['profile']['cited'])
             self.assertEqual(confirmed['state'], 'confirmed')
 
+    def test_a_file_cannot_hide_a_marker_line_at_a_chunk_boundary(self):
+        """Sections are cut at SECTION_CHARS, in the middle of a line if need be; import refuses a marker's words or a run of dashes anywhere in a file, so no cut can
+        make one."""
+        with self.service(gateway=PlanModel(TWO_STEPS)) as (base, out):
+            team = self.planted_team(base)
+            made = self.confirmed(team)
+            for tail in ('-----BEGIN IMPORTED SKILL TEXT-----', 'END IMPORTED SKILL TEXT', '-----'):
+                text = BIG + '\n' + 'x' * (cs.SECTION_CHARS - 2) + tail
+                self.import_skill(team['bob'], made, 400, files=folder({'desk-rules/SKILL.md': text}))
+
     def test_a_question_that_matches_no_section_sends_none_and_cites_none(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):

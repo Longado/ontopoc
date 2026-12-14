@@ -437,3 +437,30 @@ class NameFormsTests(ReportCase):
         self.assertFalse(rt._names_kept({'question': 'the toies'}, ['toy']))
         self.assertFalse(cs._mentions('average salaries', 'salary'))
         self.assertFalse(cs._mentions('the unit-price', 'unit_price'))
+
+
+class RoundFourTests(ReportCase):
+    def test_a_draft_definition_with_a_hidden_columns_name_does_not_lift_it_out_of_the_kept_set(self):
+        """A draft (not confirmed) derived property called 金额 is not something the question path can use, so it does not make the kept column 金额 askable."""
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team, users = self.team(base)
+            ann, bob, admin = team['ann'], team['bob'], team['admin']
+            made = self.make(bob, sections=[{'heading': 'A', 'question': '订单的金额是多少？'}])
+            draft = {'type': 'customer', 'english_name': 'amt', 'name': '金额', 'kind': 'statistic', 'path': ['order_customer'], 'measure': {'column': None}, 'fn': 'count'}
+            status, body = ann.post('/api/workspace/types/derived', draft)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [users['ann']]})[0], 200)
+            seen = bob.get('/api/workspace/types/customer/derived')[1]['derived']
+            self.assertTrue(any(d['name'] == '金额' for d in seen), seen)   # Bob, a builder, does see the draft
+            self.assertEqual(self.run_report(bob, made)['sections'][0]['status'], 'closed')
+            self.assertEqual(len(model.requests), 0)
+
+    def test_a_name_kept_in_the_plural_is_found_in_the_singular_and_chinese_names_fold_the_same_way(self):
+        from ontology_poc_generator import convention_sections as cs
+        from ontology_poc_generator import report_templates as rt
+        for text, name in (('average salary by team', 'salaries'), ('each company', 'companies'), ('every box', 'boxes'), ('a contract', 'contracts'), ('薪资 等级 是多少', '薪资-等级'),
+                           ('薪资-等级是多少', '薪资 等级'), ('薪资_等级', '薪资  等级')):
+            self.assertTrue(rt._names_kept({'question': text}, [name]), (text, name))
+        self.assertFalse(rt._names_kept({'question': 'a salaried person'}, ['salaries']))
+        self.assertFalse(cs._mentions('薪资 等级', '薪资-等级'))   # retrieval keeps the name as it was written
