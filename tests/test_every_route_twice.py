@@ -942,6 +942,8 @@ def build_state(team, variant: str, fake=None):
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
     must(ann.post('/api/workspace/watches/run', {'id': watch['id']}), 'watch run')   # each reader's number over the rows they may read, in their notice
+    must(ann.post('/api/workspace/report-templates', {'name': 'Orders report', 'scope': 'everyone', 'sections': [   # published to everyone, over what every state holds: a reader's list, detail and run
+        {'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}, {'heading': 'Customers', 'query': 'SELECT count(c) FROM (c:Customer)'}]}), 'report template')
     if variant in TRACE_WORLDS:
         build_trace(team, variant, ids, fake)
     # the hidden additions
