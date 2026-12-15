@@ -341,6 +341,23 @@ class EdgeTests(StepsCase):
             self.assertIn('withheld', shown)
             self.assertNotIn('closest', json.dumps(shown, ensure_ascii=False))
 
+    def test_a_type_only_a_grouping_of_the_stopped_step_walks_to_is_kept_so_reopening_and_follow_ups_withhold_it(self):
+        grouped = {'steps': [{'purpose': '按品类', 'query': "SELECT p.品类, count(o) FROM (o:订单)-[:订单买的产品]->(p:产品) WHERE o.订单号 = 'DD99999999' GROUP BY p.品类"},
+                             {'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}
+        count = {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}
+        model = PlanModel(grouped, count, count, count)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            body = self.ask(vera, '订单 DD99999999 按品类有多少？', conversation='c1')[1]
+            self.assertEqual((body['status'], body['replanned']['after_step']), ('answered', 1), body)
+            self.assertIn('product', [t['id'] for t in body['types']])   # the grouping read product rows
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'product', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            self.assertIn('withheld', vera.get(f'/api/workspace/ask/{body["id"]}')[1])
+            follow = self.ask(vera, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('DD99999999', json.dumps(model.requests[-1].get('earlier', []), ensure_ascii=False))
+
     def test_a_one_step_lookup_replan_that_applies_no_view_the_question_names_leaves_the_stop_as_it_was(self):
         first = {'steps': [{'purpose': '贵的', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"},
                            {'purpose': '有效订单', 'query': 'SELECT count(o) FROM (o:订单)', 'views': ['有效订单']}]}
