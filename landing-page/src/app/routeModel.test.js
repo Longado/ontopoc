@@ -42,7 +42,7 @@ test("the account page and the users page have addresses; nothing hangs off them
   assert.deepEqual(parseRoute("#/users/1"), { page: "notfound" });
   assert.equal(navKeyOf({ page: "account" }), null);
   assert.equal(navKeyOf({ page: "users" }), "users");
-  assert.deepEqual(ADMIN_NAV.flatMap((g) => g.items.map((i) => [g.label, i.label, i.built])), [["设置", "工作区", true], ["设置", "用户", true], ["设置", "权限", true]]);
+  assert.deepEqual(ADMIN_NAV.flatMap((g) => g.items.map((i) => [g.label, i.label, i.built])), [["设置", "工作区", true], ["设置", "用户", true], ["设置", "权限", true], ["设置", "模型", true]]);
 });
 
 test("hrefFor is the inverse of parseRoute", () => {
@@ -362,4 +362,16 @@ test("the schedule drawer follows the route: open for a make route, closed for t
   assert.equal(scheduleDrawerFor({ page: "scheduled" }), null);
   assert.equal(scheduleDrawerFor({ page: "scheduled", id: 4 }), null);
   assert.equal(scheduleDrawerFor(undefined), null);
+});
+
+test("the model page is an admin's: it has an address, a nav item and a role in the table", () => {
+  const viewer = { role: "viewer" }, builder = { role: "builder" }, admin = { role: "admin" };
+  assert.deepEqual(parseRoute("#/model"), { page: "model" });
+  assert.deepEqual(parseRoute("#/model/x"), { page: "notfound" });
+  assert.deepEqual(parseRoute(hrefFor({ page: "model" })), { page: "model" });
+  assert.equal(navKeyOf({ page: "model" }), "model");
+  assert.deepEqual([mayOpen("model", viewer), mayOpen("model", builder), mayOpen("model", admin)], [false, false, true]);
+  const offered = (user) => navFor(user).flatMap((g) => g.items.map((i) => i.key));
+  assert.ok(offered(admin).includes("model"));
+  assert.ok(!offered(builder).includes("model") && !offered(viewer).includes("model"));
 });
