@@ -154,7 +154,7 @@ def extra_writes(team, ids):
     item = must(admin.get('/api/workspace/memory/1'), 'memory item')   # a memory item edited by an admin, whom no row rule limits (it goes back to a candidate), and a person's own switch (memory_items)
     must(admin.post('/api/workspace/memory/edit', {'id': 1, 'version': item['version'], 'text': 'Orders are counted once per order number and day.'}), 'memory edit')
     must(admin.post('/api/workspace/memory/switch', {'on': False}), 'memory switch')
-    thread = must(vera.get('/api/workspace/ask/threads'), 'threads')['threads'][0]['id']
+    thread = next(t for t in must(vera.get('/api/workspace/ask/threads'), 'threads')['threads'] if t['mine'])['id']   # her own thread: another person's (ann's, for memory) may be the latest
     asked = must(admin.get(f'/api/workspace/ask/threads/{thread}'), 'thread')['turns'][0]['question_id']   # a scheduled question of an admin's: made, changed, paused, resumed, left and deleted (ask_schedules)
     made = must(admin.post('/api/workspace/ask-schedules', {'kind': 'question', 'target': asked, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}), 'ask schedule')
     must(admin.post('/api/workspace/ask-schedules/update', {'id': made['id'], 'version': made['version'], 'cadence': 'daily', 'time': '07:00'}), 'ask schedule update')
