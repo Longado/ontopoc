@@ -79,6 +79,8 @@ class ProposeAndConfirmTests(MemoryCase):
             desk, fact = made['items']
             self.assertEqual((desk['state'], desk['kind'], desk['proposed_by'], desk['from_model']), ('candidate', 'knowledge', 'Ann', True))
             self.assertEqual((fact['state'], fact['kind']), ('candidate', 'fact'))
+            self.assertEqual(desk['against_choices'], [{'dataset': d, 'version': v} for d, v in sorted(answer['datasets'].items())])   # what the page offers to confirm it against
+            self.assertNotIn('against_choices', self.ok(vera.get(URL))['items'][0] if vera.get(URL)[1]['items'] else {})   # a viewer decides nothing
             self.assertNotIn('TEAM MEMORY', self.prompt_of(model, ann))   # a candidate is not a fact
             self.assertNotIn('TEAM MEMORY', self.prompt_of(model, bob))
             self.assertEqual(self.decide(ann, desk, 'confirm', 403, against=self.against(answer))['code'], 'self')
