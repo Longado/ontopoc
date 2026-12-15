@@ -547,6 +547,9 @@ NEW_ROUTES = {
     ('POST', r'/api/workspace/skills(/(update|confirm))?'): ('builder', 'admin'),
     ('POST', r'/api/workspace/skills/run'): ('viewer', 'builder', 'admin'),   # a skill's script asked to run, by the person who reads what the script reads
     ('POST', r'/api/workspace/skills/decide'): ('builder', 'admin'),
+    ('GET', r'/api/workspace/memory(/[0-9]+)?'): ('viewer', 'builder', 'admin'),   # memory items (memory_items): what a reader may read of them, with their own switch
+    ('POST', r'/api/workspace/memory/(propose|edit|switch)'): ('viewer', 'builder', 'admin'),   # a person's own proposal, edit of their own item, and switch
+    ('POST', r'/api/workspace/memory/decide'): ('builder', 'admin'),   # confirmed, rejected, replaced or kept by a builder who did not write it
     ('GET', r'/api/workspace/type-groups'): ('viewer', 'builder', 'admin'),
     ('POST', r'/api/workspace/type-groups'): ('builder', 'admin'),
     ('GET', r'/api/workspace/shared(/[^/]+)?'): ('viewer', 'builder', 'admin'),
