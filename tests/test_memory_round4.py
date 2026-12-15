@@ -234,3 +234,19 @@ class DocumentAndPeerTests(MemoryCase):
             for stranger in (eve, finn):   # two readers under other rules
                 self.assertEqual(self.ok(stranger.get(URL))['items'], [])
                 self.assertEqual(stranger.get(f'{URL}/{item["id"]}'), stranger.get(f'{URL}/9999'))
+
+
+class ProposedWordsTests(MemoryCase):
+    def test_a_proposal_naming_what_the_proposer_sees_and_some_of_the_audience_cannot_is_dropped_and_for_a_proposer_who_cannot_see_it_it_is_kept(self):
+        words = {'kind': 'knowledge', 'about': 'order desk', 'text': 'Orders are reconciled with the ticket desk every Friday.'}
+        model = MemoryModel(AMOUNT, {'items': [words]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            thread, _ = self.asked(ann, AMOUNT_QUESTION)
+            made = self.propose(ann, thread)
+            self.assertEqual((made['items'], made['dropped']), ([], [{'why': 'words'}]))   # ann sees the type: she is told, as an edit would
+            vthread, _ = self.asked(vera, AMOUNT_QUESTION)
+            kept = self.propose(vera, vthread)
+            self.assertEqual((len(kept['items']), kept['dropped']), (1, []))   # vera cannot see it: nothing is refused her, so nothing is learned
