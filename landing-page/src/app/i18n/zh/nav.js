@@ -5,6 +5,7 @@ export default {
   "pages": "应用页面",
   "watches": "关注",
   "reports": "报告",
+  "memory": "记忆",
   "scheduled": "定时推送",
   "audit": "审计日志",
   "notices": "消息",

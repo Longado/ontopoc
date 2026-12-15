@@ -78,6 +78,12 @@ def _dataset_opens(conn, element_id: str, user) -> bool:
     return not dataset_hidden(conn, name.rpartition('@')[0] if element_id.startswith('deleted:') else name, user)
 
 
+def _memory_opens(conn, element_id: str, user) -> bool:
+    """A line about a memory item is the reader's only when they may be given the item (memory_items)."""
+    from ontology_poc_generator import memory_items
+    return memory_items.opens(conn, element_id, user)
+
+
 def _readers() -> dict:
     """Element-id prefix -> whether this person may open that element, as its own page decides. A prefix not here is the admins' (default deny)."""
     from ontology_poc_generator.derived_properties import derived_visible
@@ -88,7 +94,7 @@ def _readers() -> dict:
     from ontology_poc_generator.workspace_pipelines import pipeline_visible
     return {TYPE_PREFIX: _type_opens, ENUM_PREFIX: _meaning_opens, VIEW_PREFIX: _row_check(view_visible), RELATION_PREFIX: _row_check(_relation_visible),
             DERIVED_PREFIX: _row_check(derived_visible), ACTION_PREFIX: _row_check(action_visible), PIPELINE_PREFIX: _row_check(pipeline_visible),
-            'dataset:': _dataset_opens, 'deleted:': _dataset_opens}
+            'dataset:': _dataset_opens, 'deleted:': _dataset_opens, 'memory:': _memory_opens}
 
 
 _READERS: dict | None = None   # ELEMENT_READERS, made at first use (the modules it names read this one's neighbours)
@@ -224,6 +230,10 @@ def _line(conn, row: tuple, user, scope: str, caches: dict) -> dict | None:
             return None
     elif scope == 'builder' and user_id != me:   # about no element anyone opens: an admin's, or one's own
         return None
+    if scope != 'admin' and element and element.startswith('memory:'):   # a line about a memory item is the reader's only when the item's own log line it was written with is
+        from ontology_poc_generator import memory_items
+        if not memory_items.line_opens(conn, element, after, user):
+            return None
     own = me is not None and user_id == me
     accounts = caches.get('accounts')
     if accounts is None:
@@ -242,13 +252,15 @@ def _elements(conn, user, caches: dict) -> tuple[list[str], list[str]]:
     """(the element ids in the log this reader may open, every element id in the log a page decides on), each element judged once (log_element indexed)."""
     opened = caches.setdefault('opens', {})
     opens, decided = [], []
-    for (element,) in conn.execute('SELECT DISTINCT element_id FROM log WHERE element_id IS NOT NULL'):
-        check = element_reader(element)
-        if check is None:
-            continue
-        decided.append(element)
-        if opened.setdefault(element, check(conn, element, user)):
-            opens.append(element)
+    from ontology_poc_generator import memory_items
+    with memory_items.one_call():   # the named things of the workspace are read once for all the memory elements, not once for each
+        for (element,) in conn.execute('SELECT DISTINCT element_id FROM log WHERE element_id IS NOT NULL'):
+            check = element_reader(element)
+            if check is None:
+                continue
+            decided.append(element)
+            if opened.setdefault(element, check(conn, element, user)):
+                opens.append(element)
     return opens, decided
 
 

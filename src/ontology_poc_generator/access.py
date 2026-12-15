@@ -96,6 +96,11 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/skills(/(update|confirm))?', 'builder', by_path('edit_profiles', {'/api/workspace/skills/confirm': 'confirm'})),   # a skill, space or personal, put forward and edited by a builder at the page (SIGNED_IN_POSTS), a space skill confirmed by another (PERSON_ONLY_POSTS)
     ('POST', r'/api/workspace/skills/run', 'viewer', 'ask'),   # a skill's script asked to run under its policy (off, ask, allowed) or an approved request run: a person only (SIGNED_IN_POSTS: a token is refused), as that person reads
     ('POST', r'/api/workspace/skills/decide', 'builder', 'confirm'),   # a waiting script run of a space skill approved or rejected by a builder who did not ask for it: a person only (SIGNED_IN_POSTS: a token is refused)
+    ('GET', r'/api/workspace/memory(/[0-9]+)?', 'viewer', None),   # memory items (memory_items): the items this reader may read, with their own switch, and one with its change log; a token has none
+    ('POST', r'/api/workspace/memory/propose', 'viewer', 'ask'),   # candidates written by the model from the person's own thread (one ask of the hourly allowance): a person only (SIGNED_IN_POSTS)
+    ('POST', r'/api/workspace/memory/edit', 'viewer', 'ask'),   # an item edited by its proposer while it waits, or by a builder: it goes back to a candidate (SIGNED_IN_POSTS)
+    ('POST', r'/api/workspace/memory/switch', 'viewer', None),   # one's own switch: nothing of the team's is written
+    ('POST', r'/api/workspace/memory/decide', 'builder', 'confirm'),   # confirmed against a document version, rejected, replaced or kept by a builder who did not write it (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder', by_path('edit_types', {'/api/workspace/shared/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
     ('GET', r'/api/workspace/measures(/[^/]+)?', 'viewer', None),   # confirmed measures: every one for a builder, a confirmed one for a viewer, none that reads a column kept from the reader; the whole-data value only to one no rule limits (measures)
@@ -214,7 +219,7 @@ NO_CAP = {
     r'/api/workspace/explore/(table|chart)': 'a read sent as a POST', r'/api/workspace/dashboards/data': 'a read sent as a POST',
     r'/api/workspace/agent/derived': 'a read sent as a POST', r'/api/workspace/agent/skill/live': 'a read sent as a POST', r'/api/workspace/query(/text)?': 'a read sent as a POST',
     r'/api/workspace/assistant/turns(/[0-9]+/(outcome|delete))?': "a builder's own assistant turns: nothing of the team's is written",
-    r'/api/workspace/notices/read': "one's own notices marked read",
+    r'/api/workspace/notices/read': "one's own notices marked read", r'/api/workspace/memory/switch': "one's own memory switch: nothing of the team's is written",
     r'/api/workspace/impact': 'worked out on a copy that is thrown away', r'/api/workspace/receipt': 'worked out on a copy that is thrown away',
     r'/api/workspace/editors': "decided on the asset: rights.may with the kind's edit capability",
     r'/api/v1/objects/load': 'a read sent as a POST', r'/api/v1/objects/aggregate': 'a read sent as a POST',
@@ -328,6 +333,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/skills/run', '/api/workspace/skills/decide',   # a script run asked or approved: by a named person, who reads what they may (skill_library)
                    '/api/workspace/skills', '/api/workspace/skills/update',   # a library skill's text and script are written by a named person at the page (skill_library)
+                   '/api/workspace/memory/propose', '/api/workspace/memory/edit', '/api/workspace/memory/switch', '/api/workspace/memory/decide',   # memory items proposed from a person's own thread, edited, decided by a builder who did not write them, and switched (memory_items)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)

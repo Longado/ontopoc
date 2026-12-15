@@ -33,6 +33,7 @@ AGENTS = {
     'rule_drafter': '规则起草员',
     'case_drafter': '用例起草员',
     'board_drafter': '看板起草员',
+    'memory_writer': '记忆起草员',
 }
 
 

@@ -6,6 +6,7 @@ export default {
   "pages": "Pages",
   "watches": "Watches",
   "reports": "Reports",
+  "memory": "Memory",
   "scheduled": "Scheduled",
   "audit": "Audit log",
   "notices": "Notifications",

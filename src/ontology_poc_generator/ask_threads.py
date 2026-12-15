@@ -247,16 +247,23 @@ def _question_shown(conn, user: dict | None, user_id, record: dict, question: st
 
 
 def earlier(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict]]:
-    """(the turns carried, the turns dropped): the thread's last FOLLOW_UP_TURNS turns, oldest first, as the continuer may carry them into the call. Their own
+    """(the turns carried, the turns dropped); see carried_from_others for which of another person's turns were carried: the thread's last FOLLOW_UP_TURNS turns, oldest first, as the continuer may carry them into the call. Their own
     turn as a C6 follow-up carries it (ask_steps.carry: status, each step's count, the figures as numbers), or dropped with why when it read a type they may not
     see now or their row rules or hidden columns changed since; another person's turn as its question, with its plan only when the continuer may see all the
     plan reads. Never a row, never another person's count, status or figure, never a label of a group."""
-    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS, carry   # it reads this module
+    out, dropped, _, _ = carried_from_others(conn, user, thread)
+    return out, dropped
+
+
+def carried_from_others(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict], list[int], list[int]]:
+    """earlier, the ids of the questions of other people's turns it carried (not the ones hidden from the continuer then: those are not carried), and the ids of
+    the continuer's own turns it carried, through the ones they carried in turn."""
+    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS, built_from, carry   # it reads this module
     if not _made(conn):
-        return [], []
+        return [], [], [], []
     rows = conn.execute(f'SELECT q.id, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? '
                         f'ORDER BY t.n DESC LIMIT {FOLLOW_UP_TURNS}', (thread,)).fetchall()
-    out, dropped, memo = [], [], {}
+    out, dropped, memo, others, own = [], [], {}, [], []
     for question_id, user_id, question, kept_json in reversed(rows):
         record = json.loads(kept_json)
         if not _question_shown(conn, user, user_id, record, question, memo):   # not carried at all: the follow-up has no earlier turn for it
@@ -267,11 +274,23 @@ def earlier(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict
                 dropped.append({'question_id': question_id, **why})
             else:
                 out.append({'asked': question, **line})
+                own.append(question_id)
+                if record.get('carried_own') is not None:   # what that turn carried of the person's own, this one holds too, through it
+                    own.extend(record['carried_own'])
+                else:   # kept before this was recorded: each of the person's own turns before it, within the window, counts as carried
+                    own.extend(i for (i,) in conn.execute(f'SELECT q.id FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ? AND t.n < '
+                                                          f'(SELECT n FROM qa_thread_turn WHERE question_id = ? AND thread_id = ?)', (thread, (user or {}).get('id'), question_id, thread)))
+                if record.get('carried_turns') is not None:   # the person's own turn carried: what it carried this one holds too, through it
+                    others.extend(record['carried_turns'])
+                elif conn.execute('SELECT 1 FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS NOT ? AND t.n < '
+                                  '(SELECT n FROM qa_thread_turn WHERE question_id = ? AND thread_id = ?) LIMIT 1', (thread, (user or {}).get('id'), question_id, thread)).fetchone():
+                    others.append(-1)   # a turn kept before this was recorded, with another person's turn before it: unknown, so counted as carrying one
             continue
-        trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
+        trace = built_from(record)
         plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
         out.append({'asked': question, **({'plan': plan} if plan else {})})
-    return out, dropped
+        others.append(question_id)
+    return out, dropped, list(dict.fromkeys(others)), list(dict.fromkeys(own))
 
 
 HIDDEN = lambda: tr('你看不到这一轮的回答：它用到了你不能看的内容。', 'Not visible to you: this answer reads something you may not see.')
