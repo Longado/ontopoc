@@ -309,7 +309,8 @@ def view(conn, user: dict | None, item: dict) -> dict:
         out['against_choices'] = [{'dataset': name, 'version': held['version']} for name in sorted(_record_of(item['source']).get('datasets', {}))
                                   if (held := current_dataset(conn, name)) is not None and not dataset_hidden(conn, name, user)]
     if item['state'] == 'confirmed':
-        out.update(confirmed_by=item['confirmed_by'], confirmed_at=item['confirmed_at'], against=_against_view(conn, user, item['against']), stale=_stale(conn, item))
+        against = _against_view(conn, user, item['against'])   # the document is named, and said to have moved, only to a reader who may open it
+        out.update(confirmed_by=item['confirmed_by'], confirmed_at=item['confirmed_at'], against=against, stale=bool(against and against['stale']))
     if other is not None:
         out['conflicts_with'] = {'id': other['id'], 'about': other['about'], 'text': other['text'], **({'from_model': True} if other['by_model'] else {})}
     return out
