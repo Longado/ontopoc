@@ -850,6 +850,8 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             ms = int((time.monotonic() - started) * 1000)
             entry = {**_traced(step, result, ms, query_catalog, final), **({'anchors': marks} if marks else {})}
             if result['status'] not in ('answered', 'no_data'):
+                if not entry.get('definitions'):   # a step refused before it read anything still names what it is written on
+                    entry = {**entry, **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, step)))}
                 trace.append({**entry, 'status': 'refused' if result['status'] == 'refused' else entry['status']})
                 return last, {'status': 'refused', 'reason': tr(f'没有回答：第 {step["n"]} 步没有算出结果。{result.get("reason") or ""}', f'Not answered: step {step["n"]} could not be worked out. {result.get("reason") or ""}').strip(),
                               'refusal': {**(result.get('refusal') or {'kind': 'step'}), 'step': step['n']}}
@@ -893,7 +895,8 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             trace[after:] = [{**e, 'replanned': True} for e in trace[after:]]
             replanned = {'after_step': after, 'steps': [s['n'] for s in new]}
             plan, (last, stop) = new, second
-    trace += [{'step': s['n'], 'purpose': s['purpose'], 'written': s['written'], 'status': 'not_run', **({'replanned': True} if replanned else {})} for s in plan if s['n'] > trace[-1]['step']]
+    trace += [{'step': s['n'], 'purpose': s['purpose'], 'written': s['written'], 'status': 'not_run', **({'replanned': True} if replanned else {}),
+               **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in plan if s['n'] > trace[-1]['step']]   # a step not run names what it is written on, as one that ran does
     definitions_all = list({d['id']: d for s in trace for d in s.get('definitions') or []}.values())
     datasets_all = {k: v for s in trace for k, v in (s.get('datasets') or {}).items()}
     steps = [{'name': tr('理解问题', 'Understand the question'), 'text': reasoning or tr('模型没有写理解', 'The model gave no reading of the question')}]
