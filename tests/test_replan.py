@@ -447,7 +447,7 @@ class RefusedPlanTests(StepsCase):
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base, ticket_confirmed=False)
             admin, ann = team['admin'], team['ann']
-            body = self.ask(ann, '电机产品的售后工单有多少？', conversation='c1')[1]
+            body = self.ask(ann, '电机产品的相关记录有多少？', conversation='c1')[1]   # the question does not name it: the model's plan does
             self.assertEqual((body['status'], body['refusal']['kind']), ('refused', 'unsettled'), body)
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)   # no longer hers to see
             before = len(model.requests)
