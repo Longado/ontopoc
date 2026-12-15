@@ -801,32 +801,10 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
 
 # --- what reaches a prompt (5.1) ---------------------------------------------------------------------------------------------------------------------------
 
-def _within_scope(item: dict, sc: dict, unsayable) -> bool:
-    """Whether a note may go into the prompt of an ask through a profile whose scope is `sc` (workspace_questions.scope, cut to the profile). Closed: all of these hold.
-    Every type its answers read is in that scope. Every definition in its source record, of any kind, is in it (a type, a relation, a meaning, a view, a derived
-    property: a definition the scope has no place for, a document for one, puts the note out). The document it was confirmed against is a dataset of a type in
-    the scope, or a type in it; any other (a convention, a document) puts it out. Its words name nothing the profile keeps out (ask_steps._unsayable, folded)."""
-    from ontology_poc_generator.ask_steps import _folded
-    inside = {row['row']['element_id'] for kind in ('types', 'relations', 'views') for row in sc.get(kind, {}).values()} | set(sc.get('derived', {}))
-    inside |= {m['row']['element_id'] for columns in sc.get('meanings', {}).values() for m in columns.values()}
-    if any(t not in sc['types'] for t in _types_of(item['source'])):
-        return False
-    if any(d['id'] not in inside for d in _record_of(item['source']).get('definitions', [])):
-        return False
-    against = item.get('against')
-    if against is not None:
-        if against['kind'] == 'dataset':
-            if against['name'] not in {(t.get('dataset') or {}).get('name') if isinstance(t.get('dataset'), dict) else t.get('dataset') for t in sc['types'].values()}:
-                return False
-        elif against['kind'] != 'type' or against['element'] not in inside:
-            return False
-    said = _folded(f'{item["text"]} {item["about"]}')
-    return not any(k in said for k in unsayable)
-
-
-def prompt_block(conn, user: dict | None, sc: dict | None = None, unsayable=frozenset()) -> str:
+def prompt_block(conn, user: dict | None) -> str:
     """The block of confirmed items this asker may be told, or '' (the prompt is then exactly what it was): their switch on, each item confirmed and not stale (the
-    document it was confirmed against has not moved on), and every item one this asker may read now. The newest MAX_IN_PROMPT. A candidate is never here."""
+    document it was confirmed against has not moved on), and every item one this asker may read now. The newest MAX_IN_PROMPT. A candidate is never here. Under an agent profile with a scope there is no block at all (ask_steps): memory
+    reaches a plain ask only."""
     if not enabled(conn, user) or not _have(conn):
         return ''
     with _one_moment(conn):
@@ -834,8 +812,6 @@ def prompt_block(conn, user: dict | None, sc: dict | None = None, unsayable=froz
         usable = []
         for item in rows:
             if not _shown_to(conn, user, item) or _stale(conn, item):   # one the reader may read, whose document they may open and has not moved on
-                continue
-            if sc is not None and not _within_scope(item, sc, unsayable):   # through an agent profile: only what rests on its scope and names nothing outside it
                 continue
             usable.append(item)
             if len(usable) >= MAX_IN_PROMPT:
