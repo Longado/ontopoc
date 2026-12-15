@@ -73,8 +73,13 @@ class PeerTests(MemoryCase):
             for peer in (vera, walt, dora):
                 self.assertEqual([i['id'] for i in self.ok(peer.get(URL))['items']], [item['id']])
                 self.assertIn(DESK['text'], self.prompt_of(model, peer))
-            self.assertEqual(self.ok(ann.get(URL))['items'], [])
-            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, ann))
+            admin.post('/api/users', {'username': 'eve', 'display_name': 'Eve', 'role': 'viewer', 'password': 'first password 1'})
+            eve = self.signed_in(base, 'eve')
+            self.rules(admin, {'vera': '宁波', 'walt': '宁波', 'dora': '宁波', 'eve': '苏州'})   # eve: another rule
+            for other in (ann, admin, eve):   # none of the readers a different rule, or none, gives the same rows
+                self.assertEqual(self.ok(other.get(URL))['items'], [])
+                self.assertEqual(other.get(f'{URL}/{item["id"]}'), other.get(f'{URL}/9999'))
+                self.assertNotIn('TEAM MEMORY', self.prompt_of(model, other))
 
 
 class OwnWordsTests(MemoryCase):

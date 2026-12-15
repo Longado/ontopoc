@@ -122,12 +122,16 @@ class LogAndConflictTests(MemoryCase):
             admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
             thread, answer = self.asked(ann, AMOUNT_QUESTION)
             (desk,) = self.propose(ann, thread)['items']
+            confirmed = self.decide(bob, desk, against=self.against(answer))   # confirmed with the words naming a type: a note, not a candidate, from here on
+            self.assertEqual(vera.get(f'{URL}/{desk["id"]}')[0], 200)
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            self.assertEqual(vera.get(f'{URL}/{desk["id"]}')[0], 404)   # while it names a type kept from her
-            edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'The desk counts a case once per order.'}))
+            self.assertEqual(vera.get(f'{URL}/{desk["id"]}'), vera.get(f'{URL}/9999'))   # confirmed, so only its words keep it from her
+            self.assertEqual(self.ok(vera.get(URL))['items'], [])
+            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, vera, AMOUNT_QUESTION))
+            edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.ok(ann.get(f'{URL}/{desk["id"]}'))['version'], 'text': 'The desk counts a case once per order.'}))
             self.decide(bob, edited, against=self.against(answer))
             hers = self.ok(vera.get(f'{URL}/{desk["id"]}'))
-            self.assertEqual([e['action'] for e in hers['log']], ['confirmed'])   # the lines whose words named it are not hers at all
+            self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'confirmed'])   # the lines whose words named it are not hers at all
             self.assertNotIn('ticket', json.dumps(hers))
             self.assertIn('ticket', json.dumps(self.ok(bob.get(f'{URL}/{desk["id"]}'))['log']))
 
@@ -147,17 +151,19 @@ class RowScopeTests(MemoryCase):
                 self.assertEqual(client.get(f'{URL}/{made[0]["id"]}'), client.get(f'{URL}/9999'))
             self.assertEqual(len(self.ok(vera.get(URL))['items']), 2)   # hers
             self.assertEqual(self.ok(vera.get(f'{URL}/{made[0]["id"]}'))['id'], made[0]['id'])
-            for client in (ann, bob):
-                self.assertNotIn('TEAM MEMORY', self.prompt_of(model, client))
 
     def test_a_row_rule_gates_an_edit_whatever_kind_the_item_has(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
-            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
             thread, answer, (desk,) = self.one(team, model)
-            self.rules(admin, {'vera': '宁波'})
-            self.ok(vera.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Mine.'}), 404)
+            token = self.ok(bob.get(f'{URL}/{desk["id"]}'))['version']
+            users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            rules = [{'column': '城市', 'value': '宁波', 'user_ids': [users['bob']]}, {'column': '', 'value': '', 'user_ids': [users['ann']]}]
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)   # bob is a builder, who would edit ann's note: now a row rule limits him on what it read
+            self.ok(bob.post(f'{URL}/edit', {'id': desk['id'], 'version': token, 'text': 'Bob would write this.'}), 404)
+            self.assertEqual(bob.post(f'{URL}/edit', {'id': desk['id'], 'version': token, 'text': 'Bob would write this.'}), bob.post(f'{URL}/edit', {'id': 9999, 'version': token, 'text': 'Bob would write this.'}))
             self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'kind': 'experience'}))['kind'], 'experience')
 
 
