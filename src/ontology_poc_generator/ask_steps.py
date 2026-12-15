@@ -260,7 +260,7 @@ def amount_kept(conn, record: dict, query: dict, user: dict | None = None) -> bo
     if not names:
         return False
     read_types = [t['id'] for t in record.get('types', []) if isinstance(t, dict) and t.get('id')]
-    sc = wq.scope(conn, user) if user is not None else None   # the types this asker reads, for a column kept on a type beside one it read
+    sc = wq.scope(conn, user)   # the types this asker reads (the local session's too, when nobody is signed in), for a column kept on a type beside one it read
     if names & kept_columns(conn, sc, read_types):
         return True
     for (content_json,) in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'derived:%'").fetchall():
