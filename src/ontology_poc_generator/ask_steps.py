@@ -199,11 +199,11 @@ def carry(conn, user: dict | None, record: dict) -> tuple[dict | None, dict | No
     trace = built_from(record)
     line = {'status': record.get('status'), 'plan': [{'step': s['step'], 'query': s.get('written')} for s in trace],
             'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]}
-    shown = figures(conn, record)
+    shown = figures(conn, record, user)
     return ({**line, 'figures': shown} if shown else line), None
 
 
-def figures(conn, record: dict) -> list[dict]:
+def figures(conn, record: dict, user: dict | None = None) -> list[dict]:
     """The numbers a kept answer showed, each as {'step', 'what', 'value'} ('group' with the group's place in the list, never its label): the total, the
     measure and the first CARRIED_GROUPS group values. A measure (and the group values, which are of it then) is left out when anything it is worked out from
     has its values kept from the model now (amount_kept): an amount may be of such a column, or of a derived property that reads one."""
@@ -212,7 +212,7 @@ def figures(conn, record: dict) -> list[dict]:
         return []
     trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
     query = (trace[-1].get('query') if trace else None) or {}
-    kept = amount_kept(conn, record, query)
+    kept = amount_kept(conn, record, query, user)
     out, groups = [], 0
     for n in numbers:
         if n.get('what') in ('measure', 'group') and kept:
@@ -227,7 +227,21 @@ def figures(conn, record: dict) -> list[dict]:
     return out
 
 
-def amount_kept(conn, record: dict, query: dict) -> bool:
+def kept_columns(conn, sc: dict | None, type_ids) -> set[str]:
+    """The columns whose values are kept from the model on these types, as the catalog keeps them (workspace_questions._catalog_read): a column kept on one type is kept
+    on every type in this asker's scope that reads the same dataset. `sc` None: the types' own switches only."""
+    out = set()
+    for t in type_ids:
+        out |= hidden_values(conn, type_id(t))
+        if sc is not None and t in sc['types']:
+            name = sc['types'][t]['dataset']['name']
+            for k, other in sc['types'].items():
+                if other['dataset']['name'] == name:
+                    out |= hidden_values(conn, type_id(k))
+    return out
+
+
+def amount_kept(conn, record: dict, query: dict, user: dict | None = None) -> bool:
     """Whether the final step's measure or share reads, now, a column whose values are kept from the model: the column itself (on any type the answer read,
     by its name), or, when it names a derived property, any column that property is worked out from (its inputs, the column it measures and the columns of its
     conditions, on their own types: workspace_questions.scope keeps such a property from the model the same way). Errs on the side of keeping."""
@@ -246,7 +260,8 @@ def amount_kept(conn, record: dict, query: dict) -> bool:
     if not names:
         return False
     read_types = [t['id'] for t in record.get('types', []) if isinstance(t, dict) and t.get('id')]
-    if any(c in names for t in read_types for c in hidden_values(conn, type_id(t))):
+    sc = wq.scope(conn, user) if user is not None else None   # the types this asker reads, for a column kept on a type beside one it read
+    if names & kept_columns(conn, sc, read_types):
         return True
     for (content_json,) in conn.execute("SELECT content_json FROM element_state WHERE element_id LIKE 'derived:%'").fetchall():
         content = json.loads(content_json or '{}')
@@ -256,7 +271,7 @@ def amount_kept(conn, record: dict, query: dict) -> bool:
         measured = types[-1]
         read = [(measured, (content.get('measure') or {}).get('column')), *((content.get('type'), i.get('column')) for i in content.get('inputs') or []),
                 *((measured, f.get('column')) for f in content.get('conditions') or [])]
-        if any(t and c and c in hidden_values(conn, type_id(t)) for t, c in read):
+        if any(t and c and c in kept_columns(conn, sc, [t]) for t, c in read):
             return True
     return False
 
@@ -782,7 +797,7 @@ def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> l
             query = by_n[e['step']]['query']   # a column kept from the model on any type the step walks keeps its stored values from the model
             walked = {*_types_on(sc, query['start'], query.get('via') or []), *(t for d in query.get('group_by') or [] if isinstance(d, dict) for t in _types_on(sc, query['start'], d.get('via') or [])),
                       *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
-            kept = {c for t in walked for c in (*hidden_values(conn, type_id(t)), *sc['types'][t]['content']['key'])}   # a key's values are never sent to the model (the catalog's rule)
+            kept = kept_columns(conn, sc, walked) | {c for t in walked for c in sc['types'][t]['content']['key']}   # a key's values are never sent to the model (the catalog's rule)
             told.update({'result': 'not_in_data', 'absent': [{'field': a['field'], 'value': a['value'], **({} if a['field'] in kept else {'closest': a['closest']})}
                                                               for a in stop['refusal']['anchors']]})
         elif e is trace[-1]:

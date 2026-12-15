@@ -212,7 +212,7 @@ class TwinWorldTests(StepsCase):
 
 class ToldTests(TestCase):
     def test_closest_values_are_withheld_for_a_column_kept_from_the_model_on_any_type_the_step_walks(self):
-        sc = {'relations': {'order_product': {'content': {'from': 'order', 'to': 'product'}}}, 'types': {'order': {'content': {'key': ['订单号']}}, 'product': {'content': {'key': ['产品编号']}}}}
+        sc = {'relations': {'order_product': {'content': {'from': 'order', 'to': 'product'}}}, 'types': {'order': {'content': {'key': ['订单号']}, 'dataset': {'name': '订单'}}, 'product': {'content': {'key': ['产品编号']}, 'dataset': {'name': '产品'}}}}
         step = {'n': 1, 'query': {'start': 'order', 'via': ['order_product'], 'group_by': None, 'within': []}}
         trace = [{'step': 1, 'written': 'SELECT ...', 'status': 'stopped'}]
         stop = {'refusal': {'kind': 'not_in_data', 'anchors': [{'field': '品类', 'value': '马达', 'closest': ['电机']}]}}
