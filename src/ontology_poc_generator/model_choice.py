@@ -99,6 +99,6 @@ def choose(conn, gateway, user: dict, payload: dict) -> dict:
                 conn.execute('DELETE FROM setting WHERE key = ?', (PREFIX + place,))
             else:
                 conn.execute('INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)', (PREFIX + place, wanted))
-            log_line(conn, user['username'], f'setting:{PREFIX}{place}', 'setting_changed', {'model': before}, {'model': wanted})
+            log_line(conn, user['username'], f'setting:{PREFIX}{place}', 'setting_changed', {'model': before}, {'model': wanted}, user.get('id'))
     gateway.set_choice(place, wanted)
     return {'place': place, 'choice': wanted, 'model': wanted or gateway.model}
