@@ -2711,11 +2711,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         ask_threads.check_ask(conn, self.user, payload['thread'], payload.get('writes'), payload.get('conversation'), link, profile, payload.get('test'))
                     if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
-                    if background:
-                        ask_tasks.room(conn, self.user)   # two runs at a time: said before anything is charged
-                    ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
+                    task = ask_tasks.begin(conn, self.user, payload.get('question')) if background else None   # its place among the person's two runs: refused (429) before anything is charged
+                    try:
+                        ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
+                    except BaseException:
+                        if task is not None:
+                            ask_tasks.cancel(conn, task)   # not charged, so not started
+                        raise
                     if background:   # the run is a task of its own: the ask is answered now with its id (ask_tasks)
-                        task = ask_tasks.begin(conn, self.user, payload.get('question'))
                         asker = self.user
                         threading.Thread(target=lang.carry(lambda: self.run_ask_task(task, asker, payload)), daemon=True).start()
                         accepted, body = True, {'task': task}
