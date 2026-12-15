@@ -40,8 +40,7 @@ class PromptLineTests(MemoryCase):
                     rows.append({**r, '城市': '南京'} if not rows else r)
                 seen.add(r['客户编号'])
             self.assertEqual(team['ann'].post('/api/workspace/datasets/upload', {'files': [table_csv('客户.csv', rows, target='客户', mode='overwrite')]})[0], 200)
-            team['ann'].post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps'})
-            self.assertNotIn('TEAM MEMORY', model.prompts[-1])
+            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, team['ann']))
             self.assertTrue(self.ok(team['bob'].get(f'{URL}/{desk["id"]}'))['stale'])
 
     def test_a_note_is_confirmed_against_an_object_type_version_too_and_a_fact_not_against_a_dataset_it_did_not_read(self):

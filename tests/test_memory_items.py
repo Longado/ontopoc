@@ -150,7 +150,7 @@ class ProposeAndConfirmTests(MemoryCase):
             thread, answer = self.asked(ann)
             made = self.propose(ann, thread)
             self.assertEqual([i['about'] for i in made['items']], ['order desk', 'motor filter', 'a', 'c'])   # the invalid ones and the second copy are dropped; five valid ones at most
-            self.assertEqual(sorted(d['why'] for d in made['dropped']), ['duplicate', 'invalid', 'invalid', 'invalid', 'invalid', 'invalid', 'too_many', 'too_many'])
+            self.assertEqual(sorted(d['why'] for d in made['dropped']), ['duplicate', 'empty', 'invalid', 'invalid', 'length', 'marker', 'too_many', 'too_many'])
             self.assertEqual(self.propose(ann, thread)['items'], [])   # the same words again are not a second candidate
             desk = made['items'][0]
             edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'A person typed this sentence about the order desk.'}))

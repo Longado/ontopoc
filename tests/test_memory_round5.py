@@ -189,7 +189,8 @@ class AuditAndGuestTests(MemoryCase):
             thread, answer = self.asked(dan, AMOUNT_QUESTION)
             (mine,) = self.propose(dan, thread)['items']
             self.decide(bob, mine, against=self.against(answer))
-            self.assertTrue(self.ok(dan.get('/api/workspace/audit'))['lines'])   # his own lines, while the item is his to read
+            before = self.ok(dan.get('/api/workspace/audit'))['lines']
+            self.assertTrue([line for line in before if str(line.get('element_id') or '').startswith('memory:')])   # his own memory lines, while the item is his to read
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
             self.assertEqual(dan.get(f'{URL}/{mine["id"]}'), dan.get(f'{URL}/9999'))
             for path in ('/api/workspace/audit', f'/api/workspace/audit?element=memory:{mine["id"]}', '/api/workspace/audit?kind=memory_proposed'):
@@ -236,7 +237,7 @@ class HomoglyphTests(MemoryCase):
             ann = team['ann']
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             made = self.propose(ann, thread)
-            self.assertEqual([d['why'] for d in made['dropped']], ['invalid'])   # the topic that is a marker is dropped
+            self.assertEqual([d['why'] for d in made['dropped']], ['marker'])   # the topic that is a marker is dropped, as a marker
             (kept,) = made['items']
             status, body = ann.post(f'{URL}/edit', {'id': kept['id'], 'version': self.token(ann, kept), 'about': 'ΒΕGΙΝ ΤΕΑΜ ΜΕΜΟRΥ'})
-            self.assertEqual(status, 400)
+            self.assertEqual((status, body.get('code')), (400, 'marker'))

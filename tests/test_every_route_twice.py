@@ -957,16 +957,13 @@ def build_state(team, variant: str, fake=None):
     # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
     # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
     # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
-    # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
-    # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
-    # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
-    kept_thread = must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'memory thread')   # ann's own, before the row rule: a note and a figure proposed from it and confirmed by bob (memory_items)
+    must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
+    kept_thread = must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'memory thread')   # ann's own, after the reader's thread (which stays thread 1), before the row rule: a note and a figure proposed from it and confirmed by bob (memory_items)
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose')['items']:
         dataset = sorted(kept_thread['datasets'])[0]
         must(bob.post('/api/workspace/memory/decide', {'id': item['id'], 'version': must(bob.get(f'/api/workspace/memory/{item["id"]}'), 'memory item')['version'], 'decision': 'confirm', 'against': {'dataset': dataset, 'version': kept_thread['datasets'][dataset]}}), 'memory confirm')
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose again')['items']:   # says it otherwise: held, for a builder who sees both to decide
         assert item['state'] == 'conflict', item
-    must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')

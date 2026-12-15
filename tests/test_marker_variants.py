@@ -59,8 +59,8 @@ def memory_item(text: str) -> bool:
         try:
             memory_items._plain(f'Notes {text} on the order desk.', field, field, 300)
             refused.append(False)
-        except memory_items.MemoryRefused:
-            refused.append(True)
+        except memory_items.MemoryRefused as exc:
+            refused.append(exc.code in ('marker', 'characters'))   # refused as a marker (or as the invisible characters that hide one), not for its length or being empty
     return all(refused)   # both fields refuse it, or the site does not
 
 

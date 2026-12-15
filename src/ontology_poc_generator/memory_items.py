@@ -197,16 +197,16 @@ def _normal(text: str) -> str:
 def _plain(text, what_zh: str, what_en: str, limit: int) -> str:
     """One line of plain words: the prompt carries it. Refused with the reason when it is empty, long, has a control or invisible character or looks like a marker."""
     if not isinstance(text, str) or not text.strip():
-        _refuse(f'{what_zh}要写字', f'{what_en} must have words')
+        _refuse(f'{what_zh}要写字', f'{what_en} must have words', 400, 'empty')
     text = ' '.join(text.split())
     if not _normal(text):
-        _refuse(f'{what_zh}要写字，不能只有标点', f'{what_en} must have words, not only punctuation')
+        _refuse(f'{what_zh}要写字，不能只有标点', f'{what_en} must have words, not only punctuation', 400, 'empty')
     if len(text) > limit:
-        _refuse(f'{what_zh}最多 {limit} 个字符', f'{what_en} may be at most {limit} characters')
+        _refuse(f'{what_zh}最多 {limit} 个字符', f'{what_en} may be at most {limit} characters', 400, 'length')
     if any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text) or marker_text.hidden(text):
-        _refuse(f'{what_zh}里不能有控制字符或看不见的字符', f'{what_en} may not hold control or invisible characters')
+        _refuse(f'{what_zh}里不能有控制字符或看不见的字符', f'{what_en} may not hold control or invisible characters', 400, 'characters')
     if marker_text.marker_found(text):
-        _refuse(f'{what_zh}里不能有像提示词标记行的写法', f'{what_en} may not hold anything like a prompt marker line')
+        _refuse(f'{what_zh}里不能有像提示词标记行的写法', f'{what_en} may not hold anything like a prompt marker line', 400, 'marker')
     return text
 
 
@@ -270,9 +270,10 @@ def _shown_to(conn, user: dict | None, item: dict) -> bool:
     return _member(conn, user, item)
 
 
-def _unseen_documents(conn, user: dict | None, against: dict) -> bool:
-    """Whether the document an item was confirmed against is kept from this reader. A document that is gone (or no longer confirmed) is kept from everyone."""
-    if _current(conn, against) is None:
+def _unseen_documents(conn, user: dict | None, against: dict, confirmed_only: bool = True) -> bool:
+    """Whether the document an item was confirmed against is kept from this reader. A document that is gone (or no longer confirmed) is kept from everyone;
+    `confirmed_only=False` asks only whether this reader may open it, confirmed or not (a person told that a document they may open is not confirmed learns nothing)."""
+    if confirmed_only and _current(conn, against) is None:
         return True
     if against.get('kind') == 'dataset':
         from ontology_poc_generator.type_access import dataset_hidden
@@ -332,7 +333,7 @@ def _token_of(conn, user: dict | None, item: dict) -> str:
     other = _conflict_shown(conn, user, item)
     state = 'conflict' if other is not None else 'candidate' if item['state'] == 'conflict' else item['state']
     shown = [_me(user), item['id'], state, item['kind'], item['about'], item['text'], item['by_model'], item['about_by_model'], item['confirmed_by'], item['confirmed_at'],
-             _against_view(conn, user, item['against']) if item['state'] == 'confirmed' else None, other['id'] if other else None]
+             _against_view(conn, user, item['against']) if item['state'] == 'confirmed' else None, [other['id'], other['about'], other['text']] if other else None]
     return hashlib.sha256(json.dumps(shown, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
 
 
@@ -667,11 +668,15 @@ def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str) -> 
             continue
         content = json.loads(content_json or '{}')
         names = [element_id.partition(':')[2], content.get('name'), content.get('english_name'), *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
-        if any(len(n) > 1 and n in said for n in map(_squash, names)) and any(not wq._may_see(conn, p, element_id) for p in audience):
-            return True
+        columns = [pr.get('column') for pr in content.get('properties') or [] if isinstance(pr, dict)]
         mine = hidden_columns(conn, element_id, editor)
-        if any(len(c) > 1 and c in said for p in audience for c in map(_squash, hidden_columns(conn, element_id, p) - mine)):
-            return True
+        for p in audience:
+            if not wq._may_see(conn, p, element_id):   # the type is kept from them whole: every name it has and every column
+                kept = [*names, *columns]
+            else:
+                kept = [c for c in hidden_columns(conn, element_id, p) if c not in mine]
+            if any(len(k) > 1 and k in said for k in map(_squash, kept)):
+                return True
     return False
 
 
@@ -697,7 +702,7 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
             _refuse('事实要有数据支撑', 'A fact needs data behind it', 400, 'no_data')
         if (text, about, kind) == (item['text'], item['about'], item['kind']):
             _refuse('没有改动', 'Nothing changed', 400)
-        if (text, about) != (item['text'], item['about']) and _words_kept_from_some(conn, user, item, f'{text} {about}'):
+        if _words_kept_from_some(conn, user, item, f'{text} {about}'):   # on every edit: it moves the item back to a candidate, whatever it changes
             _refuse('这些字提到了会读到这条笔记的一些人看不到的内容，换个说法', 'These words name something some of the people who would be given this note cannot see: word it otherwise', 409, 'words')
         editors = sorted({*item['editors'], *([_me(user)] if _me(user) is not None else [])})
         conn.execute("UPDATE memory_item SET text = ?, about = ?, kind = ?, by_model = ?, about_by_model = ?, state = 'candidate', version = version + 1, editors_json = ?, "
@@ -728,7 +733,7 @@ def _against(conn, user: dict | None, item: dict, given) -> dict:
         kind = AGAINST_ELEMENTS[next(p for p in AGAINST_ELEMENTS if given['element'].startswith(p))]
         found = {'kind': kind, 'element': given['element'], 'name': given['element'], 'version': given['version']}
         row = element_row(conn, given['element'])
-        if row is None or _unseen_documents(conn, user, found):
+        if row is None or _unseen_documents(conn, user, found, confirmed_only=False):
             _refuse('没有这份文件', 'There is no such document', 404, 'against')
         if row['state'] != 'confirmed':
             _refuse('这份文件还没有确认，不能拿来对照', 'That document is not confirmed yet, so it cannot be a basis', 409, 'against')
@@ -775,8 +780,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
         stamp = _now()
         if decision in ('reject', 'keep'):
             conn.execute("UPDATE memory_item SET state = 'rejected', version = version + 1, conflicts_with = NULL, updated_at = ? WHERE id = ?", (stamp, item['id']))
-            _log(conn, user, _item(conn, item['id']), 'kept_existing' if decision == 'keep' else 'rejected',
-                 {'state': item['state'], **({'conflicts_with': item['conflicts_with']} if decision == 'keep' and item['conflicts_with'] is not None else {})}, {'state': 'rejected'})   # a rejection names no rival: the line is the same where the rival is not seen
+            _log(conn, user, _item(conn, item['id']), 'rejected', {'state': item['state']}, {'state': 'rejected'})   # keeping a note is rejecting the new one: no outcome line names a rival, so the line is the same where the rival is not seen (the held line says why)
             return item['id']
         rivals = _conflicts(conn, item, found)
         if decision == 'confirm' and rivals:   # another confirmed item of the same audience says it otherwise: held for a decision, not confirmed, and no confirmation kept
@@ -787,7 +791,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
         if decision == 'replace':   # every confirmed item it says otherwise than, for the same readers
             for old in rivals:
                 conn.execute("UPDATE memory_item SET state = 'superseded', version = version + 1, updated_at = ? WHERE id = ?", (stamp, old['id']))
-                _log(conn, user, _item(conn, old['id']), 'superseded', {'state': 'confirmed'}, {'superseded_by': item['id']})
+                _log(conn, user, _item(conn, old['id']), 'superseded', {'state': 'confirmed'}, {'state': 'superseded'})   # no rival named: the line reads the same to anyone who sees only this item
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
                      'WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, item['id']))
         _log(conn, user, _item(conn, item['id']), 'confirmed', {'state': item['state']}, {'state': 'confirmed', 'against': {k: found[k] for k in ('kind', 'name', 'version')}})
