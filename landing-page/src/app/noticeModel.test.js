@@ -40,3 +40,8 @@ test("counts read only what is above zero, and channels have words", () => {
 test("a notice from an action whose text has a button links to the object on its type's objects tab, worded as the button", () => {
   assert.deepEqual(noticeLink({ action: "改交付天数", record: 3, link: { label: "打开订单", type: "order", q: "DD1" } }), { href: "#/types/order/objects?q=DD1", label: "打开订单" });
 });
+
+test("a notice that a question run in the background has ended opens its answer, and links nowhere when the result is not shown", () => {
+  assert.deepEqual(noticeLink({ ask: { task: 3, state: "done", question_id: 9 } }), { href: "#/qa/9", label: "打开看答案" });
+  assert.equal(noticeLink({ ask: { task: 3, state: "withheld", question_id: null } }), null);
+});

@@ -13,6 +13,7 @@ export default {
   "empty.title": "No notifications yet",
   "empty.text": "Actions set to “notify after approval” notify you here as soon as a change to them is approved, and so does a definition you can confirm that needs another look.",
   "openWatch": "Open the watch “{name}”",
+  "openAnswer": "Open the answer",
   "channel.in_app": "In the app",
   "channel.email": "By e-mail",
   "channel.both": "In the app and by e-mail",

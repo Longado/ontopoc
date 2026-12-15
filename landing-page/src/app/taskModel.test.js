@@ -47,3 +47,14 @@ test("a suggestion task lists what the model proposed and what the checks droppe
   assert.deepEqual([done.kind, done.href, done.text], ["建议对象类型", "#/types", "提议了 订单，都是模型草稿；没通过检查的：客户"]);
   assert.equal(taskRow({ kind: "suggest", id: "y", title: "订单", state: "failed", at: "2026-11-14T10:00:00+00:00", error: "模型请求失败" }).text, "模型请求失败");
 });
+
+test("a question run in the background shows how far it is, then its steps, and opens its answer", () => {
+  const ask = (extra) => ({ kind: "ask", id: "ask:3", title: "买过电机的客户有多少？", state: "running", at: "2026-12-15T10:00:00+00:00", ended_at: null, done: 0, current: null, question_id: null, error: null, ...extra });
+  assert.deepEqual([taskRow(ask()).kind, taskRow(ask()).state, taskRow(ask()).text, taskRow(ask()).href], ["后台提问", "进行中", "正在开始", null]);
+  assert.equal(taskRow(ask({ done: 1, current: 2 })).text, "已做完 1 步，正在做第 2 步");
+  const done = taskRow(ask({ state: "done", done: 3, question_id: 9 }));
+  assert.deepEqual([done.state, done.text, done.href], ["完成", "共 3 步", "#/qa/9"]);
+  const held = taskRow(ask({ state: "withheld", done: 3 }));
+  assert.deepEqual([held.state, held.href, held.bad], ["不显示", null, false]);
+  assert.deepEqual([taskRow(ask({ state: "failed", error: "没有可用的模型" })).text, taskRow(ask({ state: "interrupted" })).bad], ["没有可用的模型", true]);
+});
