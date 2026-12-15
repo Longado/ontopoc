@@ -3,6 +3,7 @@ now running) is on the task and on the Tasks page; when it ends the asker gets a
 starts and again when it ends: a reader whose rows or columns changed meanwhile is not shown what was worked out under the old access (reopening withholds it, the
 notice says so). Recorded replies only: no real model."""
 import json
+import sqlite3
 import threading
 import time
 
@@ -142,3 +143,93 @@ class TaskRecordTests(StepsCase):
         self.assertEqual(ask_tasks.status(conn, user, task)['state'], 'interrupted')
         self.assertEqual([t['state'] for t in ask_tasks.task_rows(conn, user)], ['interrupted'])
         self.assertEqual(ask_tasks.task_rows(conn, {'id': 8, 'role': 'builder'}), [])
+
+
+class HoldModel(PlanModel):
+    """Answers every plan at once and holds every look at it until the test lets go: several runs can be in flight together."""
+
+    def __init__(self, *replies):
+        super().__init__(*replies)
+        self.release = threading.Event()
+
+    def complete_json(self, **kw):
+        if '"replan"' in kw['user_prompt']:
+            self.release.wait(20)
+        return super().complete_json(**kw)
+
+
+class BackgroundCareTests(BackgroundCase):
+    def test_an_admin_sees_whose_run_it_is_and_how_far_but_not_the_question(self):
+        model = GatedModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, admin = team['ann'], team['admin']
+            task = self.background(ann)[1]['task']
+            self.assertTrue(model.reached.wait(20))
+            seen = self.task(admin, task)[1]   # an admin watches it as its owner's: the owner, the state and the progress
+            self.assertEqual((seen['state'], seen['done'], seen['who']), ('running', 2, 'Ann'))
+            self.assertNotIn(QUESTION, json.dumps(seen, ensure_ascii=False))
+            self.assertIsNone(seen['question_id'])
+            listed = [t for t in admin.get('/api/workspace/tasks')[1]['tasks'] if t['kind'] == 'ask']
+            self.assertEqual([(t['who'], t['state'], t['done']) for t in listed], [('Ann', 'running', 2)])
+            self.assertNotIn(QUESTION, json.dumps(listed, ensure_ascii=False))
+            mine = self.task(ann, task)[1]   # the asker sees their own question
+            self.assertEqual(mine['question'], QUESTION)
+            model.release.set()
+            self.until(ann, task)
+            self.assertNotIn(QUESTION, json.dumps(self.task(admin, task)[1], ensure_ascii=False))
+
+    def test_an_asker_deactivated_while_it_runs_ends_withheld(self):
+        model = GatedModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            task = self.background(vera)[1]['task']
+            self.assertTrue(model.reached.wait(20))
+            self.assertEqual(admin.post('/api/users/disable', {'id': self.user_id(admin, 'vera'), 'disabled': True})[0], 200)
+            model.release.set()
+            for _ in range(200):
+                row = sqlite3.connect(out / 'workspace.sqlite').execute('SELECT phase, question_id FROM ask_task WHERE id = ?', (task,)).fetchone()
+                if row[0] != 'running':
+                    break
+                time.sleep(0.05)
+            self.assertEqual(tuple(row), ('withheld', None))
+
+    def test_a_token_revoked_while_it_runs_ends_withheld(self):
+        from tests.test_access import Client
+        model = GatedModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            _, made = ann.post('/api/auth/tokens', {'label': 'agent'})
+            script = Client(base)
+            bearer = {'headers': {'Authorization': f'Bearer {made["token"]}'}, 'origin': None}
+            status, body = script.post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps', 'background': True, 'review': 'steps'}, **bearer)
+            self.assertEqual(status, 202, body)
+            self.assertTrue(model.reached.wait(20))
+            ann.post('/api/auth/tokens/revoke', {'id': made['id']})
+            model.release.set()
+            task = body['task']
+            for _ in range(200):
+                row = sqlite3.connect(out / 'workspace.sqlite').execute('SELECT phase FROM ask_task WHERE id = ?', (task,)).fetchone()
+                if row[0] != 'running':
+                    break
+                time.sleep(0.05)
+            self.assertEqual(row[0], 'withheld')
+
+    def test_a_person_may_have_two_runs_going_and_a_third_is_refused_and_charged_nothing(self):
+        model = HoldModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            first, second = self.background(ann)[1]['task'], self.background(ann)[1]['task']
+            asks = lambda: sqlite3.connect(out / 'workspace.sqlite').execute('SELECT COUNT(*) FROM ask_budget').fetchone()[0]
+            before = asks()
+            status, body = self.background(ann)
+            self.assertEqual(status, 429, body)
+            self.assertEqual(asks(), before)   # nothing was charged for the refused one
+            self.assertEqual(self.background(team['bob'])[0], 202)   # the cap is each person's own
+            model.release.set()
+            self.until(ann, first)
+            self.until(ann, second)
+            self.assertEqual(self.background(ann)[0], 202)   # a finished run gives its place back
