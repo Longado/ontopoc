@@ -107,16 +107,13 @@ class LogAndConflictTests(MemoryCase):
             (mine,) = self.propose(vera, vthread)['items']
             self.assertEqual(mine['state'], 'candidate')   # in her world there is nothing to conflict with
             self.assertNotIn('conflicts_with', mine)
-            held = self.decide(bob, mine, 'confirm', against=self.against(vanswer))
-            self.assertEqual(held['state'], 'conflict')   # bob sees both
+            confirmed = self.decide(bob, mine, 'confirm', against=self.against(vanswer))
+            self.assertEqual(confirmed['state'], 'confirmed')   # another audience: nothing is held, nothing replaced
+            self.assertEqual(self.ok(bob.get(f'{URL}/{first["id"]}'))['state'], 'confirmed')
             hers = self.ok(vera.get(f'{URL}/{mine["id"]}'))
-            self.assertEqual((hers['state'], 'conflicts_with' in hers), ('candidate', False))
-            self.assertEqual([e['action'] for e in hers['log']], ['proposed'])
+            self.assertEqual((hers['state'], 'conflicts_with' in hers), ('confirmed', False))
+            self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'proposed'])
             self.assertEqual(self.ok(vera.get(URL))['counts']['conflict'], 0)
-            self.assertNotIn('conflicts_with', json.dumps(hers['log']))
-            rejected = self.decide(bob, held, 'keep')
-            self.assertEqual([e['action'] for e in self.ok(vera.get(f'{URL}/{mine["id"]}'))['log']], ['proposed'])
-            self.assertEqual(self.ok(vera.get(f'{URL}/{mine["id"]}'))['state'], 'rejected')
 
     def test_the_log_shows_a_reader_no_words_they_could_not_read_and_no_document_kept_from_them(self):
         model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'The ticket desk counts a case once per order.'}]})
@@ -130,10 +127,8 @@ class LogAndConflictTests(MemoryCase):
             edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'The desk counts a case once per order.'}))
             self.decide(bob, edited, against=self.against(answer))
             hers = self.ok(vera.get(f'{URL}/{desk["id"]}'))
-            self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'edited', 'proposed'])
-            self.assertNotIn('ticket', json.dumps(hers))   # the words before the edit named it: she is not given them
-            self.assertEqual((hers['log'][1]['before'], hers['log'][2]['after']), ({'state': 'candidate'}, None))   # no words of it
-            self.assertEqual(hers['log'][1]['after']['text'], 'The desk counts a case once per order.')
+            self.assertEqual([e['action'] for e in hers['log']], ['confirmed'])   # the lines whose words named it are not hers at all
+            self.assertNotIn('ticket', json.dumps(hers))
             self.assertIn('ticket', json.dumps(self.ok(bob.get(f'{URL}/{desk["id"]}'))['log']))
 
 

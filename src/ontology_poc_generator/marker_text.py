@@ -20,7 +20,7 @@ import re
 import unicodedata
 
 MARKER_WORDS = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT',
-                'BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT')   # every block's: the team's and an imported skill's (agent_profiles), the outside tools' (outside_mcp)
+                'BEGIN OUTSIDE TOOL TEXT', 'END OUTSIDE TOOL TEXT', 'BEGIN TEAM MEMORY', 'END TEAM MEMORY')   # every block's: the team's and an imported skill's (agent_profiles), the outside tools' (outside_mcp)
 
 # Characters drawn as a dash besides the dash punctuation (category Pd: hyphens, en and em dashes, the horizontal bar ...; NFKC already folds the full-width
 # and small forms): minus signs, the hyphen bullet, and the box-drawing lines.
@@ -60,6 +60,8 @@ _LOOK_ALIKE.update({chr(first + i): chr(ord('a') + i) for first in (0x1F150, 0x1
 # regional indicator letters: NFKC leaves them (it folds the circled, squared and parenthesised ones)
 _LOOK_ALIKE['\U0001f18a'] = 'p'   # crossed negative squared P
 _LOOK_ALIKE = {k: 'i' if v == 'l' else v for k, v in _LOOK_ALIKE.items()}
+_LOOK_ALIKE = {k: 'u' if v == 'y' else v for k, v in _LOOK_ALIKE.items()}   # u and y are read as one: the Greek upsilon is both, and a marker word (MEMORY) ends in Y
+_LOOK_ALIKE['y'] = 'u'
 _SEPARATORS = re.compile(r'[\W_]+')   # every run of characters that are neither letters nor digits
 # Default-ignorable code points (Unicode's DerivedCoreProperties): drawn as nothing, so a reader never sees what they carry (tag characters can spell a whole
 # sentence). The emoji joiner and the text and emoji presentation selectors pass: emoji need them and they carry nothing.

@@ -98,7 +98,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/skills/decide', 'builder', 'confirm'),   # a waiting script run of a space skill approved or rejected by a builder who did not ask for it: a person only (SIGNED_IN_POSTS: a token is refused)
     ('GET', r'/api/workspace/memory(/[0-9]+)?', 'viewer', None),   # memory items (memory_items): the items this reader may read, with their own switch, and one with its change log; a token has none
     ('POST', r'/api/workspace/memory/propose', 'viewer', 'ask'),   # candidates written by the model from the person's own thread (one ask of the hourly allowance): a person only (SIGNED_IN_POSTS)
-    ('POST', r'/api/workspace/memory/edit', 'viewer', 'edit_profiles'),   # an item edited by its proposer or a builder: its words go into prompts once confirmed again (SIGNED_IN_POSTS)
+    ('POST', r'/api/workspace/memory/edit', 'viewer', 'ask'),   # an item edited by its proposer while it waits, or by a builder: it goes back to a candidate (SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/memory/switch', 'viewer', None),   # one's own switch: nothing of the team's is written
     ('POST', r'/api/workspace/memory/decide', 'builder', 'confirm'),   # confirmed against a document version, rejected, replaced or kept by a builder who did not write it (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)

@@ -51,7 +51,6 @@ MAX_LISTED = 200
 MAX_IN_PROMPT = 20
 BLOCK_START = '-----BEGIN TEAM MEMORY-----'
 BLOCK_END = '-----END TEAM MEMORY-----'
-OWN_MARKERS = tuple(marker_text.fold(w).replace(' ', '') for w in ('BEGIN TEAM MEMORY', 'END TEAM MEMORY'))   # this block's words, read as marker_text reads every block's
 AGAINST_ELEMENTS = {'convention:': 'convention', 'document:': 'document', 'objtype:': 'type'}
 SCHEMA = (
     'CREATE TABLE IF NOT EXISTS memory_item ('
@@ -204,7 +203,7 @@ def _plain(text, what_zh: str, what_en: str, limit: int) -> str:
         _refuse(f'{what_zh}最多 {limit} 个字符', f'{what_en} may be at most {limit} characters')
     if any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text) or marker_text.hidden(text):
         _refuse(f'{what_zh}里不能有控制字符或看不见的字符', f'{what_en} may not hold control or invisible characters')
-    if marker_text.marker_found(text) or any(w in marker_text.fold(text).replace(' ', '') for w in OWN_MARKERS):
+    if marker_text.marker_found(text):
         _refuse(f'{what_zh}里不能有像提示词标记行的写法', f'{what_en} may not hold anything like a prompt marker line')
     return text
 
@@ -245,7 +244,8 @@ def _readable(conn, user: dict | None, item: dict) -> bool:
     record = _record_of(item['source'])
     if not ask_threads._readable(conn, user, record):
         return False
-    if ask_threads._names_kept_type(conn, user, f'{item["about"]} {item["text"]}'):
+    own = user is not None and user.get('id') is not None and (item.get('proposer_id') == user['id'] or user['id'] in item.get('editors', ()))
+    if not own and ask_threads._names_kept_type(conn, user, f'{item["about"]} {item["text"]}'):   # words a person typed are theirs: nothing is learned of what is kept from them by reading them back
         return False
     return _scope_of(conn, user, _types_of(item['source'])) == item['source'].get('scope', {})
 
@@ -272,7 +272,8 @@ def _unseen_documents(conn, user: dict | None, against: dict) -> bool:
         from ontology_poc_generator import document_answers
         from ontology_poc_generator.object_types import element_row
         return not document_answers.may_read(conn, user, element_row(conn, against['element']))
-    return not _builder(user)   # a convention is a builder's
+    from ontology_poc_generator.auth_http import limited_anywhere
+    return not _builder(user) or limited_anywhere(conn, user)   # a convention is for a builder or an admin no type list, column rule or row rule limits (case_template's gate)
 
 
 def _current(conn, against: dict) -> int | None:
@@ -313,10 +314,20 @@ def _against_view(conn, user: dict | None, against: dict | None) -> dict | None:
     return {'kind': against['kind'], 'name': against.get('name') or against['element'], 'version': against['version'], 'current': now, 'stale': now != against['version']}
 
 
+def _token_of(conn, user: dict | None, item: dict) -> str:
+    """What a reader sends back to say which item they read: made from what they are shown of it, so a change they cannot see moves nothing they can count."""
+    import hashlib
+    other = _conflict_shown(conn, user, item)
+    state = 'conflict' if other is not None else 'candidate' if item['state'] == 'conflict' else item['state']
+    shown = [item['id'], state, item['kind'], item['about'], item['text'], item['by_model'], item['about_by_model'], item['confirmed_by'], item['confirmed_at'],
+             _against_view(conn, user, item['against']) if item['state'] == 'confirmed' else None, other['id'] if other else None]
+    return hashlib.sha256(json.dumps(shown, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+
+
 def view(conn, user: dict | None, item: dict) -> dict:
     other = _conflict_shown(conn, user, item)
     state = 'conflict' if other is not None else 'candidate' if item['state'] == 'conflict' else item['state']
-    out = {'id': item['id'], 'kind': item['kind'], 'about': item['about'], 'text': item['text'], 'state': state, 'version': item['version'], 'proposed_by': item['proposer'],
+    out = {'id': item['id'], 'kind': item['kind'], 'about': item['about'], 'text': item['text'], 'state': state, 'version': _token_of(conn, user, item), 'proposed_by': item['proposer'],
            'proposed_at': item['proposed_at'], 'updated_at': item['updated_at'], 'mine': _me(user) is not None and item['proposer_id'] == _me(user),
            'may_edit': _may_edit(user, item), **({'scoped': True} if item['source'].get('scope') else {}), **({'from_model': True} if item['by_model'] or item['about_by_model'] else {})}
     if _builder(user) and item['state'] in ('candidate', 'conflict'):   # the datasets its answers read that this person may open, at the version each is at now: what to confirm it against
@@ -363,40 +374,35 @@ def _document_unseen(conn, user: dict | None, shown: dict) -> bool:
     return _unseen_documents(conn, user, against)
 
 
-def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None, lost: list) -> dict | None:
-    """One side of a log line as this reader may read it: the words only when they could read that snapshot, no document nor item kept from them, a conflict only
-    as the candidate it is to them. None when nothing is left."""
+def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tuple[dict | None, bool]:
+    """(one side of a log line, whether this reader may be given the line at all): a side with words they could not read, a document kept from them or an item
+    kept from them makes the whole line not theirs; a conflict reads as the candidate it is to them."""
     if side is None:
-        return None
+        return None, True
     side = dict(side)
     if 'text' in side:
         past = {**item, 'text': side['text'], 'about': side.get('about', item['about']), 'kind': side.get('kind', item['kind'])}
         if not _readable(conn, user, past):
-            for key in ('text', 'about', 'kind', 'from_model'):
-                side.pop(key, None)
+            return None, False
     if isinstance(side.get('against'), dict) and _document_unseen(conn, user, side['against']):
-        side.pop('against')
+        return None, False
     for key in ('conflicts_with', 'superseded_by'):
         if key in side:
             other = _item(conn, side[key])
             if other is None or not _shown_to(conn, user, other):
-                side.pop(key)
-                lost.append(key)
+                return None, False
     if side.get('state') == 'conflict' and _conflict_shown(conn, user, item) is None:
         side['state'] = 'candidate'
-    return side or None
+    return side, True
 
 
 def _log_entries(conn, user: dict | None, item: dict) -> list[dict]:
-    """The item's change log as this reader may read it: what they could not read, or about an item or document kept from them, is left out, and a line that
-    only said the item was held for, or kept over, an item they cannot see is not there."""
+    """The item's change log as this reader may read it: a line is theirs only when they may read all of it (no version numbers: a reader counts nothing they cannot see)."""
     out = []
-    for at, by, action, version, before, after in conn.execute('SELECT at, by_name, action, version, before_json, after_json FROM memory_log WHERE item_id = ? ORDER BY id DESC', (item['id'],)):
-        lost = []
-        sides = [_seen_log_side(conn, user, item, json.loads(side) if side else None, lost) for side in (before, after)]
-        if lost and action in ('held', 'kept_existing'):
-            continue
-        out.append({'at': at, 'who': by, 'action': action, 'version': version, 'before': sides[0], 'after': sides[1]})
+    for at, by, action, before, after in conn.execute('SELECT at, by_name, action, before_json, after_json FROM memory_log WHERE item_id = ? ORDER BY id DESC', (item['id'],)):
+        seen = [_seen_log_side(conn, user, item, json.loads(side) if side else None) for side in (before, after)]
+        if all(ok for _, ok in seen):
+            out.append({'at': at, 'who': by, 'action': action, 'before': seen[0][0], 'after': seen[1][0]})
     return out
 
 
@@ -460,17 +466,32 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
         _refuse('这个对话里没有你自己的、现在还能读的回答', 'This thread holds no answer of yours that you can still read', 409, 'nothing')
     record['named'] = list(dict.fromkeys(record['named']))
     record['definitions'] = list({d['id']: d for d in record['definitions']}.values())
-    record['types'] = list({t['id']: t for t in record['types']}.values())
+    from ontology_poc_generator import workspace_questions as wq
+    walked = wq.walked_types(conn, [d['id'] for d in record['definitions']])   # the types a derived property or a view crosses are read too
+    record['types'] = list({t['id']: t for t in [*record['types'], *({'id': w} for w in walked)]}.values())
     return turns, {'thread': thread, 'record': record, 'scope': _scope_of(conn, user, [t['id'] for t in record['types']])}   # scope: the row rules the turns ran under
 
 
-def _conflict_with(conn, user: dict | None, kind: str, about: str, text: str, exclude: int | None = None) -> dict | None:
-    """The confirmed item this reader sees whose kind and topic match with other words."""
-    for raw in conn.execute(f'SELECT {COLUMNS} FROM memory_item WHERE state = \'confirmed\' AND kind = ? ORDER BY id', (kind,)):
+def _audience(conn, item: dict, against: dict | None) -> frozenset:
+    """The people who would be given this item once confirmed against this document (a candidate's own right to read its words not counted): everyone whose account is
+    on. Two items conflict only when this is the same set, so neither is ever held, kept over or replaced for a reason a reader of one cannot see."""
+    people = [dict(zip(('id', 'username', 'display_name', 'role'), r)) for r in conn.execute('SELECT id, username, display_name, role FROM user WHERE disabled = 0')]
+    shown = {**item, 'state': 'confirmed', 'against': against if against is not None else item.get('against'), 'proposer_id': None, 'editors': []}
+    return frozenset(p['id'] for p in people if _shown_to(conn, p, shown))
+
+
+def _conflicts(conn, item: dict, against: dict | None) -> list[dict]:
+    """The confirmed items with the same kind and topic and other words whose audience is this item's."""
+    out = []
+    mine = None
+    for raw in conn.execute(f"SELECT {COLUMNS} FROM memory_item WHERE state = 'confirmed' AND kind = ? ORDER BY id", (item['kind'],)):
         other = _row(raw)
-        if other['id'] != exclude and _normal(other['about']) == _normal(about) and _normal(other['text']) != _normal(text) and _shown_to(conn, user, other):
-            return other
-    return None
+        if other['id'] == item.get('id') or _normal(other['about']) != _normal(item['about']) or _normal(other['text']) == _normal(item['text']):
+            continue
+        mine = _audience(conn, item, against) if mine is None else mine
+        if _audience(conn, other, other['against']) == mine:
+            out.append(other)
+    return out
 
 
 def _clean_items(raw, source: dict) -> tuple[list[dict], list[dict]]:
@@ -533,7 +554,8 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
             if twin:
                 dropped.append({'why': 'duplicate'})
                 continue
-            other = _conflict_with(conn, user, entry['kind'], entry['about'], entry['text'])
+            held = _conflicts(conn, fresh, None)
+            other = held[0] if held else None
             ident = conn.execute('INSERT INTO memory_item(kind, about, text, by_model, about_by_model, state, version, proposer_id, proposer, proposed_at, editors_json, source_json, '
                                  'conflicts_with, updated_at) VALUES (?, ?, ?, 1, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?)',
                                  (entry['kind'], entry['about'], entry['text'], 'conflict' if other else 'candidate', _me(user), _name_of(user), now, '[]',
@@ -560,8 +582,8 @@ def _found(conn, user: dict | None, payload: dict) -> dict:
     return item
 
 
-def _same_version(item: dict, payload: dict) -> None:
-    if payload.get('version') != item['version']:
+def _same_version(conn, user: dict | None, item: dict, payload: dict) -> None:
+    if payload.get('version') != _token_of(conn, user, item):
         _refuse('这条记忆在你打开之后被改过，请刷新后再试', 'This item changed after you opened it. Refresh and try again', 409, 'stale')
 
 
@@ -576,7 +598,7 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
         _refuse('只有提出它的人或建设者能改', 'Only its proposer or a builder may edit it', 403)
     if item['state'] in ('rejected', 'superseded'):
         _refuse('已经退回或被取代的记忆不能再改', 'A rejected or superseded item cannot be edited', 409)
-    _same_version(item, payload)
+    _same_version(conn, user, item, payload)
     text = _plain(payload['text'], '内容', 'The text', MAX_TEXT) if 'text' in payload else item['text']
     about = _plain(payload['about'], '主题', 'The topic', MAX_ABOUT) if 'about' in payload else item['about']
     kind = _kind(payload['kind']) if 'kind' in payload else item['kind']
@@ -643,7 +665,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
         _refuse(f'decision 写 {"、".join(DECISIONS)} 之一', f'decision is one of {", ".join(DECISIONS)}')
     if not _builder(user):
         _refuse('决定一条记忆要建设者', 'Deciding a memory item needs a builder', 403)
-    _same_version(item, payload)
+    _same_version(conn, user, item, payload)
     shown_state = view(conn, user, item)['state']
     if decision in ('replace', 'keep') and shown_state != 'conflict':
         _refuse('这条记忆没有被扣下', 'This item is not held for a conflict', 409, 'not_held')
@@ -669,14 +691,14 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
             _log(conn, user, _item(conn, item['id']), 'kept_existing' if decision == 'keep' else 'rejected',
                  {'state': item['state'], **({'conflicts_with': item['conflicts_with']} if item['conflicts_with'] is not None else {})}, {'state': 'rejected'})
             return
-        other = _conflict_with(conn, user, item['kind'], item['about'], item['text'], exclude=item['id']) if decision == 'confirm' else None
+        rivals = _conflicts(conn, now, found) if decision in ('confirm', 'replace') else []
+        other = rivals[0] if decision == 'confirm' and rivals else None
         if other is not None:   # another confirmed item this person sees says it otherwise: held for a decision, not confirmed
             conn.execute("UPDATE memory_item SET state = 'conflict', conflicts_with = ?, version = version + 1, updated_at = ? WHERE id = ?", (other['id'], stamp, item['id']))
             _log(conn, user, _item(conn, item['id']), 'held', {'state': item['state']}, {'conflicts_with': other['id']})
             return
-        if decision == 'replace':
-            old = _item(conn, item['conflicts_with'])
-            if old is not None and old['state'] == 'confirmed':
+        if decision == 'replace':   # every confirmed item it says otherwise than, for the same readers
+            for old in rivals:
                 conn.execute("UPDATE memory_item SET state = 'superseded', version = version + 1, updated_at = ? WHERE id = ?", (stamp, old['id']))
                 _log(conn, user, _item(conn, old['id']), 'superseded', {'state': 'confirmed'}, {'superseded_by': item['id']})
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
