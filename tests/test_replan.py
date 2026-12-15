@@ -40,8 +40,8 @@ class ReplanTests(StepsCase):
             self.assertEqual(seen['steps_left'], 4)
             self.assertEqual(seen['results'], [{'step': 1, 'query': EMPTY_FIRST['steps'][0]['query'], 'result': 'empty', 'found': 0}])
             self.assertNotIn('replan', model.requests[0])
-            self.assertIn('replan', model.prompts[1].lower())
-            self.assertNotIn('replan', model.prompts[0].lower())
+            self.assertIn('Re-planning:', model.prompts[1])
+            self.assertNotIn('Re-planning:', model.prompts[0])
 
     def test_an_answer_that_needed_no_replan_is_as_before(self):
         model = PlanModel(CHAIN)
