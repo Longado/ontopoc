@@ -222,6 +222,22 @@ class ToldTests(TestCase):
         self.assertEqual(told['absent'], [{'field': '品类', 'value': '马达'}])
 
 
+class NoSignInTests(TestCase):
+    def test_with_no_sign_in_a_column_kept_on_a_sibling_type_of_the_same_dataset_is_kept_from_a_follow_up(self):
+        import sqlite3
+        conn = sqlite3.connect(':memory:')
+        conn.execute('CREATE TABLE element_state (element_id TEXT, content_json TEXT)')
+        scope = {'types': {'order': {'dataset': {'name': '订单'}}, 'order_again': {'dataset': {'name': '订单'}}}}
+        kept = {'objtype:order_again': {'金额'}}
+        record = {'types': [{'id': 'order'}]}
+        query = {'measure': {'field': 'o.金额'}}
+        asked = []
+        with mock.patch.object(ask_steps, 'hidden_values', lambda c, t: kept.get(t, set())), \
+                mock.patch.object(ask_steps.wq, 'scope', lambda c, user: asked.append(user) or scope):
+            self.assertIs(ask_steps.amount_kept(conn, record, query, None), True)   # nobody signed in: the same scope rule, the local session's
+        self.assertEqual(asked, [None])
+
+
 class EdgeTests(StepsCase):
     ABSENT = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
 
