@@ -229,7 +229,7 @@ class OwnTurnsCarriedTests(MemoryCase):
             conn = sqlite3.connect(out / 'workspace.sqlite')
             kept = json.loads(conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (last['id'],)).fetchone()[0])
             conn.close()
-            self.assertEqual(len(kept['carried_own']), 3)   # kept with it, shown in no reply
+            self.assertEqual(len(kept['carried_own']), 4)   # turns 2 to 4, and turn 1 through turn 4; kept with it, shown in no reply
             self.assertNotIn('carried_own', json.dumps(last))
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob'), self.user_id(admin, 'root')]})[0], 200)   # turns 2 to 4 are no longer ann's to read
             self.assertEqual(self.propose(ann, thread, 409)['code'], 'access_changed')

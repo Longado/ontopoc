@@ -2155,7 +2155,8 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
             text = _query_text_of(sc, ran if ran is not None else result.get('query'), today='today' in result, views=views_ran(result)) if result['status'] in ('answered', 'no_data') else None
             if text:   # the question as a query a person can read, check and edit (docs/QUERY.md)
                 result['query_text'] = text
-    carried_turns = result.pop('_carried_turns', None) if isinstance(result, dict) else None   # which other people's turns a thread's ask carried: kept, never returned
+    carried_turns = result.pop('_carried_turns', None) if isinstance(result, dict) else None   # which other people's turns a thread's ask carried, and which of the person's own: kept, never returned
+    carried_own = result.pop('_carried_own', None) if isinstance(result, dict) else None
     if user is not None and user['role'] == 'viewer':
         result = _strip_rows(result)
     if chosen is not None:   # which profile, which version, and whether it was a test of one not confirmed: kept with the answer, shown in its trace
@@ -2170,7 +2171,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     def insert() -> int:
         return conn.execute('INSERT INTO qa_question(user_id, asked_by, question, asked_at, status, answer_json, definitions_json, dataset_versions_json, types_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                             (user['id'] if user else None, user['display_name'] if user else None, question, now, result['status'], json.dumps({**_without_rows(result), 'named': _named_ids(result, sc), 'rules': _rules_read(conn, sc, result), 'hidden_columns': _hidden_read(conn, sc, result),
-                                                                                              **({'carried_turns': carried_turns} if carried_turns is not None else {})}, ensure_ascii=False),
+                                                                                              **({'carried_turns': carried_turns} if carried_turns is not None else {}), **({'carried_own': carried_own} if carried_own is not None else {})}, ensure_ascii=False),
                              json.dumps(result['definitions'], ensure_ascii=False), json.dumps(result['datasets'], ensure_ascii=False), json.dumps(result['types'], ensure_ascii=False))).lastrowid
     if through is not None:   # the link checked again under the write lock: revoked or expired since the ask began, nothing is kept or returned
         question_id = profile_links.kept(conn, user, link, lambda: (insert(), chosen['said']['version']))
@@ -2427,6 +2428,7 @@ def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = T
     kept_now, moved = access_since(conn, user, record, owner)
     record.pop('rules', None)
     record.pop('hidden_columns', None)
+    record.pop('carried_own', None)
     record.pop('carried_turns', None)   # which other people's turns a thread's ask carried: for memory (memory_items), never shown
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': kept_now},
