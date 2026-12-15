@@ -129,6 +129,8 @@ class GuestAndTokenTests(MemoryCase):
             team = self.planted_team(base)
             _, answer, (desk,) = self.one(team, model, reply=(PLAIN,))
             self.decide(team['bob'], desk, against=self.against(answer))
+            self.ok(team['admin'].post(f'{URL}/switch', {'on': False}))   # a memory_switched row, in the file before the guest looks
+            admin_id = self.user_id(team['admin'], 'root')
             from tests.test_access import Client
             guest = Client(base)
             self.assertEqual(guest.post('/api/auth/demo', {})[0], 200)
@@ -136,9 +138,11 @@ class GuestAndTokenTests(MemoryCase):
                                        ('post', f'{URL}/edit', {'id': desk['id'], 'version': 'x', 'text': 'a b'}), ('post', f'{URL}/decide', {'id': desk['id'], 'version': 'x', 'decision': 'reject'})):
                 status, reply = guest.get(path) if method == 'get' else guest.post(path, body)
                 self.assertEqual(status, 403, (path, reply))
-            status, body = guest.get('/api/workspace/audit')
-            self.assertEqual(status, 200)
-            self.assertEqual([x for x in body.get('lines', []) if 'memory' in str(x.get('element_id') or '')], [])
+            for path in ('/api/workspace/audit', f'/api/workspace/audit?element=memory_setting:{admin_id}', '/api/workspace/audit?kind=memory_switched', f'/api/workspace/audit?element=memory:{desk["id"]}'):
+                status, body = guest.get(path)
+                self.assertEqual(status, 200, path)
+                self.assertEqual([x for x in body.get('lines', []) if 'memory' in str(x.get('element_id') or '')], [], path)
+            self.assertTrue(self.ok(team['admin'].get('/api/workspace/audit?kind=memory_switched'))['lines'])   # it is in the file
             self.assertTrue(self.ok(team['admin'].get(f'/api/workspace/audit?element=memory:{desk["id"]}'))['lines'])   # they are in the file
 
     def test_a_bearer_token_sees_no_switch_line_after_a_switch(self):

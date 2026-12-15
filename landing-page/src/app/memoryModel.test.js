@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { setLocale } from "./i18n/index.js";
-import { actionsFor, againstForm, againstPayload, countsText, decisionPayload, groups, logLine, stateText } from "./memoryModel.js";
+import { actionsFor, againstForm, againstPayload, countsText, decisionPayload, groups, logLine, rivalOf, stateText } from "./memoryModel.js";
 
 setLocale("en");
 
@@ -48,4 +48,12 @@ test("the counts and the log lines read in English", () => {
   assert.equal(countsText({ candidate: 2, conflict: 1, confirmed: 3 }), "2 to check, 1 held, 3 confirmed");
   assert.equal(logLine({ action: "confirmed", who: "Bob" }), "Bob confirmed it");
   assert.equal(logLine({ action: "kept_existing", who: "Bob" }), "Bob kept the confirmed note");
+});
+
+test("a held item shows its rival's words with the model's mark when the model wrote them", () => {
+  assert.equal(rivalOf(item("candidate")), null);
+  const held = item("conflict", { conflicts_with: { id: 1, about: "order desk", text: "Counted once per order.", from_model: true } });
+  assert.deepEqual(rivalOf(held), { text: "Counted once per order.", about: "order desk", from_model: true });
+  const typed = item("conflict", { conflicts_with: { id: 1, about: "a", text: "Typed by a person." } });
+  assert.equal(rivalOf(typed).from_model, false);
 });
