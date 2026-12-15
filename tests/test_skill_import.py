@@ -7,6 +7,8 @@ read it and confirm the profile. The text cannot confirm anything, widen the sco
 and count, with no path that leaves the folder and no symbolic link. A token can do none of it.
 
 The data is the invented planted workspace of tests.test_ask_in_steps; the skill folders are invented here."""
+import os
+from unittest import mock
 import base64
 import io
 import json
@@ -54,6 +56,7 @@ class SkillCase(ProfileCase):
 
 
 class ImportTests(SkillCase):
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_zip_is_imported_labelled_as_outside_text_and_waits_for_someone_else_to_confirm_the_profile(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):
