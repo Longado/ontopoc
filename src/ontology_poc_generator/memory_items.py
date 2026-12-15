@@ -273,7 +273,10 @@ def _member(conn, user: dict | None, item: dict, against: dict | None = None) ->
         return True
     if not _member_base(conn, user, item, against):
         return False
-    return user.get('role') == 'admin' or not _needs_rewording(conn, item)
+    if not _needs_rewording(conn, item):
+        return True
+    known = item.get('named_known')   # it needs rewording: an admin is given it only if they themselves may see every name in it (an admin may be limited like anyone)
+    return user.get('role') == 'admin' and not _unseen_names(conn, f'{item["text"]} {item["about"]}', [user], only=None if known is None else set(known))
 
 
 def _shown_to(conn, user: dict | None, item: dict) -> bool:
@@ -545,19 +548,21 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
     with _one_moment(conn):   # every read of it in one moment of the file
         if ask_threads._row(conn, user, thread) is None:
             _refuse('没有这个对话', 'There is no such thread', 404)
-        rows = conn.execute('SELECT q.id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ? '
-                            'ORDER BY t.n', (thread, _me(user))).fetchall()
-        first_own = rows and conn.execute('SELECT MAX(t.n) FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ?', (thread, _me(user))).fetchone()[0]
-        if first_own and conn.execute('SELECT 1 FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS NOT ? AND t.n < ? LIMIT 1',
-                                      (thread, _me(user), first_own)).fetchone():   # another person's answer came before one of the person's own, which may draw on it
-            raise MemoryRefused(tr('这个对话里有别人先答的回答，你后面的提问可能用到了它：请在自己的对话里提出', 'Another person\'s answer comes before yours in this thread, and yours may draw on it: propose from a thread of your own'), 409, 'access_changed')
-        for question_id, question, answer_json in rows:
+        rows = conn.execute('SELECT t.n, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n',
+                            (thread,)).fetchall()
+        mine, others = [], []   # the numbers of the person's own turns they can still read, and of other people's turns they may read: nothing they cannot read counts
+        for n, uid, question, answer_json in rows:
             kept = json.loads(answer_json)
+            if uid != _me(user):
+                if ask_threads._question_shown(conn, user, uid, kept, question):
+                    others.append(n)
+                continue
             carried, why = ask_steps.carry(conn, user, kept)
             if carried is None:
                 if (why or {}).get('why') == 'access_changed':   # an answer worked out under rules other than the ones the person has now (one added, changed or taken off)
                     raise MemoryRefused(why['reason'], 409, 'access_changed')
                 continue
+            mine.append(n)
             definitions = [d['id'] for d in kept.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str)]
             saved = {k: v for k, v in (kept.get('rules') or {}).items() if isinstance(k, str)}
             walked = wq.walked_types(conn, definitions)
@@ -570,6 +575,8 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             record['definitions'] += [{'id': d} for d in definitions]
             record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in kept.get('trace', []) if isinstance(s, dict)]
             record['datasets'].update({k: v for k, v in (kept.get('datasets') or {}).items() if isinstance(k, str) and isinstance(v, int)})
+    if mine and any(n < max(mine) for n in others):   # another person's readable answer came before one of the person's own readable ones, which may draw on it
+        raise MemoryRefused(tr('这个对话里有别人先答的回答，你后面的提问可能用到了它：请在自己的对话里提出', 'Another person\'s answer comes before yours in this thread, and yours may draw on it: propose from a thread of your own'), 409, 'access_changed')
     if not turns:
         _refuse('这个对话里没有你自己的、现在还能读的回答', 'This thread holds no answer of yours that you can still read', 409, 'nothing')
     record['named'] = list(dict.fromkeys(record['named']))
@@ -813,7 +820,7 @@ def _needs_rewording(conn, item: dict) -> bool:
     key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True), None if known is None else tuple(known))
     if key not in memo:
         memo[key] = False   # the audience is counted without this test: no loop
-        audience = [p for p in _people(conn) if p.get('role') != 'admin' and _member_base(conn, p, item)]
+        audience = [p for p in _people(conn) if _member_base(conn, p, item)]
         memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience, only=None if known is None else set(known))   # only the names its writer could see
     return memo[key]
 
@@ -847,7 +854,7 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
         conn.execute("UPDATE memory_item SET text = ?, about = ?, kind = ?, by_model = ?, about_by_model = ?, state = 'candidate', version = version + 1, editors_json = ?, "
                      'confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, against_json = NULL, conflicts_with = NULL, updated_at = ?, named_known_json = ? WHERE id = ?',
                      (text, about, kind, 0 if text != item['text'] else item['by_model'], 0 if about != item['about'] else item['about_by_model'], json.dumps(editors), _now(),
-                      json.dumps(_known_names(conn, user, f'{text} {about}')), item['id']))
+                      None if item['named_known'] is None else json.dumps(sorted({*(n for n in item['named_known'] if n in _squash(f'{text} {about}')), *_known_names(conn, user, f'{text} {about}')})), item['id']))   # what it was written with and is still in the words, and what the editor sees
         after = _item(conn, item['id'])
         _log(conn, user, after, 'edited', _snapshot(item), _snapshot(after))
         return view(conn, user, after)   # read in the write
