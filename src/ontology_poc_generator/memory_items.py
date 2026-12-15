@@ -801,7 +801,20 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
 
 # --- what reaches a prompt (5.1) ---------------------------------------------------------------------------------------------------------------------------
 
-def prompt_block(conn, user: dict | None) -> str:
+def _within_scope(item: dict, sc: dict, unsayable) -> bool:
+    """Whether a note may go into the prompt of an ask through a profile whose scope is `sc` (workspace_questions.scope, cut to the profile): every type its answers
+    read, and every view or derived property they stood on, is in that scope, and its words name nothing the profile keeps out (ask_steps._unsayable, folded)."""
+    from ontology_poc_generator.ask_steps import _folded
+    standing = {v['row']['element_id'] for v in sc.get('views', {}).values()} | set(sc.get('derived', {}))
+    if any(t not in sc['types'] for t in _types_of(item['source'])):
+        return False
+    if any(d['id'] not in standing for d in _record_of(item['source']).get('definitions', []) if d['id'].startswith(('objview:', 'derived:'))):
+        return False
+    said = _folded(f'{item["text"]} {item["about"]}')
+    return not any(k in said for k in unsayable)
+
+
+def prompt_block(conn, user: dict | None, sc: dict | None = None, unsayable=frozenset()) -> str:
     """The block of confirmed items this asker may be told, or '' (the prompt is then exactly what it was): their switch on, each item confirmed and not stale (the
     document it was confirmed against has not moved on), and every item one this asker may read now. The newest MAX_IN_PROMPT. A candidate is never here."""
     if not enabled(conn, user) or not _have(conn):
@@ -811,6 +824,8 @@ def prompt_block(conn, user: dict | None) -> str:
         usable = []
         for item in rows:
             if not _shown_to(conn, user, item) or _stale(conn, item):   # one the reader may read, whose document they may open and has not moved on
+                continue
+            if sc is not None and not _within_scope(item, sc, unsayable):   # through an agent profile: only what rests on its scope and names nothing outside it
                 continue
             usable.append(item)
             if len(usable) >= MAX_IN_PROMPT:

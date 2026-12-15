@@ -4,7 +4,7 @@ import { useAuth } from "./Auth.jsx";
 import { canBuild } from "./authModel.js";
 import { timeText } from "./format.js";
 import { t, useT } from "./i18n/index.js";
-import { actionsFor, againstForm, countsText, decisionPayload, ELEMENT_KINDS, groups, logLine, stateText } from "./memoryModel.js";
+import { actionsFor, againstForm, countsText, decisionPayload, ELEMENT_KINDS, groups, logLine, rivalOf, stateText } from "./memoryModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -48,13 +48,14 @@ function Item({ item, builder, onChange }) {
     if (!log) setLog((await getMemoryItem(item.id)).log);
   };
   const actions = actionsFor(item, builder);
+  const rival = rivalOf(item);
   const needsDocument = open === "confirm" || open === "replace";
   return (
     <li className="card" aria-label={item.about}>
       <p><strong>{t(`memory.kind.${item.kind}`)}</strong> · {item.about}</p>
       <p><Words words={item} /> {item.scoped && <span className="chip small">{t("memory.scoped")}</span>}</p>
       <p className="muted small">{stateText(item)} · {t("memory.proposedBy", { who: item.proposed_by })} · {timeText(item.confirmed_at ?? item.proposed_at)}</p>
-      {item.conflicts_with && <p className="muted small">{t("memory.conflictWith", { text: item.conflicts_with.text })}</p>}
+      {rival && <p className="muted small">{t("memory.conflictWith")} <Words words={rival} /></p>}
       <div className="ap-actions">
         {actions.includes("confirm") && <button className="primary" type="button" disabled={busy} onClick={() => setOpen("confirm")}>{t("memory.action.confirm")}</button>}
         {actions.includes("replace") && <button className="primary" type="button" disabled={busy} onClick={() => setOpen("replace")}>{t("memory.action.replace")}</button>}

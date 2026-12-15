@@ -31,7 +31,7 @@ export default {
   "state.confirmed": "Confirmed by {who} against {name}, version {version}",
   "state.confirmedBare": "Confirmed by {who}",
   "state.stale": "that document is at version {now} now, so the note is not used until it is confirmed again",
-  "conflictWith": "Says otherwise than: {text}",
+  "conflictWith": "Says otherwise than:",
   "proposedBy": "Proposed by {who}",
   "against.kind": "Document kind",
   "against.kind.dataset": "Dataset",

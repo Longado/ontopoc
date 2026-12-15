@@ -31,7 +31,7 @@ export default {
   "state.confirmed": "{who} 对照 {name} 第 {version} 版确认",
   "state.confirmedBare": "{who} 已确认",
   "state.stale": "那份文件现在是第 {now} 版，重新确认之前这条笔记不用",
-  "conflictWith": "和这条不一致：{text}",
+  "conflictWith": "和这条不一致：",
   "proposedBy": "{who} 提出",
   "against.kind": "文件类别",
   "against.kind.dataset": "数据集",

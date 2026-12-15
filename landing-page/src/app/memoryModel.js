@@ -57,6 +57,9 @@ export function actionsFor(item, builder) {
   return item.may_edit && item.state !== "rejected" && item.state !== "superseded" ? [...out, "edit"] : out;
 }
 
+/** The item a held one says otherwise than: its words, and whether the model wrote them (the page marks them so), or null when nothing is held. */
+export const rivalOf = (item) => (item.conflicts_with ? { text: item.conflicts_with.text, about: item.conflicts_with.about, from_model: Boolean(item.conflicts_with.from_model) } : null);
+
 /** The counts line: candidates, held and confirmed. */
 export const countsText = (counts) => t("memory.counts", { candidate: counts.candidate ?? 0, conflict: counts.conflict ?? 0, confirmed: counts.confirmed ?? 0 });
 
