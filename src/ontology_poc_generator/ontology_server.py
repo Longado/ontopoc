@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_library import import_definition, library_c
 from ontology_poc_generator.ontology_reference import compare_definition, local_schema, run_fingerprint, stale_reasons
 from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, answer_query, ask_questions
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
-from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
+from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, ask_tasks, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
 from ontology_poc_generator import audit_log, memory_items, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
@@ -1934,6 +1934,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     body = {**scope_line(conn, self.user), 'history': question_history(conn, self.user), 'model_ready': not model_missing(gateway)}
                 elif parts == ['tally']:
                     body = question_tally(conn, self.user)
+                elif len(parts) == 2 and parts[0] == 'tasks' and re.fullmatch(r'[0-9]{1,15}', parts[1]):   # a question run in the background: how far it is (ask_tasks)
+                    body = ask_tasks.status(conn, self.user, int(parts[1]))
                 elif len(parts) == 1 and re.fullmatch(r'[0-9]{1,15}', parts[0]):   # an id sqlite can hold
                     body = reopen_question(conn, self.user, int(parts[0]), int(page) if page is not None else None)
                 elif parts == ['threads']:
@@ -2688,6 +2690,12 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     raise QaRefused(tr('links 只能是 question：让问题自己决定要不要只算有关联对象的', 'links can only be question: let the question choose whether to count only objects with a link'))
                 profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
                 link = payload.get('link')   # or an agent link's token (profile_links): the profile it shares, for a person it names
+                background = payload.get('background', False)
+                if background not in (True, False):
+                    raise QaRefused(tr('background 只能是 true 或 false', 'background can only be true or false'))
+                if background and (payload.get('writes') != 'steps' or profile is not None or link is not None or payload.get('test') is not None):   # said before the budget is spent
+                    raise QaRefused(tr('后台运行只用于分步回答的问题：writes 写 steps，不带 profile、link 和 test', 'Only a question in steps runs in the background: write steps, with no profile, link or test'))
+                accepted = None
                 conn = open_workspace(output_dir / 'workspace.sqlite')
                 try:
                     if link is not None:   # a link that cannot be used here is said before the budget is spent
@@ -2702,20 +2710,45 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     if payload.get('writes') == 'steps' or ((profile is not None or link is not None) and payload.get('writes') is None):
                         ask_steps.clean_conversation(payload.get('conversation'))
                     ask_budget.take(conn, self.user)   # before the model is asked: a token and a person may ask so many questions an hour
-                    calls = calls_here()
-                    try:
-                        body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'))
-                    except QaRefused as exc:
-                        if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
-                            ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
-                        raise
+                    if background:   # the run is a task of its own: the ask is answered now with its id (ask_tasks)
+                        task = ask_tasks.begin(conn, self.user, payload.get('question'))
+                        asker = self.user
+                        threading.Thread(target=lang.carry(lambda: self.run_ask_task(task, asker, payload)), daemon=True).start()
+                        accepted, body = True, {'task': task}
+                    else:
+                        calls = calls_here()
+                        try:
+                            body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
+                                                 profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'))
+                        except QaRefused as exc:
+                            if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
+                                ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
+                            raise
                 finally:
                     conn.close()
             except QaRefused as exc:
                 self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
-            self.reply(200, body)
+            self.reply(202 if accepted else 200, body)
+
+        def run_ask_task(self, task, user, payload):
+            """The thread of a question run in the background: its own connections, the asker's access, and however it ends the task ends with it (ask_tasks.run)."""
+            path = output_dir / 'workspace.sqlite'
+            conn, progress_conn = open_workspace(path), open_workspace(path)
+            try:
+                calls = calls_here()
+
+                def work():
+                    try:
+                        return ask_workspace(conn, gateway, user, payload.get('question'), 'steps', conversation=payload.get('conversation'), thread=payload.get('thread'), links=payload.get('links'))
+                    except QaRefused as exc:
+                        if exc.status == 503 and calls_here() == calls:   # nothing was asked or saved: the ask is not counted, as for an ask that waits
+                            ask_budget.give_back(conn, user)
+                        raise
+                ask_tasks.run(conn, task, user, work, progress_conn)
+            finally:
+                conn.close()
+                progress_conn.close()
 
         def thread_delete_post(self):
             """POST /api/workspace/ask/threads/delete {id}: a shared thread deleted by the person who started it or an admin (ask_threads.delete)."""

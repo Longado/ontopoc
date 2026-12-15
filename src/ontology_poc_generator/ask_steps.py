@@ -984,6 +984,7 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             trace.append(entry)
             found[step['n']] = objects or set()
             last = result
+            _progress(len(ran), None)
             if reviewing and step.get('review') and not final:   # the writer asked to look at this step's result before the rest runs
                 return last, None, sub[i + 1:]
         return last, None, []
