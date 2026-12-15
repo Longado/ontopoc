@@ -6,6 +6,7 @@ import json
 
 from tests.test_ask_in_steps import (CHAIN, MOTOR, MOTOR_CUSTOMERS, QUESTION, SOURCES, TABLES, PlanModel, StepsCase)
 from tests.test_relations_many import table
+from tests.test_ask_threads import ThreadCase
 
 EMPTY_FIRST = {'reasoning': '先找贵的电机，再数买过的客户',
                'steps': [{'purpose': '贵的电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"},
@@ -105,7 +106,7 @@ class ReplanTests(StepsCase):
         model = PlanModel(EMPTY_FIRST, second)
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base, ticket_confirmed=False)
-            body = self.ask(team['ann'])[1]
+            body = self.ask(team['ann'], '买过贵的电机的客户有多少？')[1]
             self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
             self.assertNotIn('replanned', body)
 
@@ -150,3 +151,19 @@ class TwinWorldTests(StepsCase):
         self.assertEqual(hidden.requests[1], plain.requests[1])
         self.assertEqual(hidden.requests[1]['replan']['results'][0]['result'], 'empty')
         self.assertEqual(hbody['answer']['total'], pbody['answer']['total'])
+
+
+class ReplanThreadTests(ThreadCase):
+    def test_a_replanned_answer_is_worked_out_again_for_another_person_from_its_replanned_steps_and_no_model_call(self):
+        model = PlanModel(EMPTY_FIRST, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            self.rules(team['admin'], {'vera': '宁波'})
+            status, body = self.start(team['ann'], '买过电机类产品的客户有多少？')
+            self.assertEqual((status, body['status'], body['answer']['total']), (200, 'answered', 24), body)
+            self.assertEqual(len(model.requests), 2)
+            status, seen = self.thread(team['vera'], body['thread']['id'])
+            (turn,) = seen['turns']
+            self.assertEqual((turn['shown'], turn['status'], turn['answer']['total']), ('again', 'answered', 4), turn)
+            self.assertEqual([s['step'] for s in turn['trace']], [2, 3])
+            self.assertEqual(len(model.requests), 2)
