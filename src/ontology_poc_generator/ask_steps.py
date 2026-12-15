@@ -798,6 +798,18 @@ def walked_types(sc: dict, query: dict) -> set[str]:
             *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
 
 
+def _stood_on(conn, sc: dict, parts: dict, step: dict) -> tuple[list[dict], dict]:
+    """(the definitions, {dataset: version}) a step that did not run stood on, as an answered one's are worked out (workspace_questions._finish): every type it
+    walks, the relations, the meanings of the columns it filters, and the views named for it."""
+    run = {k: v for k, v in step['query'].items() if k != 'within'}
+    read, walked, fields = wq._reads(sc, parts, run, _used(parts, step, run), None)
+    read = list(dict.fromkeys([*read, *sorted(walked_types(sc, step['query']))]))
+    walked = list(dict.fromkeys([*walked, *(k for w in step['query'].get('within') or [] for k in w['via'])]))
+    views = [{'name': v, 'element': f'{VIEW_PREFIX}{v}'} for v in step['views'] if v in sc['views']]
+    lines, _, datasets = wq._used_definitions(conn, sc, parts, read, walked, fields, views)
+    return lines, datasets
+
+
 def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
     """What a re-plan is told of the steps that ran, under the asker's access only: each step's query as the model wrote it, whether it found some, none, or a value
     that is not in the data (with the stored values nearest to it, unless the column's values are kept from the model), and its count. Nothing else of a result
@@ -838,8 +850,7 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                 said_values = tr('、', ', ').join(tr(f'{a["field"]} = “{a["value"]}”', f'{a["field"]} = "{a["value"]}"') for a in absent)
                 near = tr('；', '; ').join(tr(f'“{a["field"]}”里最接近的：{"、".join(a["closest"]) or "（没有能读的值）"}', f'closest in "{a["field"]}": {", ".join(a["closest"]) or "(no value you may read)"}') for a in absent)
                 reason = tr(f'第 {step["n"]} 步写的 {said_values} 不在数据里，计划在这一步停下，没有往下算。{near}。', f'Step {step["n"]} writes {said_values}, which is not in the data, so the plan stops here and nothing after it is worked out. {near}.')
-                read = sorted(walked_types(sc, step['query']))   # the rows it looked in: the answer names these types, so reopening it checks them
-                lines, _, datasets = wq._used_definitions(conn, sc, parts, read, [], set(), [])
+                lines, datasets = _stood_on(conn, sc, parts, step)   # what it looked in and stood on: the answer names them, so reopening it checks them
                 trace.append({**_traced(step, {'status': 'stopped', 'reason': reason, 'definitions': lines, 'datasets': datasets}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
                 return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}   # the reason quotes the value the model wrote
             result, objects = _run(conn, user, sc, parts, engine, relations, step, asked, found)
