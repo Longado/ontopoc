@@ -62,11 +62,11 @@ class PlanModel:
 
 
 class StepsCase(ManyCase):
-    def planted_team(self, base, ticket_confirmed=True):
+    def planted_team(self, base, ticket_confirmed=True, tables=TABLES):
         """The planted workspace (客户 keyed on 客户编号 after the mended upload), put forward by Ann and confirmed by Bob; Vera is a viewer."""
         team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
         ann, bob = team['ann'], team['bob']
-        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': TABLES})[0], 200)
+        self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': tables})[0], 200)
         self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [customers_mended()]})[0], 200)
         types = (ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET)
         for t in types:
