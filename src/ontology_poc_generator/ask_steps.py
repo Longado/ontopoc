@@ -674,7 +674,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             new, problem = _plan(conn, user, sc, judgement.reply, known, offset)
         except StepsRefused:
             return None
-        if problem is not None or not new or len(new) > left or {s['written'] for s in new} <= {r['query'] for r in results}:
+        if problem is not None or not new or len(new) > left or any(s['written'] in {r['query'] for r in results if r['result'] != 'found'} for s in new):   # a query that found nothing is not written again
             return None
         return new
     return _ran(conn, user, sc, parts, plan, question, said, replan)
@@ -748,7 +748,7 @@ def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], quest
     return _ran_steps(conn, user, sc, parts, plan, question, said, replan)
 
 
-def _told(conn, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
+def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
     """What a re-plan is told of the steps that ran, under the asker's access only: each step's query as the model wrote it, whether it found some, none, or a value
     that is not in the data (with the stored values nearest to it, unless the column's values are kept from the model), and its count. Nothing else of a result
     (no rule, no definition, no datasets): a step that found nothing because rows are hidden reads as one that found nothing."""
@@ -757,7 +757,10 @@ def _told(conn, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
     for e in trace:
         told = {'step': e['step'], 'query': e['written']}
         if e is trace[-1] and stop['refusal']['kind'] == 'not_in_data':
-            kept = hidden_values(conn, type_id(by_n[e['step']]['query']['start']))
+            query = by_n[e['step']]['query']   # a column kept from the model on any type the step walks keeps its stored values from the model
+            walked = {*_types_on(sc, query['start'], query.get('via') or []), *(t for d in query.get('group_by') or [] if isinstance(d, dict) for t in _types_on(sc, query['start'], d.get('via') or [])),
+                      *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
+            kept = {c for t in walked for c in hidden_values(conn, type_id(t))}
             told.update({'result': 'not_in_data', 'absent': [{'field': a['field'], 'value': a['value'], **({} if a['field'] in kept else {'closest': a['closest']})}
                                                               for a in stop['refusal']['anchors']]})
         elif e is trace[-1]:
@@ -804,13 +807,13 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             last = result
         return last, None
 
-    def phase(sub: list[dict]):
+    def phase(sub: list[dict], strict: bool = False):
         """One plan in one slot: ('missing', the definitions no step applies) or (the last answer, the stop that ended it or None). One step is checked against the
         question as one query is; several, together."""
         with wq._heavy(user):
             relations = wq._checked_relations(conn, sc, parts)
             engine = wq._engine(sc, parts, relations, conn)
-            missing = _unapplied(engine, parts, sub, question) if len(sub) > 1 else []
+            missing = _unapplied(engine, parts, sub, question) if len(sub) > 1 or strict else []
             return ('missing', missing) if missing else go(engine, relations, sub)
 
     first = phase(plan)
@@ -825,8 +828,8 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
     replanned = None
     if stop is not None and replan is not None and stop['refusal']['kind'] in REPLANNABLE:
         after = len(trace)
-        new = replan(_told(conn, plan, trace, stop), MAX_STEPS - after, after)   # the model is asked with no slot held
-        second = phase(new) if new else None
+        new = replan(_told(conn, sc, plan, trace, stop), MAX_STEPS - after, after)   # the model is asked with no slot held
+        second = phase(new, strict=True) if new else None
         if second is not None and second[0] != 'missing':
             trace[after - 1] = {**trace[after - 1], 'replanned_after': True}
             trace[after:] = [{**e, 'replanned': True} for e in trace[after:]]
@@ -843,7 +846,7 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             first, end = replanned['steps'][0], replanned['steps'][-1]
             steps.append({'name': tr('重新规划', 'Re-plan'), 'text': tr(f'第 {s["step"]} 步没有结果，从第 {first} 步起重新规划了{"" if first == end else f"到第 {end} 步的"}后面的步。',
                                                                    f'Step {s["step"]} returned nothing, so the steps from step {first}{"" if first == end else f" to step {end}"} were planned again.')})
-    mark = {'replanned': replanned} if replanned else {}
+    mark = {**({'replanned': replanned} if replanned else {}), **({'quotes_model': True} if any(e.get('quotes_model') for e in trace) else {})}
     if stop is not None:
         return {**stop, **said, **mark, 'trace': trace, 'numbers': [], 'definitions': definitions_all, 'types': _all_types(sc, trace, []), 'datasets': datasets_all, 'steps': steps}
     final_text = trace[-1]['query_text']

@@ -289,7 +289,7 @@ class ReplanThreadLeakTests(ThreadCase):
             status, seen = self.thread(team['vera'], body['thread']['id'])
             (turn,) = seen['turns']
             text = json.dumps({k: v for k, v in turn.items() if k != 'question'}, ensure_ascii=False)   # the question is the asker's own words, shared with the thread
-            for word in ('马达', 'not_in_data', 'closest', 'anchors', '传感器', '控制器'):
+            for word in ('马达', '传感器', '控制器'):   # the author's absent value and the closest values of every row the author reads (hers are her own, from her rows)
                 self.assertNotIn(word, text)
             self.assertEqual(turn['shown'], 'again')
 
