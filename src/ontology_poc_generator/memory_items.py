@@ -26,6 +26,8 @@ character, no invisible code point and nothing that looks like a prompt marker. 
 else the prompt has, marked as notes that never override a rule above, under the prompt version suffix '+memory.v1' (added only when a block goes in)."""
 from __future__ import annotations
 
+import contextvars
+import functools
 import json
 import re
 import unicodedata
@@ -369,6 +371,38 @@ def view(conn, user: dict | None, item: dict) -> dict:
     return out
 
 
+_MEMO: contextvars.ContextVar = contextvars.ContextVar('memory_items_memo', default=None)   # one dict per call of an entry, in the context of that call: never between calls or threads
+
+
+def _per_call(fn):
+    """An entry of this module: the lookups it makes (the named things of the workspace, the names a person sees) are kept in a memo that lives for this one call, in
+    this one thread's context, and is dropped when the outermost entry returns."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if _MEMO.get() is not None:
+            return fn(*args, **kwargs)
+        token = _MEMO.set({})
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _MEMO.reset(token)
+    return wrapper
+
+
+def _fresh(conn):
+    """The memo of the call in progress, emptied whenever the connection's file has changed since it was filled (by this connection, or by another that committed
+    while the call, a model call among them, went on); a throw-away one outside a call, so nothing is kept."""
+    memo = _MEMO.get()
+    if memo is None:
+        return {}
+    key = (id(conn), conn.total_changes, conn.execute('PRAGMA data_version').fetchone()[0])
+    if memo.get('key') != key:
+        memo.clear()
+        memo['key'] = key
+    return memo
+
+
+@_per_call
 def opens(conn, element_id: str, user: dict | None) -> bool:
     """Whether this reader may be given the item a log line of the workspace is about (element 'memory:<id>')."""
     if _token(user) or _guest(user):   # no memory: nor a line about it
@@ -392,6 +426,7 @@ def _visible_items(conn, user: dict | None) -> list[dict]:
     return [r for r in rows if _shown_to(conn, user, r)]
 
 
+@_per_call
 def listing(conn, user: dict | None) -> dict:
     """GET /api/workspace/memory: this person's switch, the counts and the items they may read, newest first, in one read."""
     _person(user)
@@ -444,6 +479,7 @@ def _log_entries(conn, user: dict | None, item: dict) -> list[dict]:
     return [e for e in (_entry(conn, user, item, row) for row in rows) if e is not None]
 
 
+@_per_call
 def line_opens(conn, element_id: str, after_json: str | None, user: dict | None) -> bool:
     """Whether a line of the workspace log about a memory item is this reader's: only when the item's own log line it was written with is theirs (_entry)."""
     if _token(user) or _guest(user):
@@ -460,6 +496,7 @@ def line_opens(conn, element_id: str, after_json: str | None, user: dict | None)
     return row is not None and _entry(conn, user, item, row) is not None
 
 
+@_per_call
 def read(conn, user: dict | None, given) -> dict:
     """GET /api/workspace/memory/<id>: the item and its change log, for a reader who may read the item; for anyone else it is not there."""
     _person(user)
@@ -594,6 +631,7 @@ def _clean_items(raw, source: dict) -> tuple[list[dict], list[dict]]:
     return kept, dropped
 
 
+@_per_call
 def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/memory/propose {thread}: candidates from this person's own turns of a thread, written by the model and checked by code. Nothing is
     proposed, and the model is not asked, when this person's switch is off. Asking the model takes one of the person's hourly asks."""
@@ -675,18 +713,6 @@ def _squash(text) -> str:
 
 
 _THINGS = ('objtype:', 'relation:', 'objview:', 'derived:', 'document:')
-_CACHE: dict = {}
-
-
-def _fresh(conn):
-    """The memo of what the file looked like at this moment: one per connection and state of the file."""
-    key = (id(conn), conn.total_changes, conn.execute('PRAGMA data_version').fetchone()[0])
-    if _CACHE.get('key') != key:
-        _CACHE.clear()
-        _CACHE['key'] = key
-    return _CACHE
-
-
 def _things(conn) -> list[dict]:
     """Every named thing a reader may be kept from: the types, relations, views, derived properties and documents of the workspace (by every name each has: its id's
     slug, name, English name, other names, title) with the columns of a type, and the datasets."""
@@ -792,6 +818,7 @@ def _needs_rewording(conn, item: dict) -> bool:
     return memo[key]
 
 
+@_per_call
 def edit(conn, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/memory/edit {id, version, text?, about?, kind?}: by its proposer while it waits, or a builder. An edited item goes back to a candidate (it is
     no longer what was confirmed): it stands in no prompt until it is confirmed again. Every edit is a line of the change log. The words are refused (409
@@ -859,6 +886,7 @@ def _against(conn, user: dict | None, item: dict, given) -> dict:
     return found
 
 
+@_per_call
 def decide(conn, user: dict | None, payload: dict) -> dict:
     """POST /api/workspace/memory/decide {id, version, decision, against?}: confirm (against a named document version) or reject a candidate; replace or keep for a
     held one. By a builder or admin, not the person who proposed or edited it while two-person confirmation is active (403 'self'). A confirmation of an item that
@@ -916,6 +944,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
 
 # --- what reaches a prompt (5.1) ---------------------------------------------------------------------------------------------------------------------------
 
+@_per_call
 def prompt_block(conn, user: dict | None) -> str:
     """The block of confirmed items this asker may be told, or '' (the prompt is then exactly what it was): their switch on, each item confirmed and not stale (the
     document it was confirmed against has not moved on), and every item one this asker may read now. The newest MAX_IN_PROMPT. A candidate is never here. Under an agent profile with a scope there is no block at all (ask_steps): memory
