@@ -64,8 +64,11 @@ export function linkLines(result) {
   const l = result.links;
   if (!l) return [];
   const count = l.mode === "inner" ? l.left_out : l.kept_without_link;
-  return [t(l.mode === "inner" ? "objects.links.inner" : "objects.links.kept", { count, through: l.through })];
+  return [t(l.mode === "inner" ? "objects.links.inner" : "objects.links.kept", { count, through: l.through }) + (l.from === "relation" ? t("objects.links.fromRelation") : "")];
 }
+
+/** Which of the two buttons is pressed: the choice made on the chart; else the relation's default of the group; else what a chart does when nothing is chosen (draws only the objects with a link). */
+export const pressedChoice = (chart, reach) => chart.links || reach?.link_default || "inner";
 
 /** The sentences under a bar, a pie or a statistics table about what it did not draw: the groups past the cap or the top N, and the rows whose key has no match on the other end of the relation the group goes through. */
 export function leftOutLines(result) {
