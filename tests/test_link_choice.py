@@ -16,6 +16,8 @@ from ontology_poc_generator import query_sql
 from ontology_poc_generator.ontopoc_query import QueryError, canonical, compile_query, to_text
 from tests.test_ontopoc_query import CATALOG, q
 from tests import test_row_rule_leaks as leaks
+from tests.test_ask_in_steps import PlanModel, StepsCase
+from tests.test_explorer import CUSTOMERS, ORDERS as PLANTED, ORDER_Q, UseLayerCase
 from tests.test_row_rule_leaks import LeakCase, ORDERS
 from tests.test_workspace_questions import AskModel
 
@@ -172,6 +174,106 @@ class WalkToTheOneTests(LeakCase):
             twin = {(links, name): self.asked(team, model, 'admin', query, links)['answer'] for name, query in (('sum', FROM_ORDERS), ('count', ORDERS_COUNT)) for links in ('kept', 'inner')}
         self.assertEqual(limited, twin)
         self.assertEqual(limited[('kept', 'count')]['links']['kept_without_link'], 2)   # O4 (customer C3, hidden) and O7 (customer C9, nobody's)
+
+
+PLAN = '先按客户城市数订单'
+BY_CITY = 'SELECT c.城市, count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) GROUP BY c.城市'
+
+
+class InStepsTests(StepsCase):
+    """A plan in steps: the model may write LINKS in a step when the asker lets the question choose (links: question); three of the planted orders name a
+    customer who is not there."""
+
+    def plan(self, tail=''):
+        return {'reasoning': PLAN, 'steps': [{'purpose': '按城市数订单', 'query': f'{BY_CITY} {tail}'.strip()}]}
+
+    def test_a_step_says_which_treatment_ran_and_the_prompt_changes_only_when_the_question_may_choose(self):
+        model = PlanModel(self.plan(), self.plan('LINKS KEPT'), self.plan('LINKS INNER'), self.plan())
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            plain = ann.post('/api/workspace/ask', {'question': '各城市有多少订单？', 'writes': 'steps'})[1]
+            self.assertNotIn('LINKS (optional', model.prompts[0])
+            self.assertNotIn('links', plain['answer'])
+            self.assertEqual(plain['answer']['without_value'], 3)
+            said = [ann.post('/api/workspace/ask', {'question': q, 'writes': 'steps', 'links': 'question'})[1] for q in ('各城市有多少订单？包括没有客户的', '各城市有多少订单？只算有客户的')]
+            self.assertTrue(all('LINKS (optional' in p for p in model.prompts[1:3]))
+            kept, inner = (b['answer'] for b in said)
+            self.assertEqual(kept['links'], {'mode': 'kept', 'kept_without_link': 3, 'left_out': 0})
+            self.assertEqual(inner['links'], {'mode': 'inner', 'kept_without_link': 0, 'left_out': 3})
+            self.assertEqual((kept['without_value'], inner['without_value']), (3, 0))
+            self.assertTrue(said[1]['trace'][0]['query_text'].endswith('LINKS INNER'), said[1]['trace'][0])
+            self.assertEqual(said[1]['trace'][0]['query']['links'], 'inner')
+            again = ann.post('/api/workspace/ask', {'question': '各城市有多少订单？', 'writes': 'steps', 'links': 'question'})[1]   # the question says nothing: nothing changes
+            self.assertEqual(again['answer'], plain['answer'])
+
+    def test_links_is_asked_for_by_one_word_only(self):
+        model = PlanModel(self.plan())
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = team['ann'].post('/api/workspace/ask', {'question': '各城市有多少订单？', 'writes': 'steps', 'links': 'inner'})
+            self.assertEqual(status, 400, body)
+            self.assertEqual(model.prompts, [])
+
+
+VIA_NAME = 'via:order_customer:客户名称'
+
+
+class ExplorerTests(UseLayerCase):
+    """The explorer's chart of orders by their customer's name. Three of the 160 orders name a customer, KH099, who is not there."""
+
+    def test_a_chart_through_a_relation_says_what_it_did_with_the_orders_that_have_no_customer(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            bob = team['bob']
+            lost = [r for r in PLANTED if r['客户编号'] == 'KH099']
+            self.assertEqual(len(lost), 3)
+            chart = {'kind': 'bar', 'group': VIA_NAME, 'measure': '金额', 'fn': 'sum'}
+            plain = self.chart(bob, ORDER_Q, chart)
+            self.assertNotIn('links', plain)
+            self.assertEqual((plain['rows'], plain['unplaced_rows']), (160, 3))
+            inner = self.chart(bob, ORDER_Q, {**chart, 'links': 'inner'})
+            self.assertEqual(inner['groups'], plain['groups'])
+            self.assertEqual((inner['rows'], inner['links']), (157, {'mode': 'inner', 'kept_without_link': 0, 'left_out': 3, 'through': '客户'}))
+            self.assertNotIn('unplaced', inner)
+            kept = self.chart(bob, ORDER_Q, {**chart, 'links': 'kept'})
+            self.assertEqual(kept['links'], {'mode': 'kept', 'kept_without_link': 3, 'left_out': 0, 'through': '客户'})
+            self.assertEqual(kept['rows'], 160)
+            apart = [g for g in kept['groups'] if g.get('no_link')]
+            self.assertEqual([(g['rows'], float(g['value'])) for g in apart], [(3, sum(float(r['金额']) for r in lost))])
+            self.assertTrue(all(g in plain['groups'] for g in kept['groups'] if not g.get('no_link')))   # thirty groups are drawn at most: the group of its own takes a place
+            self.assertEqual(sum(g['rows'] for g in kept['groups']) + kept['rows_hidden'], 160)
+            number = self.chart(bob, ORDER_Q, {'kind': 'number', 'group': VIA_NAME, 'measure': '金额', 'fn': 'sum', 'links': 'kept'})
+            self.assertEqual(float(number['value']), sum(float(r['金额']) for r in PLANTED))   # every order, those with no customer too
+            self.assertEqual(float(self.chart(bob, ORDER_Q, {**chart, 'kind': 'number', 'links': 'inner'})['value']), sum(float(r['金额']) for r in PLANTED if r['客户编号'] != 'KH099'))
+            table = self.chart(bob, ORDER_Q, {'kind': 'table', 'group': VIA_NAME, 'measure': '金额', 'links': 'kept'})
+            self.assertEqual(sum(r['rows'] for r in table['table']) + table['rows_hidden'], 160)
+
+    def test_a_choice_for_a_group_that_walks_no_relation_or_that_is_not_one_is_refused(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            bob = team['bob']
+            self.assertIn('关联', self.chart(bob, ORDER_Q, {'kind': 'bar', 'group': '状态码', 'links': 'inner'}, expect=400)['error'])
+            self.assertIn('inner', self.chart(bob, ORDER_Q, {'kind': 'bar', 'group': VIA_NAME, 'links': 'some'}, expect=400)['error'])
+
+    def test_a_customer_the_reader_may_not_read_leaves_their_orders_with_no_link_as_if_the_customer_were_not_there(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            bob, admin = team['bob'], team['admin']
+            city = next(r['城市'] for r in CUSTOMERS if r['城市'])
+            seen = {r['客户编号'] for r in CUSTOMERS if r['城市'] == city}
+            bob_id = next(u['id'] for u in admin.get('/api/users')[1]['users'] if u['username'] == 'bob')
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': [{'column': '城市', 'value': city, 'user_ids': [bob_id]}]})[0], 200)
+            chart = {'kind': 'bar', 'group': VIA_NAME, 'fn': 'count'}
+            orders_linked = sum(r['客户编号'] in seen for r in PLANTED)
+            kept = self.chart(bob, ORDER_Q, {**chart, 'links': 'kept'})
+            self.assertEqual(kept['links']['kept_without_link'], 160 - orders_linked)   # the orders of customers bob may not read have no link
+            inner = self.chart(bob, ORDER_Q, {**chart, 'links': 'inner'})
+            self.assertEqual((inner['rows'], inner['links']['left_out']), (orders_linked, 160 - orders_linked))
+            self.assertEqual(sum(g['rows'] for g in inner['groups']), orders_linked)
 
 
 if __name__ == '__main__':

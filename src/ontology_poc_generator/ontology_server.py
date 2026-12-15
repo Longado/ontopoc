@@ -2672,6 +2672,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
                     raise QaRefused(ASK_WRITES_REFUSED())
+                if payload.get('links') not in (None, 'question'):
+                    raise QaRefused(tr('links 只能是 question：让问题自己决定要不要只算有关联对象的', 'links can only be question: let the question choose whether to count only objects with a link'))
                 profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
                 link = payload.get('link')   # or an agent link's token (profile_links): the profile it shares, for a person it names
                 conn = open_workspace(output_dir / 'workspace.sqlite')
@@ -2691,7 +2693,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     calls = calls_here()
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'))
+                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'))
                     except QaRefused as exc:
                         if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
                             ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
