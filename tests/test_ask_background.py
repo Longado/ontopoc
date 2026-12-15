@@ -146,16 +146,19 @@ class TaskRecordTests(StepsCase):
 
 
 class HoldModel(PlanModel):
-    """Answers every plan at once and holds every look at it until the test lets go: several runs can be in flight together."""
+    """Answers every plan with the same plan at once, and every look with keep once the test lets go: several runs can be in flight together, in any order."""
 
-    def __init__(self, *replies):
-        super().__init__(*replies)
+    def __init__(self):
+        super().__init__(REVIEWED)
         self.release = threading.Event()
 
-    def complete_json(self, **kw):
-        if '"replan"' in kw['user_prompt']:
+    def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
+        looking = '"replan"' in user_prompt
+        if looking:
             self.release.wait(120)
-        return super().complete_json(**kw)
+        self.requests.append(json.loads(user_prompt))
+        self.prompts.append(system_prompt)
+        return ModelCompletion('test', 'test-model', json.dumps(KEEP if looking else REVIEWED, ensure_ascii=False))
 
 
 class BackgroundCareTests(BackgroundCase):
@@ -218,7 +221,7 @@ class BackgroundCareTests(BackgroundCase):
             self.assertEqual(row[0], 'withheld')
 
     def test_a_person_may_have_two_runs_going_and_a_third_is_refused_and_charged_nothing(self):
-        model = HoldModel(REVIEWED, KEEP)
+        model = HoldModel()
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             ann = team['ann']
