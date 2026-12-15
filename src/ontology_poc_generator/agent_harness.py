@@ -155,11 +155,29 @@ def _settings(sent: dict | None, asked: dict) -> dict | None:
     return (sent if sent is not None else asked) or None
 
 
-class LoggedGateway:
-    """The service's gateway: the same calls, each one appended as a line to a local file."""
+KEEP_LINES = 5000   # lines of the call log kept: the newest; older ones go at the next prune
 
-    def __init__(self, gateway, path: Path):
+
+def _count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def tokens_of(usage) -> tuple[int | None, int | None]:
+    """(tokens in, tokens out) from a provider's usage object, None for one it does not give."""
+    if not isinstance(usage, dict):
+        return None, None
+    return (_count(usage.get('prompt_tokens', usage.get('input_tokens'))), _count(usage.get('completion_tokens', usage.get('output_tokens'))))
+
+
+class LoggedGateway:
+    """The service's gateway: the same calls, each one appended as a line to a local file: when, which agent, prompt version, model, time, outcome, the
+    provider's token counts and the cost estimate at the operator's prices (EIP_MODEL_PRICE_IN/OUT per million tokens; null when none were given). A line
+    holds no prompt, reply, user text or key. The file is cut back to its newest KEEP_LINES lines now and then."""
+
+    def __init__(self, gateway, path: Path, price_in: float | None = None, price_out: float | None = None, keep: int = KEEP_LINES):
         self._gateway, self._path, self._lock = gateway, path, threading.Lock()
+        self.price_in, self.price_out, self._keep = price_in, price_out, keep
+        self._lines = None   # counted at the first write
 
     @property
     def model(self) -> str | None:
@@ -176,9 +194,56 @@ class LoggedGateway:
     def complete_json(self, *, system_prompt: str, user_prompt: str, **limits):
         return self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
 
+    def cost(self, tokens_in: int | None, tokens_out: int | None) -> float | None:
+        """The estimate in the operator's currency, None without both prices or without the counts: nothing is guessed."""
+        if None in (self.price_in, self.price_out, tokens_in, tokens_out):
+            return None
+        return round((tokens_in * self.price_in + tokens_out * self.price_out) / 1_000_000, 6)
+
     def log_call(self, record: dict) -> None:
+        tokens_in, tokens_out = tokens_of(record.get('usage'))
+        record = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': self.cost(tokens_in, tokens_out)}
         line = json.dumps(record, ensure_ascii=False) + '\n'
         with self._lock:   # three builds run side by side; their lines must not interleave
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            if self._lines is None:
+                self._lines = self._line_count()
             with self._path.open('a', encoding='utf-8') as f:
                 f.write(line)
+            self._lines += 1
+            if self._lines > self._keep + max(1, self._keep // 10):
+                self._prune()
+
+    def _line_count(self) -> int:
+        try:
+            with self._path.open('rb') as f:
+                return sum(1 for _ in f)
+        except OSError:
+            return 0
+
+    def _prune(self) -> None:
+        try:
+            kept = self._path.read_text(encoding='utf-8').splitlines()[-self._keep:]
+            tmp = self._path.with_name(self._path.name + '.tmp')
+            tmp.write_text(''.join(line + '\n' for line in kept), encoding='utf-8')
+            tmp.replace(self._path)
+            self._lines = len(kept)
+        except OSError:
+            pass   # the next write tries again
+
+    def records(self) -> list[dict]:
+        """Every line kept, oldest first; a line that does not read is left out."""
+        with self._lock:
+            try:
+                text = self._path.read_text(encoding='utf-8')
+            except OSError:
+                return []
+        found = []
+        for line in text.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                found.append(record)
+        return found

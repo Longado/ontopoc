@@ -69,7 +69,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -132,6 +132,7 @@ PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, 
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
 MCP_SERVERS = '/api/workspace/mcp-servers'   # outside MCP servers (outside_mcp): list and read; register, change, delete, test (an admin at the page)
 OUTSIDE_CALLS = '/api/workspace/outside-calls'   # the log of outside tool calls (outside_mcp)
+MODEL = '/api/workspace/model'   # the Model page (model_page): an admin's, never a token's
 AUDIT = '/api/workspace/audit'   # the workspace log, its CSV export and its chain check (audit_log)
 PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
@@ -265,9 +266,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)   # the data holds password hashes, every prompt sent to the model and the people's names
     close_to_others(output_dir)   # a folder made before this was a rule may be open to every account on the machine
     running = code_fingerprint(code_dir)
+    prices = prices_from_env()
     if gateway is not None:   # every model call, from any agent, leaves one line beside the runs
-        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl')
-    llm = LlmService(gateway, *prices_from_env())   # the model's part of a pipeline: the one the questions use
+        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices)
+    llm = LlmService(gateway, *prices)   # the model's part of a pipeline: the one the questions use
     pipeline_python.set_server_off(tr('公开演示站不运行 Python 步骤', 'the public demo never runs Python steps') if demo else None)
     if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
         with closing(open_workspace(output_dir / 'workspace.sqlite')) as start_conn:
@@ -2188,6 +2190,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def model_route(self):
+            """GET /api/workspace/model: the model page (model_page.snapshot), for an admin at the page. A token, even an admin's, is refused: the page is for
+            a person. It reads the gateway's call log and writes nothing, not even an audit line."""
+            if self.user.get('token_id') is not None:
+                self.reply(403, {'error': tr('模型页只给管理员在页面上看。', 'The model page is for an admin signed in at the page.')})
+                return
+            self.reply(200, model_page.snapshot(gateway))
+
         def audit_route(self):
             """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
             CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
@@ -3088,6 +3098,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path in (AUDIT, AUDIT + '/export', AUDIT + '/verify'):
                 self.audit_route()
+                return
+            if urlsplit(self.path).path == MODEL:
+                self.model_route()
                 return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')
