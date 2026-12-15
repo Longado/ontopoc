@@ -51,9 +51,22 @@ def refusal(text: str) -> str:
     raise AssertionError(f'not refused: {text!r}')
 
 
-SITES = {'team instructions': team_instructions, 'imported skill': imported_skill, 'outside tool': outside_tool}
+def memory_item(text: str) -> bool:
+    """True when a memory item's words, as its text or as its topic, holding `text` are refused (memory_items)."""
+    from ontology_poc_generator import memory_items
+    refused = []
+    for field in ('text', 'about'):
+        try:
+            memory_items._plain(f'Notes {text} on the order desk.', field, field, 300)
+            refused.append(False)
+        except memory_items.MemoryRefused as exc:
+            refused.append(exc.code in ('marker', 'characters'))   # refused as a marker (or as the invisible characters that hide one), not for its length or being empty
+    return all(refused)   # both fields refuse it, or the site does not
+
+
+SITES = {'team instructions': team_instructions, 'imported skill': imported_skill, 'outside tool': outside_tool, 'memory item': memory_item}
 PHRASES = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT', 'BEGIN OUTSIDE TOOL TEXT',
-           'END OUTSIDE TOOL TEXT')
+           'END OUTSIDE TOOL TEXT', 'BEGIN TEAM MEMORY', 'END TEAM MEMORY')
 
 CYRILLIC = dict(zip('ABCEHIKMOPSTXY', 'АВСЕНІКМОРЅТХУ'))
 GREEK = dict(zip('ABEHIKMNOPTXYZ', 'ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ'))
@@ -289,7 +302,7 @@ class MarkerVariantTests(unittest.TestCase):
                     self.assertTrue(refused(marker.replace('-----', '')))
 
     def test_one_reading_for_every_check(self):
-        """Both modules hold the same six marker phrases and read text with the same function."""
+        """Both modules hold the same eight marker phrases (the memory block's two too) and read text with the same function."""
         self.assertEqual(sorted(agent_profiles.MARKER_WORDS), sorted(PHRASES))
         self.assertEqual(sorted(outside_mcp.MARKER_WORDS), sorted(PHRASES))
         self.assertIs(agent_profiles.marker_found, marker_text.marker_found)

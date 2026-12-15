@@ -518,3 +518,11 @@ export const createReportTemplate = (fields) => send("/api/workspace/report-temp
 export const updateReportTemplate = (fields) => send("/api/workspace/report-templates/update", fields);
 export const deleteReportTemplate = (id) => send("/api/workspace/report-templates/delete", { id });
 export const runReportTemplate = (id) => send("/api/workspace/report-templates/run", { id });
+
+// Memory items (memory_items.py): what this person may read of the team's memory, with their own switch; proposed from their own thread, edited, decided, switched
+export const getMemory = () => request("/api/workspace/memory");
+export const getMemoryItem = (id) => request(`/api/workspace/memory/${encodeURIComponent(id)}`);
+export const proposeMemory = (thread) => send("/api/workspace/memory/propose", { thread });
+export const editMemory = (item, fields) => send("/api/workspace/memory/edit", { id: item.id, version: item.version, ...fields });
+export const decideMemory = (body) => send("/api/workspace/memory/decide", body);   // memoryModel.decisionPayload
+export const setMemorySwitch = (on) => send("/api/workspace/memory/switch", { on });

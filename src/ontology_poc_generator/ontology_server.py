@@ -69,7 +69,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -145,6 +145,7 @@ TYPE_GROUPS = '/api/workspace/type-groups'   # groups on object types (type_grou
 MEASURES = '/api/workspace/measures'   # confirmed measures (measures): the list and one; put forward, edit, confirm, delete
 SHARED = '/api/workspace/shared'   # value types and shared properties (shared_definitions): the list and one; put forward, edit, confirm, delete, the reach of an edit
 EDITORS = '/api/workspace/editors'   # who may edit an asset, and setting its edit list or owner (rights)
+MEMORY = '/api/workspace/memory'   # memory items, their conflict queue and change log, and each person's switch (memory_items)
 SKILLS = '/api/workspace/skills'   # the skill library and its scripts (skill_library): the list, one, a run record; write, edit, confirm, run, decide
 FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
@@ -2453,6 +2454,51 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def memory_route(self, method: str):
+            """GET /api/workspace/memory (the items this person may read, their switch and counts), /<id> (one, with its change log); POST /api/workspace/memory/propose
+            {thread} (candidates the model writes from their own thread; asks the model once, without the lock), /edit {id, version, text?, about?, kind?},
+            /decide {id, version, decision, against?} (confirm against a document version, reject, replace or keep) and /switch {on}. See memory_items.py."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(MEMORY):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = memory_items.listing(conn, self.user)
+                    elif method == 'GET' and len(parts) == 1 and parts[0].isascii() and parts[0].isdigit():
+                        body = memory_items.read(conn, self.user, int(parts[0]))
+                    elif method == 'POST' and url.path == MEMORY + '/propose':
+                        body = memory_items.propose(conn, gateway, self.user, payload)
+                    elif method == 'POST' and url.path == MEMORY + '/edit':
+                        with runs_lock:
+                            body = memory_items.edit(conn, self.user, payload)
+                    elif method == 'POST' and url.path == MEMORY + '/decide':
+                        with runs_lock:
+                            body = memory_items.decide(conn, self.user, payload)
+                    elif method == 'POST' and url.path == MEMORY + '/switch':
+                        with runs_lock:
+                            body = memory_items.switch(conn, self.user, payload)
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except memory_items.MemoryRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
+                return
+            except QaRefused as exc:   # the ask allowance spent (429), or the thread's own refusals
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def skills_route(self, method: str):
             """GET /api/workspace/skills (the skills this person may see), /<id> (one: a name, or ~name for their own personal skill), /runs (their run records),
             /runs/<n> (one); POST /api/workspace/skills (put one forward), /update {id, version, ...}, /confirm {id, version} (a space skill, by another person),
@@ -3059,6 +3105,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if urlsplit(self.path).path == SKILLS or self.path.startswith(SKILLS + '/'):
                 self.skills_route('GET')
                 return
+            if urlsplit(self.path).path == MEMORY or self.path.startswith(MEMORY + '/'):
+                self.memory_route('GET')
+                return
             if urlsplit(self.path).path == TYPE_GROUPS:
                 self.type_groups_route('GET')
                 return
@@ -3429,6 +3478,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (SKILLS, SKILLS + '/update', SKILLS + '/confirm', SKILLS + '/decide', SKILLS + '/run'):
                 self.skills_route('POST')
+                return
+            if self.path in (MEMORY + '/propose', MEMORY + '/edit', MEMORY + '/decide', MEMORY + '/switch'):
+                self.memory_route('POST')
                 return
             if self.path in (FUNCTIONS, FUNCTIONS + '/update', FUNCTIONS + '/confirm', FUNCTIONS + '/debug', FUNCTIONS + '/call', FUNCTIONS + '/rerun'):
                 self.functions_route('POST')

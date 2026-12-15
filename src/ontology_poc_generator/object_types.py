@@ -1887,7 +1887,7 @@ def line_view(conn, line: tuple, user: dict | None, caches: dict) -> dict | None
         if not notify_line_readable(conn, element, after, user):
             after = {**after, 'summary': tr('改了批准后通知谁和何时通知（有一个你看不到的条件）', "Changed who is notified after approval and when (with a condition you can't see)")}
     kind = ('dataset' if element.startswith('dataset:') else 'meaning' if element.startswith(ENUM_PREFIX) else 'relation' if element.startswith(RELATION_PREFIX)
-            else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
+            else 'view' if element.startswith(VIEW_PREFIX) else 'derived' if element.startswith(DERIVED_PREFIX) else 'action' if element.startswith(ACTION_PREFIX) else 'memory' if element.startswith(('memory:', 'memory_setting:')) else 'pipeline' if element.startswith(PIPELINE_PREFIX) else 'type')
     return {'at': at, 'who': who, 'with_token': via_token, 'element': kind, 'column': element.split(':', 2)[2] if kind == 'meaning' else None, 'change': change,
             'record': after.get('record') if change.startswith('action_') else None,
             'from': (json.loads(before) if before else {}).get('state'), 'to': after.get('state'), 'reason': after.get('reason'),
