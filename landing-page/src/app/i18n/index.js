@@ -81,6 +81,8 @@ import zhTypes from "./zh/types.js"; // areas
 import enProfiles from "./en/profiles.js"; // areas
 import enFunctions from "./en/functions.js"; // areas
 import enSkills from "./en/skills.js"; // areas
+import enMemory from "./en/memory.js"; // areas
+import zhMemory from "./zh/memory.js"; // areas
 import zhSkills from "./zh/skills.js"; // areas
 import zhProfiles from "./zh/profiles.js"; // areas
 import zhFunctions from "./zh/functions.js"; // areas
@@ -114,6 +116,8 @@ Object.assign(AREAS.en, { functions: enFunctions }); // areas
 Object.assign(AREAS.zh, { functions: zhFunctions }); // areas
 Object.assign(AREAS.en, { skills: enSkills }); // areas
 Object.assign(AREAS.zh, { skills: zhSkills }); // areas
+Object.assign(AREAS.en, { memory: enMemory }); // areas
+Object.assign(AREAS.zh, { memory: zhMemory }); // areas
 const STORAGE_KEY = "ontopoc.locale";
 const INTL = { en: "en-US", zh: "zh-CN" };
 const dev = () => Boolean(import.meta.env?.DEV);

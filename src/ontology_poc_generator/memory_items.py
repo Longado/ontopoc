@@ -304,6 +304,10 @@ def view(conn, user: dict | None, item: dict) -> dict:
     out = {'id': item['id'], 'kind': item['kind'], 'about': item['about'], 'text': item['text'], 'state': state, 'version': item['version'], 'proposed_by': item['proposer'],
            'proposed_at': item['proposed_at'], 'updated_at': item['updated_at'], 'mine': _me(user) is not None and item['proposer_id'] == _me(user),
            'may_edit': _may_edit(user, item), **({'from_model': True} if item['by_model'] else {})}
+    if _builder(user) and item['state'] in ('candidate', 'conflict'):   # the datasets its answers read that this person may open, at the version each is at now: what to confirm it against
+        from ontology_poc_generator.type_access import dataset_hidden
+        out['against_choices'] = [{'dataset': name, 'version': held['version']} for name in sorted(_record_of(item['source']).get('datasets', {}))
+                                  if (held := current_dataset(conn, name)) is not None and not dataset_hidden(conn, name, user)]
     if item['state'] == 'confirmed':
         out.update(confirmed_by=item['confirmed_by'], confirmed_at=item['confirmed_at'], against=_against_view(conn, user, item['against']), stale=_stale(conn, item))
     if other is not None:

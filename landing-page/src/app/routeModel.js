@@ -82,6 +82,7 @@ export function parseRoute(hash) {
   }
   if (parts[0] === "agents" && parts.length === 1) return { page: "agents" };
   if (parts[0] === "mcp-servers" && parts.length === 1) return { page: "mcpservers" };   // outside MCP servers an agent may call (outside_mcp.py)
+  if (parts[0] === "memory" && parts.length === 1) return { page: "memory" };   // the team's memory items and this person's switch (memory_items.py)
   if (parts[0] === "skills" && parts.length <= 2) return parts.length === 1 ? { page: "skills" } : { page: "skill", id: parts[1] };   // the skill library, and one skill (skill_library.py)
   if (parts[0] === "functions" && parts.length <= 2) return parts.length === 1 ? { page: "functions" } : { page: "function", id: parts[1] };   // the team's published functions, and one of them (published_functions.py)
   if (parts[0] === "profiles" && parts.length === 1) return { page: "profiles" };   // the team's agents (agent_profiles.py)
@@ -143,6 +144,7 @@ export function hrefFor(route) {
   if (route.page === "watches") return "#/watches";
   if (route.page === "watch") return `#/watches/${encodeURIComponent(route.id)}`;
   if (route.page === "document") return `#/documents/${encodeURIComponent(route.id)}`;
+  if (route.page === "memory") return "#/memory";
   if (route.page === "skills") return "#/skills";
   if (route.page === "skill") return `#/skills/${encodeURIComponent(route.id)}`;
   if (route.page === "functions") return "#/functions";
@@ -190,10 +192,10 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", skills: "#/skills", functions: "#/functions", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", scheduled: "#/scheduled", reports: "#/reports", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILT = { memory: "#/memory", home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", skills: "#/skills", functions: "#/functions", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", scheduled: "#/scheduled", reports: "#/reports", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
 const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles", "skills", "functions", "mcpservers"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
-const SIGNED_IN = ["watches", "scheduled", "audit"];   // in the first group, which shows before anyone signs in: these wait for a person (every role may open them)
+const SIGNED_IN = ["watches", "scheduled", "audit", "memory"];   // in the first group, which shows before anyone signs in: these wait for a person (every role may open them)
 const UNLIMITED = ["needed", "cases"];   // worked out over every row and every type: not offered to a builder a type list, column rule or row rule limits (the service refuses them and says why)   // shown only when the person has one: 消息 once a notice has arrived (the top bar's bell and the address always reach it)
 // label (and a group's label and hint) are getters: the words are read when drawn, in the language chosen then
 const item = (key, icon) => ({ key, get label() { return t(`nav.${key}`); }, icon, href: BUILT[key] ?? `#/${key}`, built: key in BUILT, builders: BUILDERS.includes(key), unlimited: UNLIMITED.includes(key), signedIn: SIGNED_IN.includes(key), ...(ONLY_WITH[key] ? { onlyWith: ONLY_WITH[key] } : {}) });
@@ -204,7 +206,7 @@ const group = (key, icon, rest) => ({ key, get label() { return t(`nav.group.${k
  * `builders` items are for builders and admins. A viewer sees 首页, 助手, 看板, the definitions they may read (对象类型, 关系, 血缘) and 数据集. The task list is not
  * in the sidebar; every page stays reachable by its address. */
 export const NAV = [
-  { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("pages", "apps"), item("watches", "eye"), item("scheduled", "clock"), item("reports", "tasks"), item("notices", "bell"), item("audit", "shield")] },
+  { key: "main", items: [item("home", "home"), item("qa", "chat"), item("boards", "board"), item("pages", "apps"), item("watches", "eye"), item("scheduled", "clock"), item("reports", "tasks"), item("memory", "cube"), item("notices", "bell"), item("audit", "shield")] },
   group("objects", "cube", { items: [item("confirm", "check"), item("needed", "check-circle"), item("cases", "check"), item("questions", "check-circle"), item("types", "cube"), item("relations", "link"), item("lineage", "lineage")] }),
   group("data", "database", { items: [item("datasets", "table"), item("documents", "tasks"), item("sources", "plug"), item("pipelines", "pipeline"), item("schedules", "clock")] }),
   group("apps", "apps", { items: [item("profiles", "bot"), item("skills", "cube"), item("functions", "play"), item("agents", "plug"), item("mcpservers", "external")] }),
@@ -240,6 +242,7 @@ export const PAGES = {
   tasks: { nav: null, role: "builder" },   // the task list quotes keys and values: the service gives it to builders only. Not in the sidebar; its address stays
   notices: { nav: "notices" },
   audit: { nav: "audit" },   // a viewer reads their own lines, a builder those about what they may open, an admin every line and the chain check (the service decides)
+  memory: { nav: "memory" },   // every signed-in person has their own switch and reads the confirmed notes they may; deciding is a builder's (the service decides)
   reports: { nav: "reports" },   // a reader opens the published templates and runs them on their own data; making one is a builder's (the service decides)
   scheduled: { nav: "scheduled" },   // a person's own scheduled questions and boards; making one needs the right to edit it (the service decides)
   watches: { nav: "watches" }, watch: { nav: "watches" },   // a viewer lists and subscribes; making and changing a watch is a builder's (the service decides)
