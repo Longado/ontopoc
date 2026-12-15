@@ -43,13 +43,13 @@ def models_of(raw, default='deepseek-flash'):
 
 class ModelListTests(unittest.TestCase):
     def test_the_default_alone_when_the_setting_is_absent(self):
-        self.assertEqual(models_of(None), [{'name': 'deepseek-flash', 'group': '', 'tags': [], 'default': True}])
+        self.assertEqual(models_of(None), [{'name': 'deepseek-flash', 'group': '', 'tags': [], 'default': True, 'price_in': None, 'price_out': None, 'images': None}])
         self.assertEqual(models_of(''), models_of(None))
 
     def test_a_json_list_with_groups_and_tags_and_the_default_first(self):
         found = models_of(LIST)
         self.assertEqual([m['name'] for m in found], ['deepseek-flash', 'alt-model', 'big-model'])
-        self.assertEqual(found[1], {'name': 'alt-model', 'group': 'Fast', 'tags': ['cheap', 'quick'], 'default': False})
+        self.assertEqual(found[1], {'name': 'alt-model', 'group': 'Fast', 'tags': ['cheap', 'quick'], 'default': False, 'price_in': None, 'price_out': None, 'images': None})
         self.assertEqual([m['default'] for m in found], [True, False, False])
 
     def test_a_comma_list_is_names_only(self):
@@ -59,7 +59,7 @@ class ModelListTests(unittest.TestCase):
 
     def test_the_default_named_in_the_list_keeps_its_group_and_tags(self):
         found = models_of(json.dumps([{'name': 'deepseek-flash', 'group': 'Main', 'tags': ['default-tag']}]))
-        self.assertEqual(found, [{'name': 'deepseek-flash', 'group': 'Main', 'tags': ['default-tag'], 'default': True}])
+        self.assertEqual(found, [{'name': 'deepseek-flash', 'group': 'Main', 'tags': ['default-tag'], 'default': True, 'price_in': None, 'price_out': None, 'images': None}])
 
     def test_bad_json_and_bad_entries_leave_the_default_and_the_good_entries(self):
         self.assertEqual([m['name'] for m in models_of('[{"name": ')], ['deepseek-flash'])
@@ -74,8 +74,77 @@ class ModelListTests(unittest.TestCase):
         self.assertEqual(len(found[1]['tags']), 10)
         self.assertTrue(all(len(t) <= 30 for t in found[1]['tags']))
         self.assertLessEqual(len(found), 50)
-        self.assertEqual(set(found[1]), {'name', 'group', 'tags', 'default'})
+        self.assertEqual(set(found[1]), {'name', 'group', 'tags', 'default', 'price_in', 'price_out', 'images'})
         self.assertNotIn(KEY, json.dumps(found))
+
+
+PRICED = json.dumps([{'name': 'alt-model'}, {'name': 'big-model', 'price_in': 4, 'price_out': 8, 'images': True}])
+
+
+class PriceAndImageListTests(unittest.TestCase):
+    def test_an_entry_may_carry_prices_and_an_images_flag(self):
+        alt, big = models_of(PRICED)[1:]
+        self.assertEqual((alt['price_in'], alt['price_out'], alt['images']), (None, None, None))
+        self.assertEqual((big['price_in'], big['price_out'], big['images']), (4.0, 8.0, True))
+        self.assertIs(models_of(json.dumps([{'name': 'x', 'images': False}]))[1]['images'], False)
+
+    def test_a_price_that_is_not_finite_and_non_negative_is_dropped_like_the_env_prices(self):
+        for bad in ('nan', 'inf', -1, -0.5, 'x', True, None, [1], float('inf')):
+            found = models_of(json.dumps([{'name': 'x', 'price_in': bad, 'price_out': 1}], default=str).replace('Infinity', '"inf"'))[1]
+            self.assertIsNone(found['price_in'], bad)
+            self.assertEqual(found['price_out'], 1.0)
+        self.assertEqual(models_of(json.dumps([{'name': 'x', 'price_in': 0, 'price_out': '2.5'}]))[1]['price_in'], 0.0)
+        self.assertEqual(models_of(json.dumps([{'name': 'x', 'price_in': 0, 'price_out': '2.5'}]))[1]['price_out'], 2.5)
+
+    def test_an_images_flag_that_is_not_a_boolean_is_none(self):
+        for bad in ('yes', 1, 'true', [], {}):
+            self.assertIsNone(models_of(json.dumps([{'name': 'x', 'images': bad}]))[1]['images'], bad)
+
+
+class SeeingFake(Fake):
+    reads_images = True
+
+    def with_model(self, name):
+        return SeeingFake(name)
+
+
+class ImageTests(unittest.TestCase):
+    def gateway(self):
+        import tempfile
+        from pathlib import Path
+        from ontology_poc_generator.agent_harness import LoggedGateway
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        gateway = LoggedGateway(SeeingFake(), Path(out.name) / 'model_calls.jsonl')
+        gateway.models = models_of(PRICED)
+        return gateway
+
+    def test_a_place_on_a_chosen_model_reads_images_only_when_the_entry_says_so(self):
+        from ontology_poc_generator.agent_harness import reads_images
+        gateway = self.gateway()
+        self.assertTrue(reads_images(gateway, 'rule_drafter'))   # the default model reads them
+        gateway.set_choice('rule_drafter', 'alt-model')
+        self.assertFalse(reads_images(gateway, 'rule_drafter'))   # no flag: counted as unable
+        self.assertTrue(reads_images(gateway, 'case_drafter'))   # another place is untouched
+        gateway.set_choice('rule_drafter', 'big-model')
+        self.assertTrue(reads_images(gateway, 'rule_drafter'))
+        gateway.models = models_of(None, ) and models_of(json.dumps([{'name': 'big-model'}]))   # big-model with no flag
+        self.assertFalse(reads_images(gateway, 'rule_drafter'))
+
+    def test_images_for_a_model_that_cannot_read_them_are_refused_at_the_door_as_today(self):
+        from ontology_poc_generator.agent_harness import ask_model
+        gateway = self.gateway()
+        gateway.set_choice('rule_drafter', 'alt-model')
+        with self.assertRaises(ValueError):
+            ask_model(gateway, 'rule_drafter', 'v', 's', {}, images=[{'id': 'f1', 'mime': 'image/png', 'data': b'x'}])
+        gateway.set_choice('rule_drafter', 'big-model')
+        ask_model(gateway, 'rule_drafter', 'v', 's', {}, images=[{'id': 'f1', 'mime': 'image/png', 'data': b'x'}])
+
+    def test_the_drafters_ask_for_images_by_their_own_place(self):
+        import inspect
+        from ontology_poc_generator import case_drafter, rule_drafter
+        for module in (case_drafter, rule_drafter):
+            self.assertIn('reads_images(gateway, AGENT)', inspect.getsource(module))
 
 
 class ModelChoiceTests(GateTestCase):
@@ -118,6 +187,23 @@ class ModelChoiceTests(GateTestCase):
             served = self.served(out)
             self.assertEqual(served['question_writer'], ['alt-model'])
             self.assertEqual(served['table_modeller'], ['deepseek-flash'])
+
+    def test_a_chosen_model_is_costed_at_its_own_price_or_not_at_all(self):
+        env = {'EIP_MODELS': PRICED, 'EIP_MODEL_PRICE_IN': '1', 'EIP_MODEL_PRICE_OUT': '2'}
+        with mock.patch.dict(os.environ, env), self.service(gateway=Fake()) as (base, out):
+            admin = self.team(base)['admin']
+            self.choose(admin, 'question_writer', 'alt-model')   # no price of its own
+            self.choose(admin, 'table_modeller', 'big-model')   # 4 in, 8 out per million
+            self.build(admin)
+            lines = [json.loads(l) for l in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+            cost = lambda agent: {l['cost'] for l in lines if l['agent'] == agent}
+            self.assertEqual(cost('question_writer'), {None})   # never the default's price
+            self.assertEqual(cost('table_modeller'), {(10 * 4 + 5 * 8) / 1_000_000})
+            default_cost = {l['cost'] for l in lines if l['agent'] not in ('question_writer', 'table_modeller')}
+            self.assertTrue(default_cost <= {(10 * 1 + 5 * 2) / 1_000_000})
+            page = admin.get('/api/workspace/model')[1]
+            costs = {c['agent']: c['cost'] for c in page['recent']}
+            self.assertIsNone(costs['question_writer'])
 
     def test_the_change_is_logged_with_who_the_place_and_the_model_before_and_after(self):
         with mock.patch.dict(os.environ, {'EIP_MODELS': LIST}), self.service(gateway=Fake()) as (base, out):
