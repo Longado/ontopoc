@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actionState, allowedMode, loadThread, nextVersion, saveThread, commandChoices, datasetSpec, defaultSelected, isNoModel, modesFor, moveDraft, parseCommand, planCard, privacyKey, meaningsCard, meaningsPayloads, proposalCard, proposePayload, scopeKind, stashDraft, takeDraft, takeHandover, textOptional } from "./assistantModel.js";
+import { actionState, allowedMode, askPayload, loadThread, nextVersion, saveThread, commandChoices, datasetSpec, defaultSelected, isNoModel, modesFor, moveDraft, parseCommand, planCard, privacyKey, meaningsCard, meaningsPayloads, proposalCard, proposePayload, scopeKind, stashDraft, takeDraft, takeHandover, textOptional } from "./assistantModel.js";
 
 const store = () => {
   const m = new Map();
@@ -360,4 +360,11 @@ test("W5: each group value names the step it came from, and a dropped earlier tu
   assert.equal(carriedNote({}), "");
   const said = carriedNote({ carried: { turns: 0, dropped: [{ question_id: 3, why: "type_not_visible", reason: "x" }, { question_id: 4, why: "access_changed", reason: "y" }] } });
   assert.match(said, /2 earlier questions/);
+});
+
+test("an ask in steps may carry the look flag and the background switch; neither goes with a profile's ask or an ask of one query", () => {
+  assert.deepEqual(askPayload("how many?", { steps: true, conversation: "c1", review: true }), { question: "how many?", writes: "steps", conversation: "c1", review: "steps" });
+  assert.deepEqual(askPayload("how many?", { steps: true, conversation: "c1", review: true, background: true }), { question: "how many?", writes: "steps", conversation: "c1", review: "steps", background: true });
+  assert.deepEqual(askPayload("how many?", { steps: true, conversation: "c1", review: true, background: true, profile: "desk" }), { question: "how many?", profile: "desk", conversation: "c1", review: "steps" });
+  assert.deepEqual(askPayload("how many?", { review: true, background: true }), { question: "how many?" });
 });

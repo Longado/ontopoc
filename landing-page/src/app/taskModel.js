@@ -44,6 +44,16 @@ function askText(t) {
   return t.current ? say("data.task.askStep", { done: t.done, current: t.current }) : t.done ? say("data.task.askDone", { done: t.done }) : say("data.task.askStarting");
 }
 
+/** A question run in the background as the Q&A page and the Tasks page show it: the words, whether it is a problem, whether it is still running, and the answer to open. */
+export function askTaskView(task) {
+  return {
+    text: askText(task),
+    bad: task.state === "failed" || task.state === "interrupted",
+    running: task.state === "running",
+    href: task.state === "done" && task.question_id ? hrefFor({ page: "qa", id: task.question_id }) : null,
+  };
+}
+
 /** One task as a row: what it is, what it is called, its state (bad: shown as a problem), and a sentence about it. */
 export function taskRow(t) {
   return {

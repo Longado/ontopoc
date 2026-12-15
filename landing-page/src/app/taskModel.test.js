@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyRunning, durationText, taskRow } from "./taskModel.js";
+import { anyRunning, askTaskView, durationText, taskRow } from "./taskModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -57,4 +57,12 @@ test("a question run in the background shows how far it is, then its steps, and 
   const held = taskRow(ask({ state: "withheld", done: 3 }));
   assert.deepEqual([held.state, held.href, held.bad], ["不显示", null, false]);
   assert.deepEqual([taskRow(ask({ state: "failed", error: "没有可用的模型" })).text, taskRow(ask({ state: "interrupted" })).bad], ["没有可用的模型", true]);
+});
+
+test("a question in the background is shown on the Q&A page by how far it is, and opens its answer when done", () => {
+  const ask = (extra) => ({ id: 3, state: "running", question: "q", done: 0, current: null, question_id: null, error: null, ...extra });
+  assert.deepEqual(askTaskView(ask({ done: 1, current: 2 })), { text: "已做完 1 步，正在做第 2 步", bad: false, running: true, href: null });
+  assert.deepEqual(askTaskView(ask({ state: "done", done: 3, question_id: 9 })), { text: "共 3 步", bad: false, running: false, href: "#/qa/9" });
+  assert.deepEqual(askTaskView(ask({ state: "withheld", done: 3 })).href, null);
+  assert.equal(askTaskView(ask({ state: "failed", error: "没有可用的模型" })).bad, true);
 });

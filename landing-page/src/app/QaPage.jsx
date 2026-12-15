@@ -1,6 +1,6 @@
 import { citedLines } from "./reportModel.js";
 import React, { useEffect, useRef, useState } from "react";
-import { aiDraft, askQuestion, deleteThread, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
+import { aiDraft, askQuestion, deleteThread, getAskTask, draftMeanings, getAnswer, getAsk, getAssistantTurns, getDatasets, getThread, getThreads, getModelReady, getPipeline, getPipelines, getProfiles, getType, getTypeGroups, getTypes, keepAssistantTurn, markAssistantTurn, proposeMeanings, runQuery, suggestTypes, updateType } from "./api.js";
 import { useAuth } from "./Auth.jsx";
 import { AnswerCheck } from "./CheckedNumber.jsx";
 import { BoardFromChat } from "./BoardFromChat.jsx";
@@ -32,6 +32,7 @@ import { OutsideText } from "./McpServersPage.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { useLoad } from "./useLoad.js";
 import { chatTurn, threadLine, threadPayload } from "./threadModel.js";
+import { askTaskView } from "./taskModel.js";
 import { capabilityOf, notSetUpText, ready } from "./readinessModel.js";
 import { useReadiness } from "./useReadiness.js";
 
@@ -463,6 +464,41 @@ function AssistantMsg({ children, label }) {
   );
 }
 
+/** A question started in the background: how far it is while it runs, then the answer to open. The Tasks page lists it too, for those who may open that page. */
+function BackgroundRun({ taskId, mayBuild }) {
+  const t = useT();
+  const [task, setTask] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      try {
+        const next = await getAskTask(taskId);
+        if (stopped) return;
+        setTask(next);
+        if (next.state === "running") timer = setTimeout(poll, 1500);
+      } catch (err) {
+        if (!stopped) setError(err.message);
+      }
+    };
+    poll();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [taskId]);
+  const view = task ? askTaskView(task) : null;
+  return (
+    <AssistantMsg>
+      <p>{t("ask.background.started")}</p>
+      {view && <p className={view.bad ? "error" : "muted small"} role="status">{view.text}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      <p className="small">
+        {view?.href && <a href={view.href}>{t("ask.background.open")}</a>}
+        {mayBuild && <>{view?.href ? " · " : ""}<a href={hrefFor({ page: "tasks" })}>{t("ask.background.tasks")}</a></>}
+      </p>
+    </AssistantMsg>
+  );
+}
+
 function Thinking({ query, mode }) {
   const t = useT();
   return (
@@ -534,6 +570,7 @@ function TurnView({ turn, mayBuild, admin, onEdit, followUps, onAsk, busy, last,
       <UserBubble text={turn.text} query={turn.kind === "query"} />
       {turn.meta && <p className="muted small thread-meta">{turn.meta}</p>}
       {turn.status === "thinking" && <Thinking query={turn.kind === "query"} />}
+      {turn.status === "background" && <BackgroundRun taskId={turn.task} mayBuild={mayBuild} />}
       {turn.status === "error" && <AssistantMsg><p className="error" role="alert">{turn.error}</p></AssistantMsg>}
       {turn.status === "done" && r && (
         <AssistantMsg>
@@ -672,7 +709,7 @@ function ScopeChip({ scope }) {
 
 /** The sticky composer: a growing textarea (Enter sends, Shift+Enter breaks the line), the mode chips (a viewer has Ask only), the scope chip of the mode,
  * and the privacy line of the mode. "/model", "/pipeline", "/query" and "/ask" switch the mode. */
-function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQuery, busy, onSend, onRun, scopes, steps, setSteps, profiles, profile, setProfile }) {
+function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQuery, busy, onSend, onRun, scopes, steps, setSteps, background, setBackground, profiles, profile, setProfile }) {
   const t = useT();
   const box = useRef(null);
   const [values, setValues] = useState({});
@@ -761,6 +798,11 @@ function Composer({ scope, mayBuild, mode, setMode, text, setText, query, setQue
           {mode === "ask" && setSteps && (
             <label className="steps-toggle small" title={t("ask.steps.toggleHint")}>
               <input type="checkbox" checked={!!steps} disabled={busy} onChange={(e) => setSteps(e.target.checked)} /> {t("ask.steps.toggle")}
+            </label>
+          )}
+          {mode === "ask" && setBackground && steps && !profile && (
+            <label className="steps-toggle small" title={t("ask.background.toggleHint")}>
+              <input type="checkbox" checked={!!background} disabled={busy} onChange={(e) => setBackground(e.target.checked)} /> {t("ask.background.toggle")}
             </label>
           )}
           {mode === "ask" && setProfile && profiles?.length > 0 && (
@@ -870,6 +912,7 @@ export function QaPage({ route }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState("ask");
   const [query, setQuery] = useState("");
+  const [inBackground, setInBackground] = useState(false);   // the next question in steps runs as a task: the ask returns at once
   const [inSteps, setInSteps] = useState(STEPS_BY_DEFAULT);   // W5: on with the box untouched, so a follow-up is read against this conversation
   const [profile, setProfile] = useState(null);   // Ask: a confirmed agent to ask through (agent_profiles.py), or none
   const [profiles] = useLoad(() => getProfiles().then(pickable, () => []), []);   // Ask: the model may plan up to 5 queries, and a follow-up is read against this thread's last turns
@@ -908,7 +951,8 @@ export function QaPage({ route }) {
     try {
       const chosenProfile = profiles.data?.some((p) => p.id === profile) ? profile : undefined;
       const inThread = team || open;
-      const saved = await askQuestion(q, inThread ? threadPayload(q, open?.id, chosenProfile) : askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: chosenProfile, links: true }));
+      const saved = await askQuestion(q, inThread ? threadPayload(q, open?.id, chosenProfile, true) : askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: chosenProfile, links: true, review: true, background: inBackground && !chosenProfile }));
+      if (saved.task != null) { finish(turn, { status: "background", task: saved.task }); return; }   // run as a task: its progress and its answer are shown in place
       if (saved.thread) { setOpen((o) => o ?? { id: saved.thread.id, question: q, mayDelete: true }); setTeam(false); reloadThreads(); }
       own.current.add(saved.id);
       finish(turn, { status: "done", record: saved });
@@ -1230,7 +1274,7 @@ export function QaPage({ route }) {
             ) : (
               <label className="thread-bar small" title={t("ask.threads.toggleHint")}><input type="checkbox" checked={team} onChange={(e) => setTeam(e.target.checked)} /> {t("ask.threads.toggle")}</label>
             ))}
-            <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run} steps={inSteps} setSteps={setInSteps} profiles={profiles.data} profile={profile} setProfile={setProfile}
+            <Composer scope={scope} mayBuild={mayBuild} mode={queryMode} setMode={setMode} text={text} setText={setText} query={query} setQuery={setQuery} busy={busy} onSend={sendIn} onRun={run} steps={inSteps} setSteps={setInSteps} background={inBackground} setBackground={team || open ? undefined : setInBackground} profiles={profiles.data} profile={profile} setProfile={setProfile}
               scopes={{ datasets: datasets.data ?? [], pipelines: pipelines.data ?? [], chosen, setChosen, target, setTarget, types: (types.data ?? []).filter((x) => x.dataset), type: typeScope, setType: setTypeScope }} />
             {queryMode !== "query" && !ready(readiness, "model") && <p className="composer-fine muted small">{t("settings.setup.cap.model")}: {notSetUpText(capabilityOf(readiness, "model"), admin)}</p>}
             <p className="composer-fine muted small" title={t(privacyKey(queryMode))}>{t(`${privacyKey(queryMode)}Short`)}</p>
