@@ -46,7 +46,7 @@ LIMIT 3
   - 边界既不是数字也不是日期时，直接拒绝。数据里读不成数字或日期的值不算符合，并在结果里单独数出来，附上几个例子。
 - 和今天比：`o.承诺日期 < today`、`BETWEEN '2026-01-01' AND today`。`today` 不加引号，只能和日期属性比，在查询运行的时候按服务所在的时区换成那一天，回答里的 `today` 写着用的是哪一天和哪个时区。只认不加引号的这个词：加引号的 `'today'`、参数给的 `'today'`、和数字比的 `today` 都是普通文字，和以前一样拒绝；问答里模型写的结构化查询也只认日期属性范围边界上正好写成 `"today"` 的值（`"Today "` 不算）。看板的查询不认 `today`。没有别的相对时间写法：`yesterday`、本周、上个月都不认，会拒绝。
 - 按月、按年：`SELECT month(o.下单日期), sum(o.金额) … GROUP BY month(o.下单日期)`，`year()` 同理。没有日期或读不成日期的对象算在“没有可分的值”里。
-- `ORDER BY` 按算出来的那个数排（`DESC` 从高到低，`ASC` 从低到高），`LIMIT n` 只留前 n 组。
+- 没有关联对象的起点对象（沿关系走的查询）：最后写 `LINKS INNER`，只留有关联对象的起点对象；写 `LINKS KEPT`，全部留下，回答里数出没有关联的有几个（`answer.links`：`mode`、`kept_without_link`、`left_out`）。链到提问人看不到的对象，算没有关联。都不写，什么都不变：回答和原来一样，没有 `links`。没有沿关系走的查询写它会被拒绝。结构化查询里写 `links: "inner" | "kept"`；按步骤提问并带 `links: "question"` 时，模型可以在某一步里写它（提示词版本加 `+link_choice.v1`）；对象浏览的图，按关联对象的属性分组时，在图的设置里带 `links`。
 - `$名字` 是参数，调用时用 `params` 传值。参数只能当值用，不会被当成查询文字：在看板上输入 `KH001' OR '1'='1`，查的就是编号为这串字的客户，结果是没有数据；把值直接拼进 SQL 字符串的模板会因此数出全部 160 张订单。
 - `SELECT count(c) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消'` 数的是有已取消订单的客户。
 
@@ -115,7 +115,7 @@ SELECT ONE m FROM (m:处置措施) WHERE m.措施编号 = 'M-17'
 `src/ontology_poc_generator/ontopoc_query.py` 只依赖 Python 标准库。它的输入是一份目录（类型 → 属性，关系 → 两端），输出是一个结构化查询。有测试保证它不引用 OntoPoc 的其他模块，以后要单独拿出去，复制这一个文件就够了。
 
 ```
-query     := SELECT item {, item} FROM chain {, chain} [WHERE cond {AND cond}] [GROUP BY group {, group}] [ORDER BY target [ASC|DESC]] [LIMIT n]
+query     := SELECT item {, item} FROM chain {, chain} [WHERE cond {AND cond}] [GROUP BY group {, group}] [ORDER BY target [ASC|DESC]] [LIMIT n] [LINKS INNER|KEPT]
            | SELECT GRAPH FROM chain {, chain} [WHERE cond {AND cond}] [LIMIT n]
            | SELECT LIST var [{, var.property}] FROM node [WHERE cond {AND cond}] [LIMIT n]
            | SELECT ONE var FROM node WHERE ref = value {AND ref = value}

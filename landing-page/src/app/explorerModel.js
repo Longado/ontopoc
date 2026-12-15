@@ -48,10 +48,24 @@ export function chartMissing({ kind, group, measure, fn }) {
   return "";
 }
 
-export const chartSpec = ({ kind, group, measure, fn, bins, top, order }) => ({ kind, group: group || null, measure: measure || null, fn: fn || "count", bins: bins ?? 10, top: top ? Number(top) : null, order: order || null });
+/** What a group through a relation does with the objects that have no linked object: the two treatments the chart control offers (6.1). */
+export const linkChoiceOptions = () => [pair("inner", "objects.links.innerButton"), pair("kept", "objects.links.keptButton")];
+
+export const chartSpec = ({ kind, group, measure, fn, bins, top, order, links }) => ({
+  kind, group: group || null, measure: measure || null, fn: fn || "count", bins: bins ?? 10, top: top ? Number(top) : null, order: order || null,
+  ...(links && typeof group === "string" && group.startsWith("via:") ? { links } : {}),   // the choice is said only for a group through a relation, and only when made
+});
 
 export const GROUP_TOPS = [["", "all"], ["5", "5"], ["10", "10"], ["20", "20"]].map(([v, k]) => pair(v, `objects.top.${k}`));
 export const GROUP_ORDERS = [["", "default"], ["desc", "desc"], ["asc", "asc"]].map(([v, k]) => pair(v, `objects.order.${k}`));
+
+/** The sentence about the objects a group through a relation had no linked object for, when the choice was made: left out, or kept as a group of their own. */
+export function linkLines(result) {
+  const l = result.links;
+  if (!l) return [];
+  const count = l.mode === "inner" ? l.left_out : l.kept_without_link;
+  return [t(l.mode === "inner" ? "objects.links.inner" : "objects.links.kept", { count, through: l.through })];
+}
 
 /** The sentences under a bar, a pie or a statistics table about what it did not draw: the groups past the cap or the top N, and the rows whose key has no match on the other end of the relation the group goes through. */
 export function leftOutLines(result) {
@@ -67,7 +81,7 @@ export function leftOutLines(result) {
     const named = (result.unplaced ?? []).slice(0, 5);
     lines.push(t("objects.left.unplaced", { list: joinList(named.map(one)), more: result.unplaced_groups > named.length ? t("objects.left.unplacedMore", { count: result.unplaced_groups }) : "", through: result.unplaced_through }));
   }
-  return lines;
+  return [...lines, ...linkLines(result)];
 }
 
 /** 1234.5 -> "1,234.5"; at most two decimals; nothing -> "—". */

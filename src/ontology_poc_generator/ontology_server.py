@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path, PurePosixPath
@@ -69,7 +70,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -132,6 +133,7 @@ PROFILES = '/api/workspace/profiles'   # agent profiles (agent_profiles): read, 
 AGENT_REQUESTS = '/api/workspace/agent-requests'   # agents' action requests and the log of every call (agent_requests)
 MCP_SERVERS = '/api/workspace/mcp-servers'   # outside MCP servers (outside_mcp): list and read; register, change, delete, test (an admin at the page)
 OUTSIDE_CALLS = '/api/workspace/outside-calls'   # the log of outside tool calls (outside_mcp)
+MODEL = '/api/workspace/model'   # the Model page (model_page): an admin's, never a token's
 AUDIT = '/api/workspace/audit'   # the workspace log, its CSV export and its chain check (audit_log)
 PROFILE_LINKS = '/api/workspace/profile-links'   # agent links (profile_links): list, publish or extend, revoke
 CHANGE_WALK = '/api/workspace/change-walk'   # a requirement document's new version, clause by clause (change_walk): the walk, its history, a preview
@@ -186,9 +188,10 @@ def interrupted() -> str:
 def prices_from_env() -> tuple[float | None, float | None]:
     """What a million tokens in and out cost on the model the service uses, when the operator says (EIP_MODEL_PRICE_IN, EIP_MODEL_PRICE_OUT); the service does not guess a price."""
     try:
-        return float(os.environ['EIP_MODEL_PRICE_IN']), float(os.environ['EIP_MODEL_PRICE_OUT'])
+        found = float(os.environ['EIP_MODEL_PRICE_IN']), float(os.environ['EIP_MODEL_PRICE_OUT'])
     except (KeyError, ValueError):
         return None, None
+    return found if all(math.isfinite(p) and p >= 0 for p in found) else (None, None)   # nan, inf and a negative price count as none
 
 
 def gateway_from_env(model_name: str | None = None):
@@ -265,9 +268,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)   # the data holds password hashes, every prompt sent to the model and the people's names
     close_to_others(output_dir)   # a folder made before this was a rule may be open to every account on the machine
     running = code_fingerprint(code_dir)
+    prices = prices_from_env()
     if gateway is not None:   # every model call, from any agent, leaves one line beside the runs
-        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl')
-    llm = LlmService(gateway, *prices_from_env())   # the model's part of a pipeline: the one the questions use
+        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices)
+    llm = LlmService(gateway, *prices)   # the model's part of a pipeline: the one the questions use
     pipeline_python.set_server_off(tr('公开演示站不运行 Python 步骤', 'the public demo never runs Python steps') if demo else None)
     if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
         with closing(open_workspace(output_dir / 'workspace.sqlite')) as start_conn:
@@ -2188,6 +2192,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def model_route(self):
+            """GET /api/workspace/model: the model page (model_page.snapshot), for an admin at the page. A token, even an admin's, is refused: the page is for
+            a person. It reads the gateway's call log and writes nothing, not even an audit line."""
+            if self.user.get('token_id') is not None:
+                self.reply(403, {'error': tr('模型页只给管理员在页面上看。', 'The model page is for an admin signed in at the page.')})
+                return
+            self.reply(200, model_page.snapshot(gateway))
+
         def audit_route(self):
             """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
             CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
@@ -2672,6 +2684,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             try:
                 if payload.get('writes', 'json') not in ASK_WRITES:   # said before the budget is spent on a question that would not be asked
                     raise QaRefused(ASK_WRITES_REFUSED())
+                if payload.get('links') not in (None, 'question'):
+                    raise QaRefused(tr('links 只能是 question：让问题自己决定要不要只算有关联对象的', 'links can only be question: let the question choose whether to count only objects with a link'))
                 profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
                 link = payload.get('link')   # or an agent link's token (profile_links): the profile it shares, for a person it names
                 conn = open_workspace(output_dir / 'workspace.sqlite')
@@ -2691,7 +2705,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     calls = calls_here()
                     try:
                         body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'))
+                                             profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'))
                     except QaRefused as exc:
                         if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
                             ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
@@ -3086,6 +3100,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path in (AUDIT, AUDIT + '/export', AUDIT + '/verify'):
                 self.audit_route()
+                return
+            if urlsplit(self.path).path == MODEL:
+                self.model_route()
                 return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')

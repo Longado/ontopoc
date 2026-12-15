@@ -38,6 +38,7 @@ export default {
   "settings": "工作区",
   "users": "用户",
   "permissions": "权限",
+  "model": "模型",
   "account": "我的账号",
   "tab.fields": "字段",
   "tab.preview": "预览",

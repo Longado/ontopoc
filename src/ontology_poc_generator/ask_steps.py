@@ -53,6 +53,15 @@ from ontology_poc_generator import workspace_questions as wq
 
 STEPS_PROMPT_VERSION = 'workspace_query_text.v3'
 FOLLOW_UP_TURNS = 3
+LINKS_VERSION = 'link_choice.v1'
+LINKS_PROMPT = '''
+
+LINKS (optional, the last line of a step's query). When a step walks a relation to another type (a GROUP BY on a property of the other type, or a count of the
+objects reached from filtered ones), the question may say what to do with the start objects that have no linked object. Write LINKS INNER when the question
+asks only for objects that have one ("only customers with orders", "leave out orders with no customer"). Write LINKS KEPT when the question wants every start
+object counted, those with no link included, and the number of those told ("including customers who never ordered", "how many have none"). Write neither
+when the question says nothing about it: nothing changes. The answer says which treatment ran and how many objects had no link. Never write LINKS in a step
+that walks no relation.'''
 MAX_CALLS = 3   # model calls one question may make in all (docs/AGENTS.md): the plan, one repair, the re-plan
 REPLAN_VERSION = 'replan.v1'
 REPLANNABLE = ('empty_step', 'not_in_data')   # the stops a re-plan is asked for: a step that found nothing, a filter value that is not in the data
@@ -599,17 +608,17 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
             **({'count': _count(result)} if _count(result) is not None else {}), **({'answer': summary} if summary and not final else {}), 'ms': ms}
 
 
-def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None) -> dict:
+def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None, links: bool = False) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
     the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was.
     A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
     for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
     then carries `outside` (outside_mcp.attach). `thread` (ask_threads): a shared thread this ask continues; its earlier turns are carried under this person's access
-    (ask_threads.earlier) in place of a conversation's."""
+    (ask_threads.earlier) in place of a conversation's. `links`: the question may choose how start objects with no linked object are treated (LINKS_PROMPT, after every other block, +link_choice.v1); not set, the prompt is exactly what it was."""
     from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
     box = {}
-    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread)
+    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread, links)
     result = outside_mcp.attach(result, box.get('outside'))
     shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
     if 'carried_turns' in box:   # a thread's ask: which other people's turns it carried into the prompt, for workspace_questions.ask to keep with it and not send back
@@ -617,7 +626,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     return {**result, 'follow_ups': shown} if shown else result
 
 
-def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None) -> dict:
+def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None, links: bool = False) -> dict:
     with wq._heavy(user):   # given back before the model is asked
         parts = wq._inputs(conn, sc, question)
         catalog, definitions = wq._catalog_for_model(conn, sc, parts)
@@ -645,6 +654,8 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         system, version = system + remembered, f'{version}+{memory_items.PROMPT_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
+    if links:   # the question may choose how an object with no link is treated: after everything else the prompt has
+        system, version = system + LINKS_PROMPT, f'{version}+{LINKS_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}
     said = {'writes': 'steps', **({'conversation': conversation} if conversation else {}),   # the asker's own earlier turns that were not carried, and why; never how many
             **({'carried': {'dropped': dropped}} if dropped else {})}                         # were: that depends on other people's turns and on what is kept from the reader (D-2)

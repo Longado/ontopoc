@@ -1379,7 +1379,7 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     wanted = query['lookup']
     if not isinstance(wanted, dict) or sorted(map(str, wanted)) != sorted(key) or any(isinstance(v, (bool, list, dict)) or v is None for v in wanted.values()):
         return {'status': 'query_limit', 'reason': tr(f'按主键找一个{name}，要写出它的主键：{"、".join(key)}，每列一个值', f'To find one {name} by its key, give its key: {", ".join(key)}, one value each')}
-    if any(query.get(k) not in (None, '', [], {}) for k in ('where', 'via', 'group_by', 'share', 'measure', 'top', 'order', 'list')):
+    if any(query.get(k) not in (None, '', [], {}) for k in ('where', 'via', 'group_by', 'share', 'measure', 'top', 'order', 'list', 'links')):
         return {'status': 'query_limit', 'reason': tr('按主键找一个对象时只写主键，不写别的条件；要按条件列出对象，用列表', 'A lookup by key gives only the key and no other condition; to list the objects that meet conditions, ask for a list')}
     in_views = {v['name'] for v in views}
     if any(u['direction'] in ('include', 'exclude') and u['id'] not in in_views for u in clean_used(used)):   # a meaning (or a view not applied) the question selects rows by: a lookup cannot apply it, and does not drop it either
@@ -2078,7 +2078,7 @@ def _hidden_read(conn, sc: dict, result: dict) -> dict:
     return {k: sorted(sc['types'][k]['hidden']) for k in _rows_read(conn, sc, result)}
 
 
-def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None, thread=None) -> dict:
+def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = True, conversation=None, profile=None, test=None, link=None, thread=None, links=None) -> dict:
     """Answer one question from what this person may see and what is confirmed, keep it with the definitions and dataset versions it used, and return it.
     QaRefused (503 without a model, 502 when it failed) when no answer could be worked out at all; a refusal to answer is an answer, saved like the rest.
     `writes`: what the model writes, the JSON query ('json', the default) or OntoPoc Query text ('query'). `keep=False`: the same answer, not kept as one of
@@ -2088,7 +2088,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
     scope cut to it; `test`: in the test chat of one not confirmed yet. Not given, `writes` is 'json', or what the profile's skills say. `link` (an agent link's
     token, profile_links): asked through the confirmed profile it shares, by a person it names; the answer is kept only if the link still holds then, with a
     record of the use. `thread` (ask_threads): 'new' to start a shared thread with this ask, or a thread's id to continue it; asked in steps, the thread's earlier
-    turns carried under this person's access, the answer kept as its next turn and returned with `thread: {id, turn}`. Not given: as before, in no thread."""
+    turns carried under this person's access, the answer kept as its next turn and returned with `thread: {id, turn}`. Not given: as before, in no thread. `links` ('question'): asked in steps, the question may choose how start objects with no linked object are treated (ask_steps.LINKS_PROMPT)."""
     chosen = through = None
     if thread is not None:
         from ontology_poc_generator import ask_threads   # it reads this module
@@ -2148,7 +2148,7 @@ def ask(conn, gateway, user: dict | None, question, writes=None, keep: bool = Tr
         if writes == 'query':
             result = _answered_in_text(conn, gateway, user, question, sc)
         elif writes == 'steps':
-            result = ask_steps.answer(conn, gateway, user, question, sc, conversation, profile=chosen, thread=thread if isinstance(thread, int) else None)
+            result = ask_steps.answer(conn, gateway, user, question, sc, conversation, profile=chosen, thread=thread if isinstance(thread, int) else None, links=links == 'question')
         else:
             result = _answered(conn, gateway, user, question, sc, actions, profile=chosen)
             ran = result.pop('ran', None)   # with ROW_ANSWERS: the query that was run (a list or lookup let be beside a number is not in it), not what the model wrote

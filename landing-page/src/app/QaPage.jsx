@@ -908,7 +908,7 @@ export function QaPage({ route }) {
     try {
       const chosenProfile = profiles.data?.some((p) => p.id === profile) ? profile : undefined;
       const inThread = team || open;
-      const saved = await askQuestion(q, inThread ? threadPayload(q, open?.id, chosenProfile) : askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: chosenProfile }));
+      const saved = await askQuestion(q, inThread ? threadPayload(q, open?.id, chosenProfile) : askPayload(q, { steps: inSteps, conversation: inSteps ? conversationId(window.sessionStorage, who) : undefined, profile: chosenProfile, links: true }));
       if (saved.thread) { setOpen((o) => o ?? { id: saved.thread.id, question: q, mayDelete: true }); setTeam(false); reloadThreads(); }
       own.current.add(saved.id);
       finish(turn, { status: "done", record: saved });

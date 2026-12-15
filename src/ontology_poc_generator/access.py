@@ -110,6 +110,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
     ('GET', r'/api/workspace/audit(/export)?', 'viewer', None),   # the workspace log: every line to an admin, a builder the elements they may open and their own, a viewer their own, a token its own; the export is the same lines as CSV (audit_log)
     ('GET', r'/api/workspace/audit/verify', 'admin', None),   # the chain check over every line of the log (audit_log.verify)
+    ('GET', r'/api/workspace/model', 'admin', None),   # the Model page: the model each place uses, the service state, the limits, the recent calls; an admin at the page (a token is refused by the handler), never a key (model_page)
     ('GET', r'/api/workspace/outside-calls', 'viewer', None),   # the log of outside tool calls: every line for a builder at the page (inputs of others' only to one no rule limits), a token's own, a viewer's own (outside_mcp)
     ('POST', r'/api/workspace/profiles/skills(/delete)?', 'builder', 'edit_profiles'),   # a SKILL.md folder imported onto a profile, replaced or deleted: an edit of it, by a person at the page (skill_import; SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/profile-links', 'viewer', None),   # agent links: the ones that name the reader; for a builder every link, its readers and uses, never a secret (profile_links)

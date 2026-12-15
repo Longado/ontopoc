@@ -13,6 +13,14 @@ const countText = (n, unit) => t("ask.count", { n: count(n), unit });
 
 /** An answer from the engine (a count, a share, a total, or groups) as what the card shows: {big, note, table: {head, rows, total} | null}. */
 export function answerView(record) {
+  const view = answerBody(record);
+  const l = record.answer?.links;
+  if (!view || !l) return view;
+  const said = l.mode === "inner" ? t("ask.links.inner", { count: l.left_out }) : t("ask.links.kept", { count: l.kept_without_link });   // which treatment ran, and how many had no link
+  return { ...view, note: view.note ? `${view.note}. ${said}` : said };
+}
+
+function answerBody(record) {
   const a = record.answer;
   if (!a) return record.status === "no_data" ? { big: t("ask.noData"), note: record.reason ?? "", table: null } : null;   // a query that found nothing has no answer, only why
   const unit = a.relation_gap?.many ?? record.types?.[0]?.name ?? "";

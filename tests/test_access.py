@@ -578,6 +578,7 @@ NEW_ROUTES = {
     ('GET', r'/api/v1/openapi\.json'): ('viewer', 'builder', 'admin'),
     ('GET', r'/api/workspace/audit(/export)?'): ('viewer', 'builder', 'admin'),   # the workspace log, each reader's own share of it (audit_log)
     ('GET', r'/api/workspace/audit/verify'): ('admin',),   # the chain check reads every line
+    ('GET', r'/api/workspace/model'): ('admin',),   # the Model page (model_page): the model, the service state, the limits and the recent calls; never a key
     ('POST', r'/api/workspace/actions/batch(/(decide|withdraw|undo))?'): ('builder', 'admin'),   # one action over an object set (action_batches)
     ('POST', r'/api/workspace/actions/notify/(preview|test|resend)'): ('builder', 'admin'),   # a notice's text for one object, a test send to oneself, an e-mail sent again (notices)
 }

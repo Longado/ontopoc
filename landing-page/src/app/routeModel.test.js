@@ -42,7 +42,7 @@ test("the account page and the users page have addresses; nothing hangs off them
   assert.deepEqual(parseRoute("#/users/1"), { page: "notfound" });
   assert.equal(navKeyOf({ page: "account" }), null);
   assert.equal(navKeyOf({ page: "users" }), "users");
-  assert.deepEqual(ADMIN_NAV.flatMap((g) => g.items.map((i) => [g.label, i.label, i.built])), [["设置", "工作区", true], ["设置", "用户", true], ["设置", "权限", true]]);
+  assert.deepEqual(ADMIN_NAV.flatMap((g) => g.items.map((i) => [g.label, i.label, i.built])), [["设置", "工作区", true], ["设置", "用户", true], ["设置", "权限", true], ["设置", "模型", true]]);
 });
 
 test("hrefFor is the inverse of parseRoute", () => {
@@ -93,7 +93,7 @@ test("a viewer sees the main line and the definitions they may read, a builder t
   assert.deepEqual(names({ role: "viewer" }), [[null, ["首页", "助手", "看板", "应用页面", "关注", "定时推送", "报告", "记忆", "审计日志"]], ["定义", ["对象类型", "关系", "血缘"]], ["数据", ["数据集", "文档"]]]);   // read-only pages the service serves a viewer; 数据集 stays, as it shipped for viewers; 文档: the confirmed documents a viewer may read
   assert.deepEqual(names({ role: "builder" }).map((g) => g[0]), [null, "定义", "数据", "智能体"]);
   assert.deepEqual(names({ role: "admin" }).map((g) => g[0]), [null, "定义", "数据", "智能体", "设置"]);
-  assert.deepEqual(names({ role: "admin" })[4][1], ["工作区", "用户", "权限"]);
+  assert.deepEqual(names({ role: "admin" })[4][1], ["工作区", "用户", "权限", "模型"]);
   assert.deepEqual(names({ role: "builder" })[1][1], ["待确认", "要回答的问题", "用例核对", "待裁定的问题", "对象类型", "关系", "血缘"]);   // the queue first, then the questions the definitions must answer and the case check; 血缘 says why a definition went back, so it lives here
   assert.deepEqual(names({ role: "builder" })[2][1], ["数据集", "文档", "数据源", "管道", "调度"]);   // no 任务: the page stays at its address
   assert.deepEqual(navFor(null).map((g) => g.label ?? null), [null]);
@@ -184,7 +184,7 @@ test("the screen that confirms what one dataset version moved has an address und
 
 const ADDRESSES = ["#/home", "#/memory", "#/reports", "#/reports/3", "#/qa", "#/qa/3", "#/datasets", "#/datasets/x", "#/tasks", "#/notices", "#/types", "#/types/new", "#/types/x/edit", "#/types/x/props", "#/types/x/objects/2",
   "#/relations", "#/relations/new", "#/relations/x", "#/relations/x/edit", "#/lineage", "#/confirm", "#/confirm/group/x/2", "#/pipelines", "#/pipelines/new",
-  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/pages", "#/pages/new", "#/pages/3", "#/pages/3/edit", "#/agents", "#/profiles", "#/skills", "#/skills/x", "#/functions", "#/functions/x", "#/mcp-servers", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/scheduled", "#/scheduled/4", "#/scheduled/new/question/12", "#/scheduled/new/board/3", "#/agent-link/3.abc", "#/audit"];
+  "#/pipelines/x", "#/sources", "#/sources/x", "#/schedules", "#/permissions", "#/model", "#/account", "#/users", "#/settings", "#/boards", "#/boards/new", "#/boards/3", "#/boards/3/edit", "#/pages", "#/pages/new", "#/pages/3", "#/pages/3/edit", "#/agents", "#/profiles", "#/skills", "#/skills/x", "#/functions", "#/functions/x", "#/mcp-servers", "#/needed", "#/cases", "#/questions", "#/documents", "#/documents/document%3Aabc", "#/watches", "#/watches/3", "#/scheduled", "#/scheduled/4", "#/scheduled/new/question/12", "#/scheduled/new/board/3", "#/agent-link/3.abc", "#/audit"];
 
 test("every page an address can open has one entry in the page table, and the table has no page no address opens", () => {
   const opened = new Set(ADDRESSES.map((a) => parseRoute(a).page));
@@ -362,4 +362,16 @@ test("the schedule drawer follows the route: open for a make route, closed for t
   assert.equal(scheduleDrawerFor({ page: "scheduled" }), null);
   assert.equal(scheduleDrawerFor({ page: "scheduled", id: 4 }), null);
   assert.equal(scheduleDrawerFor(undefined), null);
+});
+
+test("the model page is an admin's: it has an address, a nav item and a role in the table", () => {
+  const viewer = { role: "viewer" }, builder = { role: "builder" }, admin = { role: "admin" };
+  assert.deepEqual(parseRoute("#/model"), { page: "model" });
+  assert.deepEqual(parseRoute("#/model/x"), { page: "notfound" });
+  assert.deepEqual(parseRoute(hrefFor({ page: "model" })), { page: "model" });
+  assert.equal(navKeyOf({ page: "model" }), "model");
+  assert.deepEqual([mayOpen("model", viewer), mayOpen("model", builder), mayOpen("model", admin)], [false, false, true]);
+  const offered = (user) => navFor(user).flatMap((g) => g.items.map((i) => i.key));
+  assert.ok(offered(admin).includes("model"));
+  assert.ok(!offered(builder).includes("model") && !offered(viewer).includes("model"));
 });

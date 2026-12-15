@@ -93,6 +93,8 @@ import enRights from "./en/rights.js"; // areas
 import zhRights from "./zh/rights.js"; // areas
 import enAudit from "./en/audit.js"; // areas
 import zhAudit from "./zh/audit.js"; // areas
+import enModel from "./en/model.js"; // areas
+import zhModel from "./zh/model.js"; // areas
 
 /** The dictionaries: AREAS[locale][area] is a flat { key: text } object. */
 export const AREAS = {
@@ -116,8 +118,8 @@ Object.assign(AREAS.en, { functions: enFunctions }); // areas
 Object.assign(AREAS.zh, { functions: zhFunctions }); // areas
 Object.assign(AREAS.en, { skills: enSkills }); // areas
 Object.assign(AREAS.zh, { skills: zhSkills }); // areas
-Object.assign(AREAS.en, { memory: enMemory }); // areas
-Object.assign(AREAS.zh, { memory: zhMemory }); // areas
+Object.assign(AREAS.en, { memory: enMemory, model: enModel }); // areas
+Object.assign(AREAS.zh, { memory: zhMemory, model: zhModel }); // areas
 const STORAGE_KEY = "ontopoc.locale";
 const INTL = { en: "en-US", zh: "zh-CN" };
 const dev = () => Boolean(import.meta.env?.DEV);

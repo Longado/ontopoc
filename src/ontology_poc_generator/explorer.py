@@ -54,6 +54,7 @@ ADDITIVE = ('count', 'sum')   # what a pie may show: shares of a whole
 MAX_FILTERS, MAX_GROUPS, MAX_BINS, OPTION_LIMIT, RELATED_SHOWN = 8, 30, 50, 20, 5
 NAMED_LEFT_OUT = 10   # the groups a chart did not draw that a result names (their number is always given)
 ORDERS = TrMap({'desc': ('从大到小', 'Largest first'), 'asc': ('从小到大', 'Smallest first')})
+LINK_CHOICES = ('inner', 'kept')   # a group through a relation: the objects with no linked object are left out and counted (inner), or kept as a group of their own (kept)
 VIA = 'via:'   # a group key "via:<relation>:<column>": a property of the type on the one end of a many-to-one relation, reached through it
 def empty_group() -> str:
     return tr('（空）', '(empty)')
@@ -841,6 +842,12 @@ def normalize_chart(raw) -> dict:
     for name in ('group', 'measure'):
         if out[name] is not None and not isinstance(out[name], str):
             raise TypeRefused(tr(f'{name} 要写字段的名字', f'{name} needs a field name'))
+    if raw.get('links') is not None:   # a group through a relation: what to do with the objects that have no linked object (said only when chosen)
+        if raw['links'] not in LINK_CHOICES:
+            raise TypeRefused(tr('“没有关联对象的”只能选 inner（不算）或 kept（算进来并单独数出）', 'Objects with no linked object can be left out (inner) or kept and counted (kept)'))
+        if not (isinstance(out['group'], str) and out['group'].startswith(VIA)):
+            raise TypeRefused(tr('只有按关联对象的属性分组时，才能选怎样处理没有关联对象的', 'How objects with no linked object are treated can be chosen only for a group taken through a relation'))
+        out['links'] = raw['links']
     if not isinstance(out['fn'], str) or out['fn'] not in AGGREGATIONS:
         raise TypeRefused(tr(f'统计方式要是 {tr("、", ", ").join(AGGREGATIONS)} 之一', f'The statistic must be one of: {", ".join(AGGREGATIONS)}'))
     if not isinstance(out['bins'], int) or isinstance(out['bins'], bool) or not 2 <= out['bins'] <= MAX_BINS:
@@ -1061,6 +1068,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
         return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure], user), user), **_histogram(texts, chart['bins'])}
     finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure], user), measure, doubled, by_group, drawn, user)
     other = None   # the rows a group through a relation does not place
+    links = chart.get('links')
     if rows is not None:
         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
         if unplaced is not None:
@@ -1071,8 +1079,20 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
         if reached is not None:
             other, left_out = conn, _stored(sel, None, measure, reached, placed=False)
     try:
-        if reached is not None:
+        no_link = None
+        if reached is not None and links is None:
             out = {**out, **_unplaced(other, left_out, reached, measure, chart)}
+        elif reached is not None:   # the choice was made: the objects with no linked object are left out (inner) or are a group of their own (kept), counted either way
+            no_link = _no_link(other, left_out, measure, chart)
+            n = no_link['rows'] if no_link else 0
+            out = {**out, 'rows': total - n if links == 'inner' else total, 'links': {'mode': links, 'kept_without_link': n if links == 'kept' else 0, 'left_out': n if links == 'inner' else 0, 'through': reached['other_name']}}
+            if links == 'kept' and kind == 'number':   # one value over every object
+                if db is not conn:
+                    db.close()
+                if rows is not None:
+                    db, source = _memory(_pairs([*placed, *unplaced], None, measure)), ('SELECT g, m FROM t', [])
+                else:
+                    db, source = conn, _stored(sel, None, measure)
         if kind == 'number':
             sql, params, _ = _aggregate_sql(chart['fn'], {'name': 'm', 'type': measure['type']} if measure else None)
             value = db.execute(f'SELECT {sql} FROM ({source[0]})', [*params, *source[1]]).fetchone()[0]
@@ -1085,18 +1105,31 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
             found = [{'key': r[0], 'rows': r[1], 'values': list(r[2:]), 'value': r[1]} for r in db.execute(f'SELECT g, COUNT(*), {parts} FROM ({source[0]}) GROUP BY g', [*params, *source[1]])]
             for item in found:
                 item['label'] = _group_label(group, item['key'], meaning) if group else tr('全部', 'All')
+            if links == 'kept' and no_link:
+                stat = other.execute(f'SELECT COUNT(*), {parts} FROM ({left_out[0]})', [*params, *left_out[1]]).fetchone()
+                found.append({'key': None, 'rows': stat[0], 'values': list(stat[1:]), 'value': stat[0], 'label': no_link['label'], 'no_link': True})
             shown, left = _arranged(group, found, chart) if group else (found, [])
             for item in shown:
                 item.pop('value', None)
             return finish({'columns': [{'fn': fn, 'name': name} for fn, name in STAT_COLUMNS.items()], 'table': shown, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left),
                            'hidden_groups': _named(left, False)}, shown)
-        items, left = _arranged(group, _grouped(db, source, group, measure, chart['fn'], meaning), chart)
+        found = _grouped(db, source, group, measure, chart['fn'], meaning)
+        if links == 'kept' and no_link:
+            found.append(no_link)
+        items, left = _arranged(group, found, chart)
         if kind == 'pie' and any(isinstance(i['value'], (int, float)) and i['value'] < 0 for i in items):
             raise TypeRefused(tr('这一列有负数，不能画成饼图（份额不能是负的）', 'This column has negative numbers and cannot be drawn as a pie chart (a share cannot be negative)'))
         return finish({'groups': items, 'groups_hidden': len(left), 'rows_hidden': sum(i['rows'] for i in left), 'hidden_groups': _named(left, measure is not None)}, items)
     finally:
         for made in {db, other} - {conn, None}:
             made.close()
+
+
+def _no_link(db, source: tuple[str, list], measure: dict | None, chart: dict) -> dict | None:
+    """The objects a group through a relation could not place, as one group (rows, and the aggregation over them), or None when every object was placed."""
+    sql, params, _ = _aggregate_sql(chart['fn'], {'name': 'm', 'type': measure['type']} if measure else None)
+    value, rows = db.execute(f'SELECT {sql}, COUNT(*) FROM ({source[0]})', [*params, *source[1]]).fetchone()
+    return {'key': None, 'value': value, 'rows': rows, 'label': tr('（没有关联对象）', '(no linked object)'), 'no_link': True} if rows else None
 
 
 # --- a group reached through a relation --------------------------------------------------------------------------------------------------------------------

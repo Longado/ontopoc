@@ -709,7 +709,7 @@ class Rows:
                       merged=evidence, merged_total=len(merged), overlap=overlap)
 
     def _run(self, ctx: dict):
-        from ontology_poc_generator.ontology_questions import _identity_fields, _labels, _path_text, condition_normalizer, range_text, shown_groups_of
+        from ontology_poc_generator.ontology_questions import _identity_fields, _labels, _path_text, condition_normalizer, link_no_data, link_note, link_path, range_text, shown_groups_of, walked_paths
         types, relations, label, start, where = ctx['types'], ctx['relations'], ctx['label'], ctx['start'], ctx['where']
         measure, share, dims, query, meanings, bundle = ctx['measure'], ctx['share'], ctx['dims'], ctx['query'], ctx['meanings'], ctx['bundle']
         cumulative = ctx['cumulative']
@@ -808,6 +808,14 @@ class Rows:
         keys_sql = ', '.join(f's.k{i}' for i in range(nkeys))
         held = lambda n: ' AND '.join(_kept(w, i) for i, w in enumerate(where[:n])) or '1'
         all_held = held(len(where))
+        chosen = query.get('links')   # how the start objects with no linked object are treated (ontology_questions.link_note), or None
+        walks = walked_paths(query) if chosen else []
+        if walks and far is not None:
+            raise _NotHere('a choice of links across a many-to-many relation')
+        linked = ' AND '.join(f'{tree[w]["alias"]}.k0 IS NOT NULL' for w in walks) if walks else None   # the walk found an object (a row this reader may not read is not one)
+        filtered = all_held   # the objects the filters leave, links or not
+        if chosen == 'inner' and linked:
+            all_held = f'{all_held} AND {linked}'
 
         # one pass over the start rows: how many objects each filter left, how many values it could not read, the measure's values of the objects each
         # filter removed and of the objects left (in the order of the rows: a sum is added up in that order), the share, the objects walked to
@@ -826,7 +834,10 @@ class Rows:
             parts = [f'{walked["alias"]}.k{i}' for i in range(len(walked['type']['keys']))]
             distinct = parts[0] if len(parts) == 1 else f'json_array({", ".join(parts)})'
             select.append(f'COUNT(DISTINCT CASE WHEN {all_held} AND {parts[0]} IS NOT NULL THEN {distinct} END)')
+        if linked:
+            select.append(f'COALESCE(SUM({filtered} AND {linked}), 0)')
         got = list(one(', '.join(select), once=True))
+        linked_n = got.pop() if linked else None
         everyone, afters = got[0], got[1:1 + len(where)]
         got = got[1 + len(where):]
         odd_counts = dict(zip(ranged, got[:len(ranged)]))
@@ -835,6 +846,11 @@ class Rows:
         got = got[len(removing):]
         texts_left = got.pop(0) if measure else None   # the measure's values of the objects left, in row order
         starts = afters[-1] if where else everyone
+        linked_note = None
+        if linked:
+            linked_note = link_note(chosen, starts - linked_n)
+            if chosen == 'inner':
+                starts = linked_n
 
         filters = []
         before = everyone
@@ -861,12 +877,18 @@ class Rows:
         filters = filters if everyone else []
 
         path, shown_share, best, lowest = _path_text(query, start, where, meanings, dims, ctx['top'], measure, share, label)
+        if linked_note:
+            path = link_path(path, linked_note)
 
         def proved(result: dict, elsewhere=(), merged=(), merged_total=0, overlap=None) -> dict:   # ontology_questions' pack, in its order
+            if linked_note and isinstance(result.get('answer'), dict):
+                result = {**result, 'answer': {**result['answer'], 'links': linked_note}}
             pack = {**({'filters': filters} if filters else {}), **({'overlap': overlap} if overlap else {}), **({'merged': merged} if merged else {}),
                     **({'merged_total': merged_total} if merged_total > len(merged) else {}), **({'found_elsewhere': elsewhere} if elsewhere else {})}
             return {**result, **({'evidence': pack} if pack else {})}
 
+        if not starts and linked_note and chosen == 'inner' and linked_note['left_out']:   # the filters left objects, and none of them has a linked object
+            return proved(link_no_data(path, linked_note))
         if not starts:
             lacking = [w['equals'] for i, w in enumerate(where)
                        if 'range' not in w and not w.get('not') and normalize_value(w['equals']) and not many('1', f'WHERE s.c{i} = 1 LIMIT 1')]

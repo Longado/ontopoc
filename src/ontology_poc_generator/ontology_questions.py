@@ -31,7 +31,32 @@ def shown_groups_of(best) -> int | None:
     """How many of the ranked groups an answer shows: `top` and at most MAX_GROUPS; every one (None) while EVERY_GROUP is set in this context."""
     return None if EVERY_GROUP.get() else min(best or MAX_GROUPS, MAX_GROUPS)
 MAX_MERGED = 20             # groups named in `evidence`: a pointer to where to look, not the full list
-QUERY_KEYS = {'start', 'where', 'via', 'group_by', 'share', 'measure', 'top', 'order'}
+QUERY_KEYS = {'start', 'where', 'via', 'group_by', 'share', 'measure', 'top', 'order', 'links'}
+LINK_CHOICES = ('inner', 'kept')   # a query that walks a relation: leave out the start objects with no linked object (inner), or keep and count them (kept); not said: as it always was
+
+
+def walked_paths(query: dict) -> list[tuple]:
+    """The relation walks a query takes, each once (a group's walk, or the top-level via when nothing is grouped): what `links` is about."""
+    group_by = query.get('group_by')
+    dims = [d for d in group_by if isinstance(d, dict)] if isinstance(group_by, list) else []
+    paths = [tuple(d.get('via') or ()) for d in dims] if dims else [tuple(query.get('via') or ())]   # a group_by written as text is read through the top-level via
+    return list(dict.fromkeys(p for p in paths if p))
+
+
+def link_note(chosen: str, without: int) -> dict:
+    """What an answer says of `links`: which treatment, how many start objects were kept with no linked object, how many were left out for it."""
+    return {'mode': chosen, 'kept_without_link': without if chosen == 'kept' else 0, 'left_out': without if chosen == 'inner' else 0}
+
+
+def link_path(path: str, note: dict) -> str:
+    """The path an answer shows, said with the treatment of start objects that have no linked object."""
+    if note['mode'] == 'inner':
+        return path + tr('；只算有关联对象的', '; only start objects with a linked object')
+    return path + tr('；没有关联对象的也算进来，并单独数出', '; start objects with no linked object are kept, and counted apart')
+
+
+def link_no_data(path: str, note: dict) -> dict:
+    return {'status': 'no_data', 'reason': tr('筛选之后的对象里，没有一个有关联的对象', 'None of the objects left by the filters has a linked object'), 'path': link_path(path, note), 'links': note}
 ROWS_IN_SQL = 'rows_in_sql'   # a bundle key: the workspace's reader of its rows in SQLite (query_sql.Rows), which run_query, categorical_values and the answer checks ask first
 ORDERS = ('largest', 'smallest')
 RANGES = {'more_than': '>', 'at_least': '>=', 'less_than': '<', 'at_most': '<='}   # a where condition on a number or a date (OntoPoc Query: >, >=, <, <=, BETWEEN)
@@ -329,6 +354,11 @@ def _shape_limit(query: dict) -> str | None:
     reason = next(filter(None, [*(_condition_limit(w, True) for w in query.get('where') or []), *([_condition_limit(query['share'])] if query.get('share') else [])]), None)
     if reason:
         return reason
+    if query.get('links') is not None:
+        if query['links'] not in LINK_CHOICES:
+            return tr('“关联对象”的处理只有 inner（只留有关联的）和 kept（都留下并数出）两种', 'The treatment of start objects with no linked object is inner (keep only those with one) or kept (keep all and count them)')
+        if not walked_paths(query):
+            return tr('这道题没有沿关系走到另一类对象，不能选“只留有关联对象的”', 'This question walks no relation to another type of object, so it cannot choose how those with no linked object are treated')
     top = query.get('top')
     if top is not None:
         if isinstance(top, bool) or not isinstance(top, int) or top < 1:
@@ -767,8 +797,12 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
 
     from_card = card_evidence(card, bundle, types[start], measure, where)
 
+    chosen, linked_note = query.get('links'), None   # how the start objects with no linked object are treated (set below, once the walks are known)
+
     def proved(result, merged=(), merged_total=0, elsewhere=(), overlap=None):
-        """The check pack rides beside the answer, never inside it: acceptance compares `answer` between runs."""
+        """The check pack rides beside the answer, never inside it: acceptance compares `answer` between runs. A treatment of links the question chose is said in the answer."""
+        if linked_note and isinstance(result.get('answer'), dict):
+            result = {**result, 'answer': {**result['answer'], 'links': linked_note}}
         pack = {**({'filters': filters} if filters else {}), **{k: v for k, v in notes.items() if v}, **({'overlap': overlap} if overlap else {}),
                 **({'merged': merged} if merged else {}), **({'merged_total': merged_total} if merged_total > len(merged) else {}),
                 **({'found_elsewhere': elsewhere} if elsewhere else {}), **({'card': from_card} if from_card else {}),
@@ -785,6 +819,17 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
         for key in via:
             frontier = {n for f in frontier for n in neighbours[key].get(f, ())}
         return frontier
+
+    if chosen:   # the start objects the walks reach nothing from: kept and counted, or left out
+        walks = walked_paths(query)
+        without = [i for i in starts if not all(reach(i, w) for w in walks)]
+        linked_note = link_note(chosen, len(without))
+        path = link_path(path, linked_note)
+        if chosen == 'inner':
+            left = set(without)
+            starts = [i for i in starts if i not in left]
+            if not starts:
+                return proved(link_no_data(path, linked_note))
 
     def measured(objects):
         read, skipped = [], 0
