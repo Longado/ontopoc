@@ -600,6 +600,9 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
             if twin:
                 dropped.append({'why': 'duplicate'})
                 continue
+            if _words_kept_from_some(conn, user, fresh, f'{entry["text"]} {entry["about"]}'):   # the edit's rule: words naming what the proposer sees and some of the audience cannot
+                dropped.append({'why': 'words'})
+                continue
             held = _conflicts(conn, fresh)
             other = held[0] if held else None
             ident = conn.execute('INSERT INTO memory_item(kind, about, text, by_model, about_by_model, state, version, proposer_id, proposer, proposed_at, editors_json, source_json, '
