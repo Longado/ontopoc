@@ -14,6 +14,12 @@ const outcomeText = (outcome) => (outcome ? t(`model.outcome.${["ok", "request",
 const agentName = (agent, fallback) => (AGENTS.includes(agent) ? t(`model.agent.${agent}`) : fallback || agent);
 const yesNo = (v) => t(v ? "model.yes" : "model.no");
 
+/** The body of a choice: the place and the model's name, or null for the default. Nothing else goes out. */
+export const choiceBody = (place, model) => ({ place, model: model || null });
+
+const placeOptions = (body, s) => (body?.models ?? []).length > 1
+  ? [{ value: "", label: t("model.choose.default", { model: s.model || DASH }) }, ...body.models.filter((m) => !m.default).map((m) => ({ value: m.name, label: m.group ? `${m.name} (${m.group})` : m.name }))] : [];
+
 /** What the page draws: {configured, facts: [[label, text]], lastText, places, limits, recent, totals}. */
 export function modelView(body) {
   const s = body?.service ?? {};
@@ -31,7 +37,8 @@ export function modelView(body) {
       [t("model.fact.lastOk"), when(s.last_ok?.at)],
     ],
     lastText,
-    places: (body?.places ?? []).map((p) => ({ agent: p.agent, name: agentName(p.agent, p.label), model: p.model || DASH, calls: p.calls ?? 0, lastText: p.last_at ? `${outcomeText(p.last_outcome)} · ${when(p.last_at)}` : DASH })),
+    models: (body?.models ?? []).map((m) => ({ name: m.name, group: m.group || DASH, tagsText: m.tags?.length ? m.tags.join(", ") : DASH, isDefault: !!m.default })),
+    places: (body?.places ?? []).map((p) => ({ agent: p.agent, name: agentName(p.agent, p.label), model: p.model || DASH, selected: p.choice || "", options: placeOptions(body, s), calls: p.calls ?? 0, lastText: p.last_at ? `${outcomeText(p.last_outcome)} · ${when(p.last_at)}` : DASH })),
     limits: LIMITS.filter(([k]) => body?.limits && k in body.limits).map(([k, label]) => ({ key: k, label: t(`model.${label}`), value: formatNumber(body.limits[k]) })),
     recent: (body?.recent ?? []).map((c) => ({ key: `${c.at}|${c.agent}|${c.ms}`, when: when(c.at), name: agentName(c.agent, c.label), promptVersion: c.prompt_version || DASH, model: c.model || DASH, ms: formatNumber(c.ms ?? 0),
       outcomeText: outcomeText(c.outcome), ok: c.outcome === "ok", tokens: c.tokens_in == null && c.tokens_out == null ? DASH : `${formatNumber(c.tokens_in ?? 0)} / ${formatNumber(c.tokens_out ?? 0)}`, costText: costText(c.cost) })),

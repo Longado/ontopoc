@@ -70,7 +70,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, ask_tasks, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, model_page, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_choice, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -271,6 +271,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     prices = prices_from_env()
     if gateway is not None:   # every model call, from any agent, leaves one line beside the runs
         gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices)
+        gateway.models = model_choice.parse_models(os.environ.get('EIP_MODELS'), gateway.model)   # the models an admin may choose from, on the same provider and key
+        if (output_dir / 'workspace.sqlite').exists():
+            with closing(open_workspace(output_dir / 'workspace.sqlite')) as choice_conn:
+                gateway.set_choices(model_choice.load(choice_conn))   # what was chosen before this start
     llm = LlmService(gateway, *prices)   # the model's part of a pipeline: the one the questions use
     pipeline_python.set_server_off(tr('公开演示站不运行 Python 步骤', 'the public demo never runs Python steps') if demo else None)
     if (output_dir / 'workspace.sqlite').exists():   # a Python step whose runtime changed since it was confirmed goes back for another look before anyone reads its output
@@ -2202,6 +2206,25 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, model_page.snapshot(gateway))
 
+        def model_choose_route(self):
+            """POST /api/workspace/model/choose {place, model}: an admin at the page picks the active model of a place (model_choice). The gate lets in an admin
+            and no token; the choice is one setting and one log line, and no credential is read or written."""
+            try:
+                payload = self.read_json(USE_BODY)
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                with closing(open_workspace(output_dir / 'workspace.sqlite')) as conn:
+                    body = model_choice.choose(conn, gateway, self.user, payload)
+            except model_choice.ChoiceRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def audit_route(self):
             """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
             CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
@@ -3506,6 +3529,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
+                return
+            if self.path == MODEL + '/choose':
+                self.model_choose_route()
                 return
             if self.path in (MCP_SERVERS, MCP_SERVERS + '/update', MCP_SERVERS + '/delete', MCP_SERVERS + '/test'):
                 self.outside_route('POST')

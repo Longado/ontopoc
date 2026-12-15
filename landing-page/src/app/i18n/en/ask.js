@@ -24,6 +24,8 @@ export default {
   "groups_other": "{n} groups",
   "withoutValue": "{n} have no value to group by",
   "links.inner": "Only objects with a linked object: {count} left out",
+  "links.mixed": "By relation: {left} left out for having no linked object, {kept} more with none were kept and counted",
+  "links.fromRelation": " (the default of the relation)",
   "links.kept_one": "{count} object with no linked object was kept and counted",
   "links.kept_other": "{count} objects with no linked object were kept and counted",
   "measure.none": "No value readable as a number",

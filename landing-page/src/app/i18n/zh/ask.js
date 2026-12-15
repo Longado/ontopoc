@@ -24,6 +24,8 @@ export default {
   "groups_other": "{n} 组",
   "withoutValue": "{n}没有可分的值",
   "links.inner": "只算有关联对象的：{count} 个没有关联对象，没有算进来",
+  "links.mixed": "按各个关系：{left} 个没有关联对象的没有算进来，另有 {kept} 个没有关联对象的算进来并单独数出",
+  "links.fromRelation": "（按关系的默认设置）",
   "links.kept_one": "{count} 个没有关联对象的也算进来了，单独数出",
   "links.kept_other": "{count} 个没有关联对象的也算进来了，单独数出",
   "measure.none": "没有能读成数字的值",
