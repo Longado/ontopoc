@@ -249,8 +249,9 @@ def _structural(conn, user: dict | None, item: dict) -> bool:
 
 
 def _against_of(item: dict, against: dict | None) -> dict | None:
-    """The document an item's audience is counted against: the one named, or the one a confirmed item stands on; a candidate stands on none."""
-    return against if against is not None else item.get('against') if item.get('state') == 'confirmed' else None
+    """The document an item's audience is counted against: the one named, or the one a confirmed or superseded item stands on (a note replaced is still not for those who
+    could not open what it stood on); a candidate stands on none."""
+    return against if against is not None else item.get('against') if item.get('state') in ('confirmed', 'superseded') else None
 
 
 def _member(conn, user: dict | None, item: dict, against: dict | None = None) -> bool:
@@ -332,8 +333,8 @@ def _token_of(conn, user: dict | None, item: dict) -> str:
     import hashlib
     other = _conflict_shown(conn, user, item)
     state = 'conflict' if other is not None else 'candidate' if item['state'] == 'conflict' else item['state']
-    shown = [_me(user), item['id'], state, item['kind'], item['about'], item['text'], item['by_model'], item['about_by_model'], item['confirmed_by'], item['confirmed_at'],
-             _against_view(conn, user, item['against']) if item['state'] == 'confirmed' else None, [other['id'], other['about'], other['text']] if other else None]
+    shown = [_me(user), item['id'], state, item['kind'], item['about'], item['text'], item['by_model'], item['about_by_model'], *((item['confirmed_by'], item['confirmed_at']) if item['state'] == 'confirmed' else (None, None)),
+             _against_view(conn, user, item['against']) if item['state'] in ('confirmed', 'superseded') else None, [other['id'], other['about'], other['text']] if other else None]
     return hashlib.sha256(json.dumps(shown, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
 
 
@@ -398,7 +399,7 @@ def _document_unseen(conn, user: dict | None, shown: dict) -> bool:
 
 def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tuple[dict | None, bool]:
     """(one side of a log line, whether this reader may be given the line at all): a side with words they could not read, a document kept from them or an item
-    kept from them makes the whole line not theirs; a conflict reads as the candidate it is to them."""
+    kept from them makes the whole line not theirs. A line holds no state: the state of the item is the view's."""
     if side is None:
         return None, True
     side = dict(side)
@@ -409,8 +410,6 @@ def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tu
             other = _item(conn, side[key])
             if other is None or not _shown_to(conn, user, other):
                 return None, False
-    if side.get('state') == 'conflict' and _conflict_shown(conn, user, item) is None:
-        side['state'] = 'candidate'
     return side, True
 
 
@@ -595,7 +594,7 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
 
     def write_candidates():
         if not enabled(conn, user):   # turned off while the model answered: nothing is kept
-            return False
+            return None
         if _source(conn, user, payload.get('thread'))[1] != source:   # under the write: what the answers read and the rules they ran under are as they were, or nothing is written
             from ontology_poc_generator import ask_steps
             raise MemoryRefused(ask_steps.DROPPED_ACCESS(), 409, 'access_changed')
@@ -628,11 +627,11 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
             if other:
                 _log(conn, user, item, 'held', None, {'conflicts_with': other['id']})
             made.append(item)
-        return True
-    kept_on = _writing(conn, write_candidates)
-    if not kept_on:
+        return [view(conn, user, i) for i in made if _shown_to(conn, user, i)]   # read in the write, as it stands when it is kept
+    shown = _writing(conn, write_candidates)
+    if shown is None:
         return {'enabled': False, 'items': [], 'dropped': []}
-    return {'enabled': True, 'items': [view(conn, user, i) for i in made if _shown_to(conn, user, i)], 'dropped': dropped}
+    return {'enabled': True, 'items': shown, 'dropped': dropped}
 
 
 # --- editing (5.2) -----------------------------------------------------------------------------------------------------------------------------------------
@@ -709,10 +708,9 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
                      'confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, against_json = NULL, conflicts_with = NULL, updated_at = ? WHERE id = ?',
                      (text, about, kind, 0 if text != item['text'] else item['by_model'], 0 if about != item['about'] else item['about_by_model'], json.dumps(editors), _now(), item['id']))
         after = _item(conn, item['id'])
-        _log(conn, user, after, 'edited', {**_snapshot(item), 'state': item['state']}, {**_snapshot(after), 'state': after['state']})
-        return after['id']
-    ident = _writing(conn, write_edit)
-    return view(conn, user, _item(conn, ident))
+        _log(conn, user, after, 'edited', _snapshot(item), _snapshot(after))
+        return view(conn, user, after)   # read in the write
+    return _writing(conn, write_edit)
 
 
 # --- deciding (5.1, 5.2) -----------------------------------------------------------------------------------------------------------------------------------
@@ -782,24 +780,23 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
         stamp = _now()
         if decision in ('reject', 'keep'):
             conn.execute("UPDATE memory_item SET state = 'rejected', version = version + 1, conflicts_with = NULL, updated_at = ? WHERE id = ?", (stamp, item['id']))
-            _log(conn, user, _item(conn, item['id']), 'rejected', {'state': 'candidate' if item['state'] == 'conflict' else item['state']}, {'state': 'rejected'})   # keeping a note is rejecting the new one: no outcome line names a rival, so the line is the same where the rival is not seen (the held line says why)
-            return item['id']
+            _log(conn, user, _item(conn, item['id']), 'rejected', None, None)   # keeping a note is rejecting the new one: no outcome line names a rival, so the line is the same where the rival is not seen (the held line says why)
+            return view(conn, user, _item(conn, item['id']))
         rivals = _conflicts(conn, item, found)
         if decision == 'confirm' and rivals:   # another confirmed item of the same audience says it otherwise: held for a decision, not confirmed, and no confirmation kept
             conn.execute("UPDATE memory_item SET state = 'conflict', conflicts_with = ?, version = version + 1, confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, "
                          'against_json = NULL, updated_at = ? WHERE id = ?', (rivals[0]['id'], stamp, item['id']))
-            _log(conn, user, _item(conn, item['id']), 'held', {'state': item['state']}, {'conflicts_with': rivals[0]['id']})
-            return item['id']
+            _log(conn, user, _item(conn, item['id']), 'held', None, {'conflicts_with': rivals[0]['id']})
+            return view(conn, user, _item(conn, item['id']))
         if decision == 'replace':   # every confirmed item it says otherwise than, for the same readers
             for old in rivals:
                 conn.execute("UPDATE memory_item SET state = 'superseded', version = version + 1, updated_at = ? WHERE id = ?", (stamp, old['id']))
-                _log(conn, user, _item(conn, old['id']), 'superseded', {'state': 'confirmed'}, {'state': 'superseded'})   # no rival named: the line reads the same to anyone who sees only this item
+                _log(conn, user, _item(conn, old['id']), 'superseded', None, None)   # no rival named: the line reads the same to anyone who sees only this item
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
                      'WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, item['id']))
-        _log(conn, user, _item(conn, item['id']), 'confirmed', {'state': 'candidate' if item['state'] == 'conflict' else item['state']}, {'state': 'confirmed', 'against': {k: found[k] for k in ('kind', 'name', 'version')}})
-        return item['id']
-    ident = _writing(conn, write_decision)
-    return view(conn, user, _item(conn, ident))
+        _log(conn, user, _item(conn, item['id']), 'confirmed', None, {'against': {k: found[k] for k in ('kind', 'name', 'version')}})
+        return view(conn, user, _item(conn, item['id']))
+    return _writing(conn, write_decision)
 
 
 # --- what reaches a prompt (5.1) ---------------------------------------------------------------------------------------------------------------------------

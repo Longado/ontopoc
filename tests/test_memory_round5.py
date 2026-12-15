@@ -137,7 +137,7 @@ class HeldAndConflictTests(MemoryCase):
             rejected = self.decide(bob, seen, 'reject')
             log = self.ok(bob.get(f'{URL}/{held["id"]}'))['log']
             self.assertEqual((rejected['state'], [e['action'] for e in log][:1]), ('rejected', ['rejected']))   # his own line is there
-            self.assertEqual(log[0]['before'], {'state': 'candidate'})   # as where no rival was ever there
+            self.assertEqual((log[0]['before'], log[0]['after']), (None, None))   # the line says what was done and nothing of a state or a rival: as where none was there
 
 
 class GoneDocumentTests(MemoryCase):
