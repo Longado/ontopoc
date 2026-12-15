@@ -60,6 +60,7 @@ export const getTwoPerson = () => request("/api/settings").then((b) => b.two_per
 export const setTwoPerson = (enabled) => send("/api/settings", { two_person: enabled }).then((b) => b.two_person);
 /** The whole settings object ({two_person, smtp}): the Settings page reads both at once. */
 export const getSettings = () => request("/api/settings");
+export const chooseModel = (body) => send("/api/workspace/model/choose", body);   // modelModel.choiceBody: an admin's choice of the model for a place; no key goes with it
 export const getModelState = () => request("/api/workspace/model");   // an admin's: {service, places, limits, recent, totals} (model_page.py); never a key
 /** Python steps on or off for the workspace (an admin at the page only): the service answers with where they stand ({enabled, reason, available, switched_on, limits}). */
 export const setPythonSteps = (on) => send("/api/settings", { python_steps: on }).then((b) => b.python_steps);

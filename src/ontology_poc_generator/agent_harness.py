@@ -59,7 +59,7 @@ def reads_images(gateway) -> bool:
     return getattr(gateway, 'reads_images', False) is True
 
 
-_ASKED = threading.local()   # n: the model calls this thread has sent
+_ASKED = threading.local()   # n: the model calls this thread has sent; agent: the place of the call going out now
 
 
 def calls_here() -> int:
@@ -83,8 +83,12 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
               **({'images': images} if images else {})}
     _ASKED.n = calls_here() + 1
     heavy_work.before_model()   # a slot a read of this request took is not held while the model answers
+    _ASKED.agent = agent   # the gateway uses the model an admin chose for this place (model_choice)
     try:
-        completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
+        try:
+            completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
+        finally:
+            _ASKED.agent = None
     except RecognitionError as exc:
         judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None),
                               settings=_settings(getattr(exc, 'sent', None), asked))
@@ -178,6 +182,8 @@ class LoggedGateway:
     def __init__(self, gateway, path: Path, price_in: float | None = None, price_out: float | None = None, keep: int = KEEP_LINES):
         self._gateway, self._path, self._lock = gateway, path, threading.Lock()
         self.price_in, self.price_out, self._keep = price_in, price_out, keep
+        self.models: list[dict] = []   # the list an admin may choose from (model_choice.parse_models); empty: the one model
+        self._choice: dict[str, str] = {}   # place -> the model chosen for it
         self._lines = None   # counted at the first write
 
     @property
@@ -192,8 +198,25 @@ class LoggedGateway:
     def reads_images(self) -> bool:
         return reads_images(self._gateway)
 
+    def chosen(self, agent: str | None) -> str | None:
+        """The model an admin chose for this place, when it is still in the list and is not the default; else None: the default answers."""
+        name = self._choice.get(agent) if agent else None
+        return name if name and name != self.model and any(m['name'] == name for m in self.models) else None
+
+    def set_choice(self, place: str, model: str | None) -> None:
+        if model:
+            self._choice[place] = model
+        else:
+            self._choice.pop(place, None)
+
+    def set_choices(self, choices: dict[str, str]) -> None:
+        self._choice = dict(choices)
+
     def complete_json(self, *, system_prompt: str, user_prompt: str, **limits):
-        return self._gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
+        inner, name = self._gateway, self.chosen(getattr(_ASKED, 'agent', None))
+        if name and hasattr(inner, 'with_model'):   # the same provider and key, another model name
+            inner = inner.with_model(name)
+        return inner.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
 
     def cost(self, tokens_in: int | None, tokens_out: int | None) -> float | None:
         """The estimate in the operator's currency, None without both prices or without the counts: nothing is guessed."""

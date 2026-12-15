@@ -1,7 +1,7 @@
-import React from "react";
-import { getModelState } from "./api.js";
+import React, { useState } from "react";
+import { chooseModel, getModelState } from "./api.js";
 import { t, useT } from "./i18n/index.js";
-import { modelView } from "./modelModel.js";
+import { choiceBody, modelView } from "./modelModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -13,6 +13,20 @@ export function ModelPage() {
   useT();
   const [state, reload] = useLoad(getModelState, []);
   const view = state.data ? modelView(state.data) : null;
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState({ text: "", bad: false });
+  const choose = async (place, model) => {
+    setBusy(place);
+    setNote({ text: "", bad: false });
+    try {
+      await chooseModel(choiceBody(place, model));
+      setNote({ text: t("model.choose.saved"), bad: false });
+      reload();
+    } catch (e) {
+      setNote({ text: e.message, bad: true });
+    }
+    setBusy("");
+  };
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("nav.group.settings") }, { label: t("model.title") }]} title={t("model.title")} sub={t("model.sub")} help={t("model.help")}
@@ -27,12 +41,25 @@ export function ModelPage() {
             {!view.configured && <p className="hint">{t("model.notConfigured")}</p>}
             <p className="facts">{view.facts.map(([label, value]) => <span key={label}>{label} <code style={{ color: "var(--ink)" }}>{value}</code></span>)}</p>
           </section>
+          {view.models.length > 0 && (
+            <section style={{ marginBottom: 16 }}>
+              <h2>{t("model.models")}</h2>
+              <p className="hint">{t("model.models.note")}</p>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>{t("model.col.model")}</th><th>{t("model.models.group")}</th><th>{t("model.models.tags")}</th><th /></tr></thead>
+                  <tbody>{view.models.map((m) => <tr key={m.name}><td><strong>{m.name}</strong></td><td>{m.group}</td><td>{m.tagsText}</td><td>{m.isDefault && <StatusChip state="confirmed" label={t("model.models.default")} />}</td></tr>)}</tbody>
+                </table>
+              </div>
+            </section>
+          )}
           <section style={{ marginBottom: 16 }}>
             <h2>{t("model.places")}</h2>
+            {note.text && <p className={note.bad ? "error" : "hint"} role={note.bad ? "alert" : "status"}>{note.text}</p>}
             <div className="table-wrap">
               <table>
                 <thead><tr><th>{t("model.places.job")}</th><th>{t("model.places.model")}</th><th className="num">{t("model.places.calls")}</th><th>{t("model.places.last")}</th></tr></thead>
-                <tbody>{view.places.map((p) => <tr key={p.agent}><td><strong>{p.name}</strong></td><td>{p.model}</td><td className="num">{p.calls}</td><td>{p.lastText}</td></tr>)}</tbody>
+                <tbody>{view.places.map((p) => <tr key={p.agent}><td><strong>{p.name}</strong></td><td>{p.options.length ? <select aria-label={`${t("model.choose.aria")} ${p.name}`} value={p.selected} disabled={!!busy} onChange={(e) => choose(p.agent, e.target.value)}>{p.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select> : p.model}</td><td className="num">{p.calls}</td><td>{p.lastText}</td></tr>)}</tbody>
               </table>
             </div>
           </section>
