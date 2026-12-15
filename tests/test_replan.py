@@ -438,6 +438,42 @@ class NotRunTests(StepsCase):
             self.assertNotIn('earlier', model.requests[before])
 
 
+class RefusedPlanTests(StepsCase):
+    TICKETS = {'steps': [{'purpose': '电机', 'query': MOTOR},
+                         {'purpose': '工单', 'query': 'SELECT count(t) FROM (t:售后工单)-[:工单属于订单]->(o:订单)-[:订单买的产品]->(p:产品) WHERE p IN (STEP 1)'}]}
+
+    def test_a_follow_up_drops_a_plan_refused_for_a_definition_it_names_once_that_type_is_hidden(self):
+        model = PlanModel(self.TICKETS, {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, ticket_confirmed=False)
+            admin, ann = team['admin'], team['ann']
+            body = self.ask(ann, '电机产品的售后工单有多少？', conversation='c1')[1]
+            self.assertEqual((body['status'], body['refusal']['kind']), ('refused', 'unsettled'), body)
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)   # no longer hers to see
+            before = len(model.requests)
+            follow = self.ask(ann, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('earlier', model.requests[before])
+            self.assertNotIn('售后工单', json.dumps(model.requests[before], ensure_ascii=False))
+
+    def test_a_plan_refused_because_no_step_applies_a_definition_names_what_its_steps_are_written_on(self):
+        question = '买过电机类产品的客户，有多少已取消的订单？'
+        dropped = {'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
+                             {'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'}]}   # nothing applies 已取消
+        model = PlanModel(dropped, {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann = team['admin'], team['ann']
+            body = self.ask(ann, question, conversation='c1')[1]
+            self.assertEqual((body['status'], body['refusal']['kind']), ('refused', 'definition_unmet'), body)
+            self.assertTrue({'product', 'customer', 'order'} <= {t['id'] for t in body['types']}, body['types'])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'customer', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            before = len(model.requests)
+            follow = self.ask(ann, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('earlier', model.requests[before])
+
+
 class ReplanThreadLeakTests(ThreadCase):
     def test_a_viewer_of_a_shared_thread_is_told_nothing_of_the_authors_absent_value_or_closest_values(self):
         absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
