@@ -794,7 +794,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
                 _log(conn, user, _item(conn, old['id']), 'superseded', None, None)   # no rival named: the line reads the same to anyone who sees only this item
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
                      'WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, item['id']))
-        _log(conn, user, _item(conn, item['id']), 'confirmed', None, {'against': {k: found[k] for k in ('kind', 'name', 'version')}})
+        _log(conn, user, _item(conn, item['id']), 'confirmed', None, None)   # who and when: the document is in the item's view, for whoever may open it
         return view(conn, user, _item(conn, item['id']))
     return _writing(conn, write_decision)
 
