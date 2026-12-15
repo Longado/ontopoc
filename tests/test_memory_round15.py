@@ -242,6 +242,10 @@ class OwnTurnsCarriedTests(MemoryCase):
             admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob'), self.user_id(admin, 'root')]})[0], 200)   # vera sees orders, not tickets
             thread, last = self.five_turns(team, model)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            kept = json.loads(conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (last['id'],)).fetchone()[0])
+            conn.close()
+            self.assertNotIn('ticket', json.dumps({k: kept.get(k) for k in ('types', 'named', 'definitions', 'rules', 'trace')}).lower())   # turn 5's own record holds no ticket name
             (long,) = self.propose(ann, thread)['items']
             long = self.decide(bob, long, against={'dataset': sorted(last['datasets'])[0], 'version': last['datasets'][sorted(last['datasets'])[0]]})
             self.assertEqual(self.ok(vera.get(URL))['items'], [])   # its turn drew on tickets through the turns it carried: not for her
