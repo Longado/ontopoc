@@ -149,8 +149,8 @@ class MarkerAndGateTests(unittest.TestCase):
     def test_a_convention_is_for_a_builder_no_type_list_column_rule_or_row_rule_limits(self):
         against = {'kind': 'convention', 'element': 'convention:lab', 'name': 'convention:lab', 'version': 1}
         builder = {'id': 2, 'role': 'builder'}
-        with mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=True):
+        with mock.patch.object(memory_items, '_current', return_value=1), mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=True):
             self.assertTrue(memory_items._unseen_documents(None, builder, against))
-        with mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=False):
+        with mock.patch.object(memory_items, '_current', return_value=1), mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=False):
             self.assertFalse(memory_items._unseen_documents(None, builder, against))
             self.assertTrue(memory_items._unseen_documents(None, {'id': 3, 'role': 'viewer'}, against))

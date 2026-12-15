@@ -271,7 +271,9 @@ def _shown_to(conn, user: dict | None, item: dict) -> bool:
 
 
 def _unseen_documents(conn, user: dict | None, against: dict) -> bool:
-    """Whether the document an item was confirmed against is kept from this reader."""
+    """Whether the document an item was confirmed against is kept from this reader. A document that is gone (or no longer confirmed) is kept from everyone."""
+    if _current(conn, against) is None:
+        return True
     if against.get('kind') == 'dataset':
         from ontology_poc_generator.type_access import dataset_hidden
         return dataset_hidden(conn, against['name'], user)
@@ -304,7 +306,7 @@ def _conflict_shown(conn, user: dict | None, item: dict) -> dict | None:
     if item['state'] != 'conflict' or item['conflicts_with'] is None:
         return None
     other = _item(conn, item['conflicts_with'])
-    return other if other is not None and _shown_to(conn, user, other) and other['state'] == 'confirmed' else None
+    return other if other is not None and _shown_to(conn, user, other) and other['state'] == 'confirmed' and _audience(conn, other) == _audience(conn, item) else None
 
 
 def _may_edit(user: dict | None, item: dict) -> bool:
@@ -354,6 +356,8 @@ def view(conn, user: dict | None, item: dict) -> dict:
 
 def opens(conn, element_id: str, user: dict | None) -> bool:
     """Whether this reader may be given the item a log line of the workspace is about (element 'memory:<id>')."""
+    if _token(user) or _guest(user):   # no memory: nor a line about it
+        return False
     head, _, given = element_id.partition(':')
     item = _item(conn, int(given)) if head == 'memory' and given.isascii() and given.isdigit() else None
     return item is not None and _shown_to(conn, user, item)
@@ -426,6 +430,8 @@ def _log_entries(conn, user: dict | None, item: dict) -> list[dict]:
 
 def line_opens(conn, element_id: str, after_json: str | None, user: dict | None) -> bool:
     """Whether a line of the workspace log about a memory item is this reader's: only when the item's own log line it was written with is theirs (_entry)."""
+    if _token(user) or _guest(user):
+        return False
     head, _, given = element_id.partition(':')
     item = _item(conn, int(given)) if head == 'memory' and given.isascii() and given.isdigit() else None
     try:
@@ -476,8 +482,14 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
     thread = ask_threads.clean(thread)
     if thread == ask_threads.NEW:
         _refuse('thread 写对话的编号', 'thread is the number of a thread')
-    turns, record, rules, dropped = [], {'named': [], 'types': [], 'definitions': [], 'trace': [], 'datasets': {}}, {}, []
-    with _one_moment(conn):
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.object_types import type_id
+    from ontology_poc_generator.row_rules import restriction
+    turns, record, rules = [], {'named': [], 'types': [], 'definitions': [], 'trace': [], 'datasets': {}}, {}
+
+    def changed():
+        raise MemoryRefused(ask_steps.DROPPED_ACCESS(), 409, 'access_changed')
+    with _one_moment(conn):   # every read of it in one moment of the file
         if ask_threads._row(conn, user, thread) is None:
             _refuse('没有这个对话', 'There is no such thread', 404)
         rows = conn.execute('SELECT q.id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ? '
@@ -486,29 +498,26 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             kept = json.loads(answer_json)
             carried, why = ask_steps.carry(conn, user, kept)
             if carried is None:
-                dropped.append(why or {})
+                if (why or {}).get('why') == 'access_changed':   # an answer worked out under rules other than the ones the person has now (one added, changed or taken off)
+                    raise MemoryRefused(why['reason'], 409, 'access_changed')
                 continue
-            rules.update({k: v for k, v in (kept.get('rules') or {}).items() if isinstance(k, str)})   # the row rules the answers were worked out under, as they kept them
+            definitions = [d['id'] for d in kept.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str)]
+            saved = {k: v for k, v in (kept.get('rules') or {}).items() if isinstance(k, str)}
+            walked = wq.walked_types(conn, definitions)
+            if any(w not in saved for w in walked) or any(wq._limit_list(restriction(conn, type_id(k), user)) != v for k, v in saved.items()):   # this turn's own rules, by itself, against the rules now
+                changed()
+            rules.update(saved)
             turns.append({'asked': question, **carried})
             record['named'] += [n for n in kept.get('named', []) if isinstance(n, str)]
             record['types'] += [{'id': t['id']} for t in kept.get('types', []) if isinstance(t, dict) and isinstance(t.get('id'), str)]
-            record['definitions'] += [{'id': d['id']} for d in kept.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str)]
+            record['definitions'] += [{'id': d} for d in definitions]
             record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in kept.get('trace', []) if isinstance(s, dict)]
             record['datasets'].update({k: v for k, v in (kept.get('datasets') or {}).items() if isinstance(k, str) and isinstance(v, int)})
-    if any(d.get('why') == 'access_changed' for d in dropped):   # any answer worked out under rules other than the ones the person has now (one added, changed or taken off)
-        raise MemoryRefused(next(d['reason'] for d in dropped if d.get('why') == 'access_changed'), 409, 'access_changed')
-    from ontology_poc_generator import workspace_questions as wq
-    from ontology_poc_generator.object_types import type_id
-    from ontology_poc_generator.row_rules import restriction
-    if any(wq._limit_list(restriction(conn, type_id(k), user)) != v for k, v in rules.items()):   # and the rules the answers kept, one by one, against the rules now
-        raise MemoryRefused(ask_steps.DROPPED_ACCESS(), 409, 'access_changed')
     if not turns:
         _refuse('这个对话里没有你自己的、现在还能读的回答', 'This thread holds no answer of yours that you can still read', 409, 'nothing')
     record['named'] = list(dict.fromkeys(record['named']))
     record['definitions'] = list({d['id']: d for d in record['definitions']}.values())
-    from ontology_poc_generator import workspace_questions as wq
-    walked = wq.walked_types(conn, [d['id'] for d in record['definitions']])   # the types a derived property or a view crosses are read too
-    record['types'] = list({t['id']: t for t in [*record['types'], *({'id': w} for w in [*walked, *rules])]}.values())
+    record['types'] = list({t['id']: t for t in [*record['types'], *({'id': w} for w in rules)]}.values())   # every type read, the ones a derived property or a view crosses too (all are in the rules)
     scope = {k: json.dumps(v, sort_keys=True, ensure_ascii=False) for k, v in rules.items() if v is not None}   # taken from what the answers kept, not from the rules she has now
     return turns, {'thread': thread, 'record': record, 'scope': scope}
 
@@ -586,6 +595,9 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
     def write_candidates():
         if not enabled(conn, user):   # turned off while the model answered: nothing is kept
             return False
+        if _source(conn, user, payload.get('thread'))[1] != source:   # under the write: what the answers read and the rules they ran under are as they were, or nothing is written
+            from ontology_poc_generator import ask_steps
+            raise MemoryRefused(ask_steps.DROPPED_ACCESS(), 409, 'access_changed')
         live = sum(1 for raw in conn.execute(f"SELECT {COLUMNS} FROM memory_item WHERE state NOT IN ('rejected', 'superseded') AND proposer_id IS ?", (_me(user),))
                    if _shown_to(conn, user, _row(raw)))   # the ones they may read now
         for entry in kept:
@@ -619,7 +631,7 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
     kept_on = _writing(conn, write_candidates)
     if not kept_on:
         return {'enabled': False, 'items': [], 'dropped': []}
-    return {'enabled': True, 'items': [view(conn, user, i) for i in made], 'dropped': dropped}
+    return {'enabled': True, 'items': [view(conn, user, i) for i in made if _shown_to(conn, user, i)], 'dropped': dropped}
 
 
 # --- editing (5.2) -----------------------------------------------------------------------------------------------------------------------------------------
@@ -636,19 +648,29 @@ def _same_version(conn, user: dict | None, item: dict, payload: dict) -> None:
         _refuse('这条记忆在你打开之后被改过，请刷新后再试', 'This item changed after you opened it. Refresh and try again', 409, 'stale')
 
 
+def _squash(text) -> str:
+    """The text as the words check reads it: NFKC, case-folded, look-alikes as Latin, no separators (marker_text's fold), so another case, width or spacing is the same word."""
+    return marker_text.fold(text).replace(' ', '') if isinstance(text, str) else ''
+
+
 def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str) -> bool:
-    """Whether the words name a type or a column the editor may see and some of the item's audience may not: such words would tell the readers of the item
-    something it is not for them to know. The editor is told nothing they do not already know: what they may not see is no ground for refusing."""
+    """Whether the words name a type (by its name, English name, other names or id) or a column the editor may see and some of the item's audience may not: such
+    words would tell its readers something it is not for them to know. The audience is the one the item will have as a candidate (no document narrows it).
+    The editor is told nothing they do not already know: what they may not see is no ground for refusing."""
     from ontology_poc_generator import workspace_questions as wq
     from ontology_poc_generator.type_access import hidden_columns
-    audience = [p for p in _people(conn) if _member(conn, p, item)]
+    said = _squash(words)
+    candidate = {**item, 'state': 'candidate'}
+    audience = [p for p in _people(conn) if _member(conn, p, candidate)]
     for element_id, content_json in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'").fetchall():
+        if not wq._may_see(conn, editor, element_id):
+            continue
         content = json.loads(content_json or '{}')
-        names = [content.get('name'), content.get('english_name'), *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
-        if any(isinstance(n, str) and n and n in words for n in names) and wq._may_see(conn, editor, element_id) and any(not wq._may_see(conn, p, element_id) for p in audience):
+        names = [element_id.partition(':')[2], content.get('name'), content.get('english_name'), *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
+        if any(len(n) > 1 and n in said for n in map(_squash, names)) and any(not wq._may_see(conn, p, element_id) for p in audience):
             return True
         mine = hidden_columns(conn, element_id, editor)
-        if wq._may_see(conn, editor, element_id) and any(c in words and c not in mine for p in audience for c in hidden_columns(conn, element_id, p)):
+        if any(len(c) > 1 and c in said for p in audience for c in map(_squash, hidden_columns(conn, element_id, p) - mine)):
             return True
     return False
 
@@ -754,7 +776,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
         if decision in ('reject', 'keep'):
             conn.execute("UPDATE memory_item SET state = 'rejected', version = version + 1, conflicts_with = NULL, updated_at = ? WHERE id = ?", (stamp, item['id']))
             _log(conn, user, _item(conn, item['id']), 'kept_existing' if decision == 'keep' else 'rejected',
-                 {'state': item['state'], **({'conflicts_with': item['conflicts_with']} if item['conflicts_with'] is not None else {})}, {'state': 'rejected'})
+                 {'state': item['state'], **({'conflicts_with': item['conflicts_with']} if decision == 'keep' and item['conflicts_with'] is not None else {})}, {'state': 'rejected'})   # a rejection names no rival: the line is the same where the rival is not seen
             return item['id']
         rivals = _conflicts(conn, item, found)
         if decision == 'confirm' and rivals:   # another confirmed item of the same audience says it otherwise: held for a decision, not confirmed, and no confirmation kept

@@ -1556,6 +1556,9 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('skill run', lena, 'POST', '/api/workspace/skills/run', {'skill': '~lena-mine'})
     t('skill decide', lena, 'POST', '/api/workspace/skills/decide', {'request': 1, 'decision': 'approve'})
     # memory items (memory_items): she turns hers off and on, proposes from a thread that holds no answer of hers (refused), edits the note and the figure, and decides them
+    _, own = t('memory thread', lena, 'POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'})   # her own thread: a note proposed from it is hers to read (scoped to her rule)
+    _, hers = t('memory propose own', lena, 'POST', '/api/workspace/memory/propose', {'thread': (own.get('thread') or {}).get('id', 1) if isinstance(own, dict) else 1})
+    get('/api/workspace/memory')   # what she reads of it now
     t('memory switch off', lena, 'POST', '/api/workspace/memory/switch', {'on': False})
     t('memory switch on', lena, 'POST', '/api/workspace/memory/switch', {'on': True})
     t('memory propose', lena, 'POST', '/api/workspace/memory/propose', {'thread': 1})

@@ -128,12 +128,12 @@ class OneAudienceTests(MemoryCase):
         item = {'id': 1, 'kind': 'knowledge', 'about': 'a', 'text': 'b', 'source': {'record': {'types': [], 'definitions': []}, 'scope': {}}, 'proposer_id': None, 'editors': [], 'state': 'candidate',
                 'against': None, 'by_model': 1, 'about_by_model': 1, 'text_author_id': None, 'about_author_id': None}
         people = [{'id': 2, 'role': 'builder', 'username': 'b', 'display_name': 'B'}]
-        with mock.patch.object(memory_items, '_people', return_value=people), mock.patch.object(memory_items, '_structural', return_value=True), \
+        with mock.patch.object(memory_items, '_current', return_value=1), mock.patch.object(memory_items, '_people', return_value=people), mock.patch.object(memory_items, '_structural', return_value=True), \
                 mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=False):
             self.assertFalse(memory_items._kept_from_audience(None, item, against))
             with mock.patch.object(memory_items, '_people', return_value=[*people, {'id': 3, 'role': 'viewer', 'username': 'v', 'display_name': 'V'}]):
                 self.assertTrue(memory_items._kept_from_audience(None, item, against))
-        with mock.patch.object(memory_items, '_people', return_value=people), mock.patch.object(memory_items, '_structural', return_value=True), \
+        with mock.patch.object(memory_items, '_current', return_value=1), mock.patch.object(memory_items, '_people', return_value=people), mock.patch.object(memory_items, '_structural', return_value=True), \
                 mock.patch('ontology_poc_generator.auth_http.limited_anywhere', return_value=True):
             self.assertTrue(memory_items._kept_from_audience(None, item, against))
 
@@ -242,6 +242,7 @@ class ThreadAndTokenTests(MemoryCase):
             theirs = self.ok(bob.get(f'{URL}/{desk["id"]}'))['version']
             self.assertNotEqual(theirs, desk['version'])   # the same item, another reader: another token
             self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': theirs, 'text': 'Words with his token.'}), 409)['code'], 'stale')
+            self.assertEqual(self.ok(bob.post(f'{URL}/decide', {'id': desk['id'], 'version': desk['version'], 'decision': 'reject'}), 409)['code'], 'stale')   # and his with hers
             db = sqlite3.connect(out / 'workspace.sqlite')
             db.execute('UPDATE memory_item SET version = version + 7 WHERE id = ?', (desk['id'],))   # something moved that no reader is shown
             db.commit()

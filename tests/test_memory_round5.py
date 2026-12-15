@@ -54,15 +54,15 @@ class FoldedWordsTests(MemoryCase):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
-            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            model.plan = CHAIN
+            _, wider = self.asked(ann)
+            model.plan = AMOUNT
             thread, answer = self.asked(ann, AMOUNT_QUESTION)
             (desk,) = self.propose(ann, thread)['items']
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            confirmed = self.decide(bob, desk, against={'element': 'objtype:order', 'version': self.ok(bob.get('/api/workspace/types/order'))['version']})
-            conn = sqlite3.connect(out / 'workspace.sqlite')
-            conn.execute("UPDATE memory_item SET against_json = ? WHERE id = ?", (json.dumps({'kind': 'convention', 'element': 'convention:ops', 'name': 'convention:ops', 'version': 1}), desk['id']))
-            conn.commit()
-            conn.close()   # now confirmed against a document only unlimited builders open: its audience is narrower than the candidate's will be
+            ticket = next(d for d in wider['datasets'] if '工单' in d)
+            confirmed = self.decide(bob, desk, against={'dataset': ticket, 'version': wider['datasets'][ticket]})
+            self.hide_ticket(admin)   # now the confirmed note's audience leaves out those who cannot open that dataset (vera); as a candidate it will not
             status, body = ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.token(ann, confirmed), 'text': 'Reconcile with the ticket desk.'})
             self.assertEqual((status, body.get('code')), (409, 'words'))
 
@@ -110,6 +110,7 @@ class HeldAndConflictTests(MemoryCase):
             (first,) = self.propose(ann, thread)['items']
             ticket = next(d for d in wider['datasets'] if '工单' in d)
             first = self.decide(bob, first, against={'dataset': ticket, 'version': wider['datasets'][ticket]})
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)   # the first one's audience leaves vera out
             model.memory[:] = [{'items': [{**PLAIN, 'text': 'The desk counts a case once per customer.'}]}]
             thread2, _ = self.asked(ann, AMOUNT_QUESTION)
             (held,) = self.propose(ann, thread2)['items']

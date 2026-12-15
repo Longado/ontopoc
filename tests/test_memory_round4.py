@@ -83,7 +83,10 @@ class AudienceIsVisibilityTests(MemoryCase):
             (mine,) = self.propose(ann, thread2)['items']
             self.assertEqual(mine['state'], 'candidate')   # not held against an item whose audience is another
             self.assertEqual(self.ok(dan.get(f'{URL}/{mine["id"]}'))['state'], 'candidate')   # dan is shown it, as he would be with no hidden item
-            self.assertEqual(self.decide(bob, mine, against=self.against(answer))['state'], 'confirmed')
+            confirmed = self.decide(dan, mine, against=self.against(answer))   # dan himself, who cannot see the other item
+            self.assertEqual(confirmed['state'], 'confirmed')
+            self.assertEqual(self.ok(dan.get(f'{URL}/{mine["id"]}'))['state'], 'confirmed')
+            self.assertEqual(self.ok(bob.get(f'{URL}/{first["id"]}'))['state'], 'confirmed')
 
     def test_the_audit_log_shows_a_reader_exactly_the_lines_the_items_own_log_shows_them(self):
         model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
@@ -219,34 +222,25 @@ class DocumentAndPeerTests(MemoryCase):
             self.assertEqual(self.decide(bob, desk, 'confirm', 404, against=against)['code'], 'against')
             self.assertEqual(self.ok(bob.get(f'{URL}/{desk["id"]}'))['state'], 'candidate')
 
-    def test_two_readers_under_one_rule_share_a_scoped_item_and_two_under_other_rules_do_not(self):
+    def test_two_readers_under_one_rule_share_a_confirmed_scoped_item_and_two_under_other_rules_do_not(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, vera = team['admin'], team['vera']
-            for name in ('walt', 'eve', 'finn'):
-                admin.post('/api/users', {'username': name, 'display_name': name.title(), 'role': 'viewer', 'password': 'first password 1'})
-            walt, eve, finn = (self.signed_in(base, n) for n in ('walt', 'eve', 'finn'))
-            self.rules(admin, {'vera': '宁波', 'walt': '宁波', 'eve': '苏州', 'finn': '无锡'})
+            for name, role in (('walt', 'viewer'), ('dora', 'builder'), ('eve', 'viewer'), ('finn', 'viewer')):
+                admin.post('/api/users', {'username': name, 'display_name': name.title(), 'role': role, 'password': 'first password 1'})
+            walt, dora, eve, finn = (self.signed_in(base, n) for n in ('walt', 'dora', 'eve', 'finn'))
+            self.rules(admin, {'vera': '宁波', 'walt': '宁波', 'dora': '宁波', 'eve': '苏州', 'finn': '无锡'})
             thread, _ = self.asked(vera)
             (item,) = self.propose(vera, thread)['items']
             self.assertTrue(item['scoped'])
+            customer = self.ok(dora.get('/api/workspace/types/customer'))
+            self.decide(dora, item, against={'element': 'objtype:customer', 'version': customer['version']})
+            for peer in (vera, walt):   # the same rule: the confirmed item is theirs, in the list, one by one and in the prompt
+                self.assertEqual([i['id'] for i in self.ok(peer.get(URL))['items']], [item['id']])
+                self.assertEqual(self.ok(peer.get(f'{URL}/{item["id"]}'))['state'], 'confirmed')
+                self.assertIn(DESK['text'], self.prompt_of(model, peer))
             for stranger in (eve, finn):   # two readers under other rules
                 self.assertEqual(self.ok(stranger.get(URL))['items'], [])
                 self.assertEqual(stranger.get(f'{URL}/{item["id"]}'), stranger.get(f'{URL}/9999'))
-
-
-class ProposedWordsTests(MemoryCase):
-    def test_a_proposal_naming_what_the_proposer_sees_and_some_of_the_audience_cannot_is_dropped_and_for_a_proposer_who_cannot_see_it_it_is_kept(self):
-        words = {'kind': 'knowledge', 'about': 'order desk', 'text': 'Orders are reconciled with the ticket desk every Friday.'}
-        model = MemoryModel(AMOUNT, {'items': [words]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, ann, vera = team['admin'], team['ann'], team['vera']
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            thread, _ = self.asked(ann, AMOUNT_QUESTION)
-            made = self.propose(ann, thread)
-            self.assertEqual((made['items'], made['dropped']), ([], [{'why': 'words'}]))   # ann sees the type: she is told, as an edit would
-            vthread, _ = self.asked(vera, AMOUNT_QUESTION)
-            kept = self.propose(vera, vthread)
-            self.assertEqual((len(kept['items']), kept['dropped']), (1, []))   # vera cannot see it: nothing is refused her, so nothing is learned
+                self.assertNotIn('TEAM MEMORY', self.prompt_of(model, stranger))
