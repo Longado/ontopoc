@@ -10,11 +10,13 @@ what it was before: the same answers, with no `links` in them.
 Invented data: LeakCase's five customers and six orders (C1 has no order; both of C2's are south orders, which the builder lim may not read)."""
 import json
 import unittest
+from unittest import mock
 
 from ontology_poc_generator import query_sql
 from ontology_poc_generator.ontopoc_query import QueryError, canonical, compile_query, to_text
 from tests.test_ontopoc_query import CATALOG, q
-from tests.test_row_rule_leaks import LeakCase, ORDERS, table_csv
+from tests import test_row_rule_leaks as leaks
+from tests.test_row_rule_leaks import LeakCase, ORDERS
 from tests.test_workspace_questions import AskModel
 
 WALK = 'SELECT c.城市, count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) GROUP BY c.城市'
@@ -80,15 +82,14 @@ class AnswerTests(LeakCase):
 
     def test_a_reader_is_told_what_the_same_data_without_the_hidden_orders_tells_someone_who_reads_it_all(self):
         model = AskModel({})
-        with self.service(gateway=model) as (base, out):
+        with mock.patch.object(leaks, 'STATISTICS', []), self.service(gateway=model) as (base, out):
             team = self.world(base, model)
             limited = {(name, links): self.ask(team['lim'], model, query, links)['answer'] for name, query in (('group', GROUP), ('count', COUNT)) for links in ('kept', 'inner')}
-        with self.service(gateway=model) as (base, out):
+        north = [o for o in ORDERS if o['region'] == 'north']
+        with mock.patch.object(leaks, 'STATISTICS', []), mock.patch.object(leaks, 'ORDERS', north), mock.patch.object(leaks, 'ORDER', {**leaks.ORDER, 'enums': {'status': leaks.STATES[:1]}}), self.service(gateway=model) as (base, out):   # the data the reader sees: the hidden orders were never there
             team = self.world(base, model)
-            north = [o for o in ORDERS if o['region'] == 'north']
-            self.assertEqual(team['admin'].post('/api/workspace/datasets/upload', {'files': [table_csv('orders.csv', north, target='orders', mode='overwrite')]})[0], 200)
             twin = {(name, links): self.ask(team['admin'], model, query, links)['answer'] for name, query in (('group', GROUP), ('count', COUNT)) for links in ('kept', 'inner')}
-        self.assertEqual(json.dumps(limited, sort_keys=True), json.dumps(twin, sort_keys=True))
+        self.assertEqual(limited, twin)
         self.assertEqual(limited[('count', 'kept')]['links']['kept_without_link'], 2)   # C1, and C2 whose orders are hidden
 
     def test_the_choice_is_kept_with_the_saved_answer(self):
@@ -108,6 +109,69 @@ class AnswerTests(LeakCase):
             made = self.ask(team['admin'], model, GROUP, 'some')
             self.assertNotEqual(made['status'], 'answered', made)
             self.assertNotIn('links', made.get('answer') or {})
+
+
+ORPHAN = {'order_id': 'O7', 'customer_id': 'C9', 'region': 'north', 'amount': '50', 'status': '0', 'placed': '2026-01-07'}   # a customer nobody has
+FROM_ORDERS = {'start': 'order', 'where': [], 'via': [], 'group_by': [{'via': ['order_customer'], 'field': 'name'}], 'share': None, 'measure': {'field': 'amount', 'op': 'sum'}}
+ORDERS_COUNT = {'start': 'order', 'where': [], 'via': [], 'group_by': [{'via': ['order_customer'], 'field': 'name'}], 'share': None, 'measure': None}
+
+
+class WalkToTheOneTests(LeakCase):
+    """Orders walked to their customer (a walk SQLite works out): an order whose customer is not there, or is one the reader may not read, has no link."""
+
+    def world(self, base, model=None):
+        with mock.patch.object(leaks, 'ORDERS', [*ORDERS, ORPHAN]):
+            team = super().world(base, model)
+        rules = [{'column': 'name', 'value': f'Customer {c}', 'user_ids': [self.ids['lim']]} for c in ('C4', 'C5')]   # lim reads two customers
+        self.assertEqual(team['admin'].post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
+        return team
+
+    def asked(self, team, model, who, query, links):
+        model.item = {'reasoning': 'orders by customer', 'query': {**query, **({'links': links} if links else {})}, 'definitions_used': []}
+        status, answer = team[who].post('/api/workspace/ask', {'question': 'Orders by customer?'})
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def test_both_engines_say_the_same_and_the_sql_one_answers(self):
+        model = AskModel({})
+        with mock.patch.object(leaks, 'STATISTICS', []), self.service(gateway=model) as (base, out):
+            team = self.world(base, model)
+            for query in (FROM_ORDERS, ORDERS_COUNT):
+                for who in ('admin', 'lim'):
+                    said = {}
+                    for engine in (True, False):
+                        query_sql.ON = engine
+                        before = query_sql.counts()['in_sql'].get('run_query', 0)
+                        try:
+                            said[engine] = {links: self.asked(team, model, who, query, links) for links in (None, 'kept', 'inner')}
+                        finally:
+                            query_sql.ON = True
+                        if engine:
+                            self.assertGreater(query_sql.counts()['in_sql'].get('run_query', 0), before, 'worked out in SQLite')
+                    for links in (None, 'kept', 'inner'):
+                        one, other = ({k: v for k, v in said[e][links].items() if k not in ('id', 'asked_at', 'took_ms')} for e in (True, False))
+                        self.assertEqual(one, other, (who, links))
+                    plain, kept, inner = (said[True][k]['answer'] for k in (None, 'kept', 'inner'))
+                    self.assertNotIn('links', plain)
+                    self.assertEqual({k: v for k, v in kept.items() if k != 'links'}, plain)
+                    self.assertEqual(kept['links']['kept_without_link'], plain['without_value'])   # no order here has a customer without a name: the two are the same objects
+                    self.assertEqual(inner['links'], {'mode': 'inner', 'kept_without_link': 0, 'left_out': plain['without_value']})
+                    self.assertEqual(inner['without_value'], 0)
+                    self.assertEqual(inner['groups'], plain['groups'])
+
+    def test_a_link_to_a_customer_the_reader_may_not_read_is_no_link_as_if_that_customer_were_not_there(self):
+        model = AskModel({})
+        with mock.patch.object(leaks, 'STATISTICS', []), self.service(gateway=model) as (base, out):
+            team = self.world(base, model)
+            limited = {(links, name): self.asked(team, model, 'lim', query, links)['answer'] for name, query in (('sum', FROM_ORDERS), ('count', ORDERS_COUNT)) for links in ('kept', 'inner')}
+        kept = [c for c in leaks.CUSTOMERS if c['name'] in ('Customer C4', 'Customer C5')]
+        north = [o for o in [*ORDERS, ORPHAN] if o['region'] == 'north']
+        with mock.patch.object(leaks, 'STATISTICS', []), mock.patch.object(leaks, 'CUSTOMERS', kept), mock.patch.object(leaks, 'ORDERS', north), \
+                mock.patch.object(leaks, 'ORDER', {**leaks.ORDER, 'enums': {'status': leaks.STATES[:1]}}), self.service(gateway=model) as (base, out):
+            team = super().world(base, model)   # the same data without the rows lim may not read
+            twin = {(links, name): self.asked(team, model, 'admin', query, links)['answer'] for name, query in (('sum', FROM_ORDERS), ('count', ORDERS_COUNT)) for links in ('kept', 'inner')}
+        self.assertEqual(limited, twin)
+        self.assertEqual(limited[('kept', 'count')]['links']['kept_without_link'], 2)   # O4 (customer C3, hidden) and O7 (customer C9, nobody's)
 
 
 if __name__ == '__main__':

@@ -100,6 +100,22 @@ def _tokens(text: str) -> list[tuple[str, str, int]]:
     return out
 
 
+LINK_CHOICES = ('inner', 'kept')   # what to do with a start object that has no linked object: leave it out (inner), or keep it and count it (kept)
+
+
+def _links_clause(r) -> dict | None:
+    """The last clause, `LINKS INNER` or `LINKS KEPT` (a name each, not keywords), as {'choice', 'at'}; None when it is not there."""
+    k, v, at = r.tokens[r.i]
+    if k != 'name' or v.upper() != 'LINKS':
+        return None
+    r.i += 1
+    k, v, _ = r.tokens[r.i]
+    if k != 'name' or v.lower() not in LINK_CHOICES:
+        raise QueryError(tr('LINKS 后面写 INNER（只留有关联对象的）或 KEPT（都留下，并数出没有关联的）', 'Write INNER (keep only the start objects that have a linked object) or KEPT (keep them all and count those with none) after LINKS'), at)
+    r.i += 1
+    return {'choice': v.lower(), 'at': at}
+
+
 class _Reader:
     def __init__(self, text: str, params: dict | None):
         self.text, self.tokens, self.i, self.params = text, _tokens(text), 0, params or {}
@@ -430,10 +446,11 @@ def parse(text: str, params: dict | None = None, rows: bool = False, steps: bool
         limit = {'n': int(v), 'at': at}
         if graph and limit['n'] > MAX_GRAPH:
             raise QueryError(tr(f'SELECT GRAPH 最多画 {MAX_GRAPH} 个起点对象；要看总数，用 count()', f'SELECT GRAPH draws at most {MAX_GRAPH} start objects; for a total, use count()'), at)
+    links = _links_clause(r)
     if not r.peek('end'):
         k, v, at = r.tokens[r.i]
         raise QueryError(tr(f'第 {at + 1} 个字附近的“{v}”多出来了，或者这个位置还不支持它', f'"{v}" near character {at + 1} is extra, or is not supported in this position'), at)
-    return {'select': select, 'chains': chains, 'where': where, 'group': group, 'order': order, 'limit': limit, 'graph': bool(graph), **({'today': r.today == {'word'}} if rows else {})}
+    return {'select': select, 'chains': chains, 'where': where, 'group': group, 'order': order, 'limit': limit, 'graph': bool(graph), 'links': links, **({'today': r.today == {'word'}} if rows else {})}
 
 
 def _parse_rows(r: _Reader, listing: dict, steps: bool = False) -> dict:
@@ -584,6 +601,8 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
     query of a plan in steps, which may keep only the objects an earlier step found (`o IN (STEP k)`, o any node: the condition may cross relations); those
     come back as 'within' ([{'via': relation keys from the start to o, 'step': k, 'type': o's type}]), and only when the text has one."""
     parsed = parse(text, params, rows, steps)
+    if parsed.get('links') and (parsed['graph'] or parsed.get('rows')):
+        raise QueryError(tr('LINKS 只用在算数的查询上（count、sum…）：列出或画出对象时，没有关联的对象本来就看得到', 'LINKS is for a query that calculates a number (count, sum...): a list or a picture of objects already shows those with no link'), parsed['links']['at'])
     lists = [c for c in parsed['where'] if 'step' in c]
     viewed = [c for c in parsed['where'] if 'view' in c]
     if lists or viewed:
@@ -706,7 +725,12 @@ def compile_query(text: str, catalog: dict, params: dict | None = None, rows: bo
     if named is not None:
         _sliced_as_allowed(catalog, named, where, group_by)
         within = {'named_measure': {'element': named['id'], 'version': named['version']}}
-    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within, **views}
+    links = {}
+    if parsed.get('links'):
+        if not via and not any(g['via'] for g in group_by):
+            raise QueryError(tr('LINKS 要在查询沿关系走到另一类对象时才写：这条查询没有走关系', 'LINKS is for a query that walks a relation to another type of object: this query walks none'), parsed['links']['at'])
+        links = {'links': parsed['links']['choice']}
+    return {'start': types[start], 'where': where, 'via': via, 'group_by': group_by or None, 'share': share, 'measure': measure, 'top': top, 'order': order, **within, **views, **links}
 
 
 # --- a confirmed measure, read by its name ------------------------------------------------------------------------------------------------------------
@@ -900,6 +924,8 @@ def canonical(query: dict, rows: bool = False) -> dict:
         q['lookup'] = {str(k): str(v) for k, v in query['lookup'].items()}
     if query.get('views'):   # o IN VIEW name: only when the query names one
         q['views'] = list(dict.fromkeys(query['views']))
+    if query.get('links') is not None:   # LINKS INNER / KEPT: only when the query says one
+        q['links'] = query['links']
     if isinstance(query.get('named_measure'), dict):   # measure(name): the confirmed measure it was written by, and its version
         q['named_measure'] = {'element': query['named_measure'].get('element'), 'version': query['named_measure'].get('version')}
     return q
@@ -1043,4 +1069,8 @@ def to_text(query: dict, catalog: dict, rows: bool = False, today: bool = False)
         lines.append(f'LIMIT {q["top"]}')
     if listed is not None and listed.get('limit') is not None:
         lines.append(f'LIMIT {listed["limit"]}')
+    if q.get('links') is not None:
+        if q['links'] not in LINK_CHOICES:
+            raise QueryError(tr('LINKS 只有 INNER 和 KEPT 两种', 'LINKS has two choices only, INNER and KEPT'))
+        lines.append(f'LINKS {q["links"].upper()}')
     return '\n'.join(lines)
