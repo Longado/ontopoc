@@ -20,7 +20,7 @@ class MemoryModel:
     """Writes the plan it was given for a question, and the next memory reply it was given for a proposal; keeps every request and system prompt it received."""
 
     def __init__(self, plan, *memory):
-        self.plan, self.memory, self.requests, self.prompts = plan, list(memory), [], []
+        self.plan, self.memory, self.requests, self.prompts, self.during = plan, list(memory), [], [], None
 
     def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
         request = json.loads(user_prompt)
@@ -28,6 +28,8 @@ class MemoryModel:
         self.prompts.append(system_prompt)
         if 'turns' in request and 'asked' not in request:
             reply = self.memory.pop(0) if len(self.memory) > 1 else self.memory[0]
+            if self.during is not None:   # something happens while the model answers (the person turns a switch)
+                self.during()
         else:
             reply = self.plan
         return ModelCompletion('test', 'test-model', reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False))
@@ -80,7 +82,7 @@ class ProposeAndConfirmTests(MemoryCase):
             self.assertEqual((desk['state'], desk['kind'], desk['proposed_by'], desk['from_model']), ('candidate', 'knowledge', 'Ann', True))
             self.assertEqual((fact['state'], fact['kind']), ('candidate', 'fact'))
             self.assertEqual(desk['against_choices'], [{'dataset': d, 'version': v} for d, v in sorted(answer['datasets'].items())])   # what the page offers to confirm it against
-            self.assertNotIn('against_choices', self.ok(vera.get(URL))['items'][0] if vera.get(URL)[1]['items'] else {})   # a viewer decides nothing
+            self.assertEqual(self.ok(vera.get(URL))['items'], [])   # a viewer reads no candidate of anyone else's
             self.assertNotIn('TEAM MEMORY', self.prompt_of(model, ann))   # a candidate is not a fact
             self.assertNotIn('TEAM MEMORY', self.prompt_of(model, bob))
             self.assertEqual(self.decide(ann, desk, 'confirm', 403, against=self.against(answer))['code'], 'self')
@@ -90,6 +92,8 @@ class ProposeAndConfirmTests(MemoryCase):
             self.decide(vera, desk, 'confirm', 403, against=self.against(answer))   # a viewer is refused at the gate
             confirmed = self.decide(bob, desk, 'confirm', against=self.against(answer))
             self.assertEqual((confirmed['state'], confirmed['confirmed_by']), ('confirmed', 'Bob'))
+            self.assertTrue(confirmed['from_model'])   # the model's words stay marked through a confirmation
+            self.assertTrue(all('against_choices' not in i for i in self.ok(vera.get(URL))['items']))   # a viewer is offered nothing to decide with
             self.assertEqual({k: confirmed['against'][k] for k in ('kind', 'name', 'version', 'stale')},
                              {'kind': 'dataset', 'name': self.against(answer)['dataset'], 'version': self.against(answer)['version'], 'stale': False})
             for client in (ann, bob, vera):   # a confirmed item reaches whoever may read it
@@ -297,11 +301,12 @@ class TwinWorldTests(MemoryCase):
             self.assertEqual(len(self.ok(vera.get(URL))['items']), 2)
             self.rules(admin, {'vera': '宁波'})   # a row rule on customer: she reads some of the rows only
             seen = self.ok(vera.get(URL))
-            self.assertEqual([i['kind'] for i in seen['items']], ['knowledge'])   # the figure over the team's rows is not hers; the note is
-            self.assertEqual(seen['counts']['confirmed'], 1)
+            self.assertEqual((seen['items'], seen['counts']['confirmed']), ([], 0))   # a row rule hides what the turns read, whatever kind the model gave it
             self.assertNotIn('36 after-sales', self.prompt_of(model, vera))
+            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, vera))
             self.assertIn('36 after-sales', self.prompt_of(model, bob))
-            self.assertEqual(vera.get(f'{URL}/{fact["id"]}'), vera.get(f'{URL}/9999'))
+            for item in (fact, desk):
+                self.assertEqual(vera.get(f'{URL}/{item["id"]}'), vera.get(f'{URL}/9999'))
 
     def test_a_builder_a_row_rule_limits_does_not_find_a_fact_over_those_rows_and_an_admin_confirms_it(self):
         model = MemoryModel(CHAIN, {'items': [FACT]})
