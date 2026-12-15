@@ -10,6 +10,7 @@ who, which place, and the model before and after."""
 from __future__ import annotations
 
 import json
+import math
 
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.agent_harness import AGENTS, MODEL_NAME_MAX
@@ -33,6 +34,17 @@ def _text(value, most: int) -> str | None:
     return value[:most] or None
 
 
+def _price(value) -> float | None:
+    """A price per million tokens: a finite number of 0 or more (a number or its text), as the env prices are; anything else is none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        price = float(value)
+    except ValueError:
+        return None
+    return price if math.isfinite(price) and price >= 0 else None
+
+
 def _entry(raw) -> dict | None:
     if isinstance(raw, str):
         raw = {'name': raw}
@@ -42,11 +54,12 @@ def _entry(raw) -> dict | None:
     if name is None:
         return None
     tags = raw.get('tags') if isinstance(raw.get('tags'), list) else []
-    return {'name': name, 'group': _text(raw.get('group'), GROUP_MAX) or '', 'tags': [t for t in (_text(t, TAG_MAX) for t in tags) if t][:TAGS_MAX]}
+    return {'name': name, 'group': _text(raw.get('group'), GROUP_MAX) or '', 'tags': [t for t in (_text(t, TAG_MAX) for t in tags) if t][:TAGS_MAX],
+            'price_in': _price(raw.get('price_in')), 'price_out': _price(raw.get('price_out')), 'images': raw.get('images') if isinstance(raw.get('images'), bool) else None}
 
 
 def parse_models(raw: str | None, default: str | None) -> list[dict]:
-    """The model list for the page and the choice: [{name, group, tags, default}], the default first. `raw` is the setting; bad JSON or a bad entry is left out."""
+    """The model list for the page and the choice: [{name, group, tags, default, price_in, price_out, images}], the default first. `raw` is the setting; bad JSON or a bad entry is left out."""
     text = (raw or '').strip()
     entries: list = []
     if text.startswith('['):
@@ -63,7 +76,7 @@ def parse_models(raw: str | None, default: str | None) -> list[dict]:
         if entry and entry['name'] not in kept:
             kept[entry['name']] = entry
     default = _text(default, MODEL_NAME_MAX)
-    listed = ([kept.pop(default, None) or {'name': default, 'group': '', 'tags': []}] if default else [])
+    listed = ([kept.pop(default, None) or {'name': default, 'group': '', 'tags': [], 'price_in': None, 'price_out': None, 'images': None}] if default else [])
     return [{**m, 'default': i == 0 and bool(default)} for i, m in enumerate((listed + list(kept.values()))[:MODELS_MAX])]
 
 
