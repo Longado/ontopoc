@@ -155,6 +155,7 @@ def _settings(sent: dict | None, asked: dict) -> dict | None:
     return (sent if sent is not None else asked) or None
 
 
+MODEL_NAME_MAX = 100   # characters of the model name a provider sent that are kept and shown
 KEEP_LINES = 5000   # lines of the call log kept: the newest; older ones go at the next prune
 
 
@@ -202,6 +203,8 @@ class LoggedGateway:
 
     def log_call(self, record: dict) -> None:
         tokens_in, tokens_out = tokens_of(record.get('usage'))
+        if isinstance(record.get('model'), str):
+            record = {**record, 'model': record['model'][:MODEL_NAME_MAX]}
         record = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': self.cost(tokens_in, tokens_out)}
         line = json.dumps(record, ensure_ascii=False) + '\n'
         with self._lock:   # three builds run side by side; their lines must not interleave
@@ -223,7 +226,7 @@ class LoggedGateway:
 
     def _prune(self) -> None:
         try:
-            kept = self._path.read_text(encoding='utf-8').splitlines()[-self._keep:]
+            kept = self._path.read_text(encoding='utf-8').split('\n')[:-1][-self._keep:]
             tmp = self._path.with_name(self._path.name + '.tmp')
             tmp.write_text(''.join(line + '\n' for line in kept), encoding='utf-8')
             tmp.replace(self._path)
@@ -239,7 +242,7 @@ class LoggedGateway:
             except OSError:
                 return []
         found = []
-        for line in text.splitlines():
+        for line in text.split('\n'):   # newlines only: splitlines also cuts at U+2028, U+2029 and U+0085, which a JSON line may hold
             try:
                 record = json.loads(line)
             except ValueError:

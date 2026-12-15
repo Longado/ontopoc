@@ -1379,7 +1379,7 @@ def _lookup(conn, sc: dict, parts: dict, query: dict, used, page, views: list | 
     wanted = query['lookup']
     if not isinstance(wanted, dict) or sorted(map(str, wanted)) != sorted(key) or any(isinstance(v, (bool, list, dict)) or v is None for v in wanted.values()):
         return {'status': 'query_limit', 'reason': tr(f'按主键找一个{name}，要写出它的主键：{"、".join(key)}，每列一个值', f'To find one {name} by its key, give its key: {", ".join(key)}, one value each')}
-    if any(query.get(k) not in (None, '', [], {}) for k in ('where', 'via', 'group_by', 'share', 'measure', 'top', 'order', 'list')):
+    if any(query.get(k) not in (None, '', [], {}) for k in ('where', 'via', 'group_by', 'share', 'measure', 'top', 'order', 'list', 'links')):
         return {'status': 'query_limit', 'reason': tr('按主键找一个对象时只写主键，不写别的条件；要按条件列出对象，用列表', 'A lookup by key gives only the key and no other condition; to list the objects that meet conditions, ask for a list')}
     in_views = {v['name'] for v in views}
     if any(u['direction'] in ('include', 'exclude') and u['id'] not in in_views for u in clean_used(used)):   # a meaning (or a view not applied) the question selects rows by: a lookup cannot apply it, and does not drop it either

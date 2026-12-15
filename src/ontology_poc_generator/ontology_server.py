@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path, PurePosixPath
@@ -187,9 +188,10 @@ def interrupted() -> str:
 def prices_from_env() -> tuple[float | None, float | None]:
     """What a million tokens in and out cost on the model the service uses, when the operator says (EIP_MODEL_PRICE_IN, EIP_MODEL_PRICE_OUT); the service does not guess a price."""
     try:
-        return float(os.environ['EIP_MODEL_PRICE_IN']), float(os.environ['EIP_MODEL_PRICE_OUT'])
+        found = float(os.environ['EIP_MODEL_PRICE_IN']), float(os.environ['EIP_MODEL_PRICE_OUT'])
     except (KeyError, ValueError):
         return None, None
+    return found if all(math.isfinite(p) and p >= 0 for p in found) else (None, None)   # nan, inf and a negative price count as none
 
 
 def gateway_from_env(model_name: str | None = None):

@@ -10,12 +10,17 @@ from __future__ import annotations
 import re
 
 from ontology_poc_generator import ask_budget, ask_steps, outside_mcp, pipeline_llm
-from ontology_poc_generator.agent_harness import AGENTS, tokens_of
+from ontology_poc_generator.agent_harness import AGENTS, MODEL_NAME_MAX, tokens_of
 from ontology_poc_generator.ontopoc_query import MAX_STEPS
 
 RECENT = 50   # calls listed
 HTTP = re.compile(r'HTTP Error (\d{3})')
 CALL_FIELDS = ('at', 'agent', 'label', 'prompt_version', 'model', 'ms', 'outcome', 'tokens_in', 'tokens_out', 'cost')
+
+
+def _name(model):
+    """A model name as the provider sent it, cut: a line from before the cut may hold a longer one."""
+    return model[:MODEL_NAME_MAX] if isinstance(model, str) else model
 
 
 def _call(record: dict) -> dict:
@@ -24,7 +29,7 @@ def _call(record: dict) -> dict:
     if tokens_in is None and tokens_out is None:
         tokens_in, tokens_out = tokens_of(record.get('usage'))
     shown = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out}
-    return {k: shown.get(k) for k in CALL_FIELDS}
+    return {**{k: shown.get(k) for k in CALL_FIELDS}, 'model': _name(shown.get('model'))}
 
 
 def _last(record: dict | None) -> dict | None:
@@ -50,7 +55,7 @@ def snapshot(gateway) -> dict:
     for agent, label in AGENTS.items():
         mine = [r for r in records if r.get('agent') == agent]
         last = mine[-1] if mine else None
-        places.append({'agent': agent, 'label': label, 'model': model, 'last_model': last.get('model') if last else None, 'calls': len(mine),
+        places.append({'agent': agent, 'label': label, 'model': model, 'last_model': _name(last.get('model')) if last else None, 'calls': len(mine),
                        'last_at': last.get('at') if last else None, 'last_outcome': last.get('outcome') if last else None})
     ok = next((r for r in reversed(records) if r.get('outcome') == 'ok'), None)
     costs = [c['cost'] for c in calls if c['cost'] is not None]
