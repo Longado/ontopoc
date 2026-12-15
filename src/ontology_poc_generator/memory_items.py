@@ -593,7 +593,7 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             record['named'] += [n for n in kept.get('named', []) if isinstance(n, str)]
             record['types'] += [{'id': t['id']} for t in kept.get('types', []) if isinstance(t, dict) and isinstance(t.get('id'), str)]
             record['definitions'] += [{'id': d} for d in definitions]
-            record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in kept.get('trace', []) if isinstance(s, dict)]
+            record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in ask_steps.built_from(kept)]   # the steps the answer was built from, as a follow-up carries them (types, definitions and datasets above are of the whole record)
             record['datasets'].update({k: v for k, v in (kept.get('datasets') or {}).items() if isinstance(k, str) and isinstance(v, int)})
     if wanted - readable:   # a turn of the person's own that one they can read drew on is no longer theirs to read: what it read counts for this item, and cannot be counted
         changed()
