@@ -69,7 +69,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, published_functions, rights, type_groups
+from ontology_poc_generator import audit_log, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -115,7 +115,7 @@ from ontology_poc_generator.object_relations import (
 from ontology_poc_generator.ontology_graph import lineage_graph, relation_graph, type_uses
 from ontology_poc_generator.batch_confirm import confirm_group, group_detail, queue_with_groups
 from ontology_poc_generator.review_queue import confirm_item, send_back
-from ontology_poc_generator import ask_budget, ask_schedules, board_chat, board_drafter, lang, needed_questions, use_layer, workspace_questions
+from ontology_poc_generator import ask_budget, ask_schedules, board_chat, board_drafter, lang, needed_questions, report_templates, use_layer, workspace_questions
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.type_access import AccessRefused, access_table, dataset_hidden, hidden_columns, set_access, set_column_access, set_values_hidden
 
@@ -145,6 +145,7 @@ TYPE_GROUPS = '/api/workspace/type-groups'   # groups on object types (type_grou
 MEASURES = '/api/workspace/measures'   # confirmed measures (measures): the list and one; put forward, edit, confirm, delete
 SHARED = '/api/workspace/shared'   # value types and shared properties (shared_definitions): the list and one; put forward, edit, confirm, delete, the reach of an edit
 EDITORS = '/api/workspace/editors'   # who may edit an asset, and setting its edit list or owner (rights)
+SKILLS = '/api/workspace/skills'   # the skill library and its scripts (skill_library): the list, one, a run record; write, edit, confirm, run, decide
 FUNCTIONS = '/api/workspace/functions'   # published functions (published_functions): the list, one, a run record; write, edit, try, publish, call, re-run
 LOGGED_WRITES = {'/api/ontology/acceptance': 'acceptance', '/api/ontology/rules': 'rules', '/api/ontology/form': 'form', '/api/ontology/derived': 'derived',
                  '/api/ontology/reference/confirm': 'reference', '/api/ontology/card': 'card'}   # library/import only reads a file and keeps nothing
@@ -2452,6 +2453,56 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def skills_route(self, method: str):
+            """GET /api/workspace/skills (the skills this person may see), /<id> (one: a name, or ~name for their own personal skill), /runs (their run records),
+            /runs/<n> (one); POST /api/workspace/skills (put one forward), /update {id, version, ...}, /confirm {id, version} (a space skill, by another person),
+            /run {skill, profile?, request?} (the script, by the skill's policy), /decide {request, decision} (a waiting run, by a person who did not ask). See
+            skill_library.py. No model is asked; the writes hold runs_lock, a run does not (the sandbox runs one at a time on its own)."""
+            url = urlsplit(self.path)
+            parts = [unquote(p) for p in url.path[len(SKILLS):].split('/') if p]
+            try:
+                payload = self.read_json(USE_BODY) if method == 'POST' else {}
+                if payload is None:
+                    return
+                if not isinstance(payload, dict):
+                    raise ValueError(tr('请求要是一个 JSON 对象', 'The request must be a JSON object'))
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    if method == 'GET' and not parts:
+                        body = skill_library.listing(conn, self.user)
+                    elif method == 'GET' and parts == ['runs']:
+                        body = skill_library.runs(conn, self.user)
+                    elif method == 'GET' and len(parts) == 2 and parts[0] == 'runs':
+                        body = skill_library.run_record(conn, self.user, parts[1])
+                    elif method == 'GET' and len(parts) == 1:
+                        body = skill_library.read(conn, self.user, parts[0])
+                    elif method == 'POST' and url.path == SKILLS:
+                        with runs_lock:
+                            body = skill_library.propose(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SKILLS + '/update':
+                        with runs_lock:
+                            body = skill_library.update(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SKILLS + '/confirm':
+                        with runs_lock:
+                            body = skill_library.confirm(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SKILLS + '/decide':
+                        with runs_lock:
+                            body = skill_library.decide(conn, self.user, payload, self.signer(payload, 'who'))
+                    elif method == 'POST' and url.path == SKILLS + '/run':
+                        body = skill_library.run(conn, self.user, payload, self.signer(payload, 'who'))
+                    else:
+                        self.reply(404, {'error': lang.unknown_endpoint()})
+                        return
+                finally:
+                    conn.close()
+            except skill_library.SkillRefused as exc:
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def measures_route(self, method: str):
             """GET /api/workspace/measures (the measures this person may see), /<id> (one); POST /api/workspace/measures (put one forward), /update {id, version, ...},
             /confirm {id, version} (its whole-data value worked out through the engine and kept with it), /delete {id, version}. See measures.py. No model is asked;
@@ -2700,6 +2751,27 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             except board_drafter.BoardDraftRefused as exc:
                 self.reply(exc.status, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
+        def report_run_post(self):
+            """POST /api/workspace/report-templates/run {id}: a template filled in for this person (report_templates). Each section is answered under their own access;
+            a question section asks the model without the lock and takes one of the person's hourly asks, a query section asks none. Nothing is stored."""
+            try:
+                payload = self.read_json(USE_BODY)
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            if payload is None:
+                return
+            try:
+                conn = open_workspace(output_dir / 'workspace.sqlite')
+                try:
+                    body = report_templates.run(conn, gateway, self.user, payload)
+                finally:
+                    conn.close()
+            except (QaRefused, DashboardRefused) as exc:
+                self.reply(exc.status, {'error': str(exc)}, retry_after(exc))
                 return
             self.reply(200, body)
 
@@ -2983,6 +3055,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == FUNCTIONS or self.path.startswith(FUNCTIONS + '/'):
                 self.functions_route('GET')
+                return
+            if urlsplit(self.path).path == SKILLS or self.path.startswith(SKILLS + '/'):
+                self.skills_route('GET')
                 return
             if urlsplit(self.path).path == TYPE_GROUPS:
                 self.type_groups_route('GET')
@@ -3295,6 +3370,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             if self.path in ('/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply'):   # a board from the chat
                 self.board_chat_post()
                 return
+            if self.path == '/api/workspace/report-templates/run':   # under the use layer's prefix, but a question section asks the model
+                self.report_run_post()
+                return
             if use_layer.owns(self.path):
                 self.use_route('POST')
                 return
@@ -3348,6 +3426,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (MEASURES, MEASURES + '/update', MEASURES + '/confirm', MEASURES + '/delete'):
                 self.measures_route('POST')
+                return
+            if self.path in (SKILLS, SKILLS + '/update', SKILLS + '/confirm', SKILLS + '/decide', SKILLS + '/run'):
+                self.skills_route('POST')
                 return
             if self.path in (FUNCTIONS, FUNCTIONS + '/update', FUNCTIONS + '/confirm', FUNCTIONS + '/debug', FUNCTIONS + '/call', FUNCTIONS + '/rerun'):
                 self.functions_route('POST')

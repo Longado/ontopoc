@@ -145,6 +145,7 @@ export function itemHref(item) {
   if (item.kind === "pipeline") return hrefFor({ page: "pipeline", name: item.id, view: "confirm" });   // a pipeline is confirmed on its own screen, after reading what changed
   if (item.kind === "view") return hrefFor({ page: "type", id: item.id, tab: "views" });
   if (item.kind === "derived") return hrefFor({ page: "type", id: item.id, tab: "derived" });
+  if (item.kind === "skill_run") return hrefFor({ page: "skills" });
   if (item.kind === "action" || item.kind === "approval" || item.kind === "batch_approval") return hrefFor({ page: "type", id: item.id, tab: "actions" });
   return hrefFor({ page: "type", id: item.id, tab: "props" });
 }

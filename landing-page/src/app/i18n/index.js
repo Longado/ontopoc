@@ -21,6 +21,7 @@ import enPages from "./en/pages.js"; // areas
 import enNotices from "./en/notices.js"; // areas
 import enWatches from "./en/watches.js"; // areas
 import enAsksched from "./en/asksched.js"; // areas
+import enReports from "./en/reports.js"; // areas
 import enNeeded from "./en/needed.js"; // areas
 import enCases from "./en/cases.js"; // areas
 import enQuestions from "./en/questions.js"; // areas
@@ -47,6 +48,7 @@ import zhPages from "./zh/pages.js"; // areas
 import zhNotices from "./zh/notices.js"; // areas
 import zhWatches from "./zh/watches.js"; // areas
 import zhAsksched from "./zh/asksched.js"; // areas
+import zhReports from "./zh/reports.js"; // areas
 import zhNeeded from "./zh/needed.js"; // areas
 import zhCases from "./zh/cases.js"; // areas
 import zhQuestions from "./zh/questions.js"; // areas
@@ -78,6 +80,8 @@ import zhReview from "./zh/review.js"; // areas
 import zhTypes from "./zh/types.js"; // areas
 import enProfiles from "./en/profiles.js"; // areas
 import enFunctions from "./en/functions.js"; // areas
+import enSkills from "./en/skills.js"; // areas
+import zhSkills from "./zh/skills.js"; // areas
 import zhProfiles from "./zh/profiles.js"; // areas
 import zhFunctions from "./zh/functions.js"; // areas
 import zhWriteback from "./zh/writeback.js"; // areas
@@ -98,8 +102,8 @@ Object.assign(AREAS.en, { agents: enAgents, ask: enAsk, boards: enBoards, pages:
 Object.assign(AREAS.zh, { agents: zhAgents, ask: zhAsk, boards: zhBoards, pages: zhPages, cases: zhCases, questions: zhQuestions, documents: zhDocuments, needed: zhNeeded, notices: zhNotices, watches: zhWatches, profiles: zhProfiles }); // areas (T3)
 
 export const LOCALES = ["en", "zh"];
-Object.assign(AREAS.en, { writeback: enWriteback, asksched: enAsksched }); // areas (A15)
-Object.assign(AREAS.zh, { writeback: zhWriteback, asksched: zhAsksched }); // areas (A15)
+Object.assign(AREAS.en, { writeback: enWriteback, asksched: enAsksched, reports: enReports }); // areas (A15)
+Object.assign(AREAS.zh, { writeback: zhWriteback, asksched: zhAsksched, reports: zhReports }); // areas (A15)
 Object.assign(AREAS.en, { outside: enOutside }); // areas (A3)
 Object.assign(AREAS.zh, { outside: zhOutside }); // areas (A3)
 Object.assign(AREAS.en, { rights: enRights }); // areas (rights)
@@ -108,6 +112,8 @@ Object.assign(AREAS.en, { audit: enAudit }); // areas (V6)
 Object.assign(AREAS.zh, { audit: zhAudit }); // areas (V6)
 Object.assign(AREAS.en, { functions: enFunctions }); // areas
 Object.assign(AREAS.zh, { functions: zhFunctions }); // areas
+Object.assign(AREAS.en, { skills: enSkills }); // areas
+Object.assign(AREAS.zh, { skills: zhSkills }); // areas
 const STORAGE_KEY = "ontopoc.locale";
 const INTL = { en: "en-US", zh: "zh-CN" };
 const dev = () => Boolean(import.meta.env?.DEV);

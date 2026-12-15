@@ -18,6 +18,7 @@ import { ConfirmPage } from "./ConfirmPage.jsx";
 import { NeededPage } from "./NeededPage.jsx";
 import { ProfilesPage } from "./ProfilesPage.jsx";
 import { FunctionsPage } from "./FunctionsPage.jsx";
+import { SkillsPage } from "./SkillsPage.jsx";
 import { McpServersPage } from "./McpServersPage.jsx";
 import { AgentLinkPage } from "./AgentLinkPage.jsx";
 import { CaseCheckPage } from "./CaseCheckPage.jsx";
@@ -34,6 +35,7 @@ import { QaPage } from "./QaPage.jsx";
 import { SchedulesPage } from "./SchedulesPage.jsx";
 import { WatchesPage } from "./WatchesPage.jsx";
 import { AskSchedulesPage } from "./AskSchedulesPage.jsx";
+import { ReportsPage } from "./ReportsPage.jsx";
 import { SourcePage } from "./SourcePage.jsx";
 import { SourcesPage } from "./SourcesPage.jsx";
 import { RelationForm } from "./RelationForm.jsx";
@@ -320,6 +322,8 @@ const VIEWS = {
   confirmgroup: (route) => <ConfirmGroupPage key={`${route.dataset}@${route.version}`} route={route} />,
   agents: () => <AgentsPage />,
   profiles: () => <ProfilesPage />,
+  skills: () => <SkillsPage />,
+  skill: (route) => <SkillsPage key={route.id} route={route} />,
   functions: () => <FunctionsPage />,
   function: (route) => <FunctionsPage key={route.id} route={route} />,
   mcpservers: () => <McpServersPage />,
@@ -342,6 +346,7 @@ const VIEWS = {
   watches: (route) => <WatchesPage route={route} />,
   watch: (route) => <WatchesPage route={route} />,
   scheduled: (route) => <AskSchedulesPage route={route} />,
+  reports: (route) => <ReportsPage route={route} />,
   planned: (route) => <Planned route={route} />,
 };
 

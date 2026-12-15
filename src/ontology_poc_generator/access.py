@@ -92,6 +92,10 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/profiles(/(update|confirm))?', 'builder', by_path('edit_profiles', {'/api/workspace/profiles/confirm': 'confirm'})),   # put forward and edited by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS)
     ('GET', r'/api/workspace/functions(/.+)?', 'viewer', None),   # published functions: the published ones a person may read every input of; for a builder also drafts and code; runs/<n>: one's own run record (published_functions)
     ('POST', r'/api/workspace/functions(/(update|confirm|debug))?', 'builder', by_path('edit_functions', {'/api/workspace/functions/confirm': 'confirm'})),   # written, edited and tried by a builder at the page (SIGNED_IN_POSTS), published by another (PERSON_ONLY_POSTS)
+    ('GET', r'/api/workspace/skills(/.+)?', 'viewer', None),   # the skill library: a builder every space skill and their own personal ones, anyone else the confirmed space skills their use list lets them use and their own; runs/<n>: one's own run record (skill_library)
+    ('POST', r'/api/workspace/skills(/(update|confirm))?', 'builder', by_path('edit_profiles', {'/api/workspace/skills/confirm': 'confirm'})),   # a skill, space or personal, put forward and edited by a builder at the page (SIGNED_IN_POSTS), a space skill confirmed by another (PERSON_ONLY_POSTS)
+    ('POST', r'/api/workspace/skills/run', 'viewer', 'ask'),   # a skill's script asked to run under its policy (off, ask, allowed) or an approved request run: a person only (SIGNED_IN_POSTS: a token is refused), as that person reads
+    ('POST', r'/api/workspace/skills/decide', 'builder', 'confirm'),   # a waiting script run of a space skill approved or rejected by a builder who did not ask for it: a person only (SIGNED_IN_POSTS: a token is refused)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder', by_path('edit_types', {'/api/workspace/shared/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
     ('GET', r'/api/workspace/measures(/[^/]+)?', 'viewer', None),   # confirmed measures: every one for a builder, a confirmed one for a viewer, none that reads a column kept from the reader; the whole-data value only to one no rule limits (measures)
@@ -148,6 +152,9 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('GET', r'/api/workspace/ask-schedules(/[0-9]+)?', 'viewer', None),   # the scheduled questions and boards a person may read, with the counts of all, running and paused; the run history is theirs (or every push, for who may edit it)
     ('POST', r'/api/workspace/ask-schedules(/(update|delete|pause|resume))?', 'viewer', 'ask'),   # made and changed by a person who may edit the question or board (checked on the row: ask_schedules); a token never
     ('POST', r'/api/workspace/ask-schedules/subscribe', 'viewer', 'subscribe'),   # yourself if you may read it, someone else if you may edit it
+    ('GET', r'/api/workspace/report-templates(/[0-9]+)?', 'viewer', None),   # the templates a person may open (report_templates): the owner and admins every one of theirs, others the published ones' headings
+    ('POST', r'/api/workspace/report-templates(/(update|delete))?', 'builder', 'edit_boards'),   # made and changed by a person at the page, the owner or an admin on the row (report_templates); a token never
+    ('POST', r'/api/workspace/report-templates/run', 'viewer', 'ask'),   # filled in under the reader's own access; a section may ask the model, so a person at the page only (SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/notices/read', 'viewer', None),
     ('POST', r'/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?', 'builder', by_path('edit_pipelines', {'/api/workspace/pipelines/confirm': 'confirm'})),   # confirming needs a second person who did not edit it (workspace_pipelines.confirm_pipeline)
     ('POST', r'/api/workspace/sources/(pull|refresh)', 'builder', 'manage_sources'),   # reading a table into a dataset is a builder's, like an upload (and the dataset's types' edit lists: rights.may_write_dataset)
@@ -280,6 +287,7 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/profiles/confirm',        # an agent profile, confirmed by a person (agent_profiles)
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
+    '/api/workspace/skills/confirm',          # a space skill confirmed by a person who did not write or change it (skill_library)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
     '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
     '/api/workspace/measures/confirm',        # a measure, confirmed by a person who did not write or change it, with its whole-data value then (measures, D19)
@@ -314,8 +322,12 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a question or board worked out on a clock and pushed to its subscribers: made, changed, paused and subscribed by a person at the page (ask_schedules)
                    '/api/workspace/ask-schedules', '/api/workspace/ask-schedules/update', '/api/workspace/ask-schedules/delete', '/api/workspace/ask-schedules/pause',
                    '/api/workspace/ask-schedules/resume', '/api/workspace/ask-schedules/subscribe',
+                   # a report template (report_templates): made, changed and deleted by a person at the page; filling one in can ask the model, which spends the person's own allowance
+                   '/api/workspace/report-templates', '/api/workspace/report-templates/update', '/api/workspace/report-templates/delete', '/api/workspace/report-templates/run',
                    '/api/workspace/dashboards/chat/start', '/api/workspace/dashboards/chat/propose', '/api/workspace/dashboards/chat/apply',
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
+                   '/api/workspace/skills/run', '/api/workspace/skills/decide',   # a script run asked or approved: by a named person, who reads what they may (skill_library)
+                   '/api/workspace/skills', '/api/workspace/skills/update',   # a library skill's text and script are written by a named person at the page (skill_library)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)

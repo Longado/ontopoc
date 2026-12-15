@@ -263,6 +263,10 @@ CALLS = [
     ('POST', '/api/workspace/functions/call', {'function': 'valid_amounts', 'profile': 'desk'}),
     ('GET', '/api/workspace/functions/runs/{run}', None),
     ('POST', '/api/workspace/functions/rerun', {'record': '{run}'}),
+    ('GET', '/api/workspace/skills', None),   # the skill library: what each reader may use, and the runs they asked (skill_library)
+    ('GET', '/api/workspace/skills/desk-tone', None),
+    ('GET', '/api/workspace/skills/~desk-tone', None),
+    ('GET', '/api/workspace/skills/runs', None),
     ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/shared', None),   # value types and shared properties (shared_definitions): a type kept from the reader is not named, nor its counts
     ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
@@ -374,6 +378,9 @@ CALLS = [
     ('GET', '/api/workspace/ask-schedules', None),   # scheduled questions: the ones of what a reader may read, with the counts of those shown (ask_schedules)
     ('GET', '/api/workspace/ask-schedules/1', None),
     ('GET', '/api/workspace/ask-schedules/999', None),
+    ('GET', '/api/workspace/report-templates', None),   # report templates: the ones a reader may open (report_templates)
+    ('GET', '/api/workspace/report-templates/1', None),
+    ('GET', '/api/workspace/report-templates/999', None),
     ('GET', '/api/workspace/assistant/turns', None),
     ('GET', '/api/workspace/assistant/turns/1', None),
     ('GET', '/api/workspace/permissions', None),
@@ -431,6 +438,9 @@ POST_CLASSES = {
     '/api/workspace/functions(/(update|confirm|debug))?': TRACE + '; ' + WRITES + ' (a function put forward, edited or published by another person: published_functions); debug ' + DRAFT,
     '/api/workspace/measures(/(update|confirm|delete))?': TRACE + '; ' + WRITES + ' (a measure put forward, edited, confirmed by another person or deleted: measures)',
     '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
+    '/api/workspace/skills(/(update|confirm))?': TRACE + '; ' + WRITES + ' (a library skill put forward, edited or confirmed by another person: skill_library)',
+    '/api/workspace/skills/run': TRACE + '; ' + WRITES + ' (a skill script run, or asked to run: each keeps a run record of its own, read as the person who asked)',
+    '/api/workspace/skills/decide': TRACE + '; ' + WRITES + ' (a waiting script run approved or rejected by a person who did not ask for it)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
     '/api/workspace/questions-queue/rule': TRACE + '; ' + WRITES + ' (a ruling, or an owner named, is kept; a two-reading question is ruled through choose)',
@@ -457,6 +467,8 @@ POST_CLASSES = {
     '/api/workspace/watches(/(update|delete|run))?': TRACE + '; ' + WRITES + ' (run works a watch out again and writes its run record and the notices it sends)', '/api/workspace/watches/subscribe': TRACE + '; ' + WRITES,
     '/api/workspace/ask-schedules(/(update|delete|pause|resume))?': TRACE + '; ' + WRITES + ' (a schedule of a question or board: its clock, its subscribers and a line of the log; a person at the page, never a token)',
     '/api/workspace/ask-schedules/subscribe': TRACE + '; ' + WRITES,
+    '/api/workspace/report-templates(/(update|delete))?': TRACE + '; ' + WRITES + ' (a template of sections: a person at the page, never a token; a line of the log)',
+    '/api/workspace/report-templates/run': TRACE + '; ' + DRAFT + ' (a report filled in for the reader, kept nowhere; a question section asks the model and takes one ask of the hourly allowance)',
     '/api/workspace/pipelines(/(update|confirm|preview|summary|columns|review|run|format-guess|expression/(check|trial)|llm/(state|trial|label|review|clear-cache)|ai/(parse|draft|explain)))?':
         TRACE + '; ' + WRITES + '; preview, summary, columns, review, format-guess, expression/*, llm/* and ai/* ' + DRAFT,
     '/api/workspace/sources/(pull|refresh)': TRACE + '; ' + WRITES, '/api/workspace/sources(/(update|delete|test))?': WRITES + '; test reaches an outside database',
@@ -614,7 +626,7 @@ TRACE_MS = re.compile(r'\$(\.result\.(structuredContent|content\[0\]\.text<json>
 
 
 def trace_time(key: str, path: str, values) -> bool:
-    return (key.startswith('trace ') and TRACE_MS.fullmatch(path) is not None and all(isinstance(v, int) and not isinstance(v, bool) for v in values))
+    return (key.startswith('trace ') and (TRACE_MS.fullmatch(path) is not None or (key.endswith(' skill run') and path == '$.record.ms')) and all(isinstance(v, int) and not isinstance(v, bool) for v in values))   # a skill script run's own time too
 
 
 def compared(key: str, a, b) -> dict:
@@ -631,7 +643,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
 DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
-                 'graph_get': 0, 'use_layer.get': 29, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
+                 'graph_get': 0, 'use_layer.get': 32, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3, 'functions_route': 3, 'audit_route': 2}
 DISPATCH_PREFIX = {'workspace_get': '/api/workspace/', 'types_get': '/api/workspace/types', 'pipelines_get': '/api/workspace/pipelines', 'ask_get': '/api/workspace/ask',
@@ -908,6 +920,8 @@ def build_state(team, variant: str, fake=None):
     must(admin.post('/api/settings', {'python_steps': True}), 'python switch')   # the function below is published before the profile that grants it
     made = must(ann.post('/api/workspace/functions', FUNCTION), 'function')
     must(bob.post('/api/workspace/functions/confirm', {'id': made['id'], 'version': made['version']}), 'publish function')
+    skill = must(ann.post('/api/workspace/skills', LIB_SKILL), 'library skill')
+    must(bob.post('/api/workspace/skills/confirm', {'id': skill['id'], 'version': skill['version']}), 'confirm library skill')
     profile = must(ann.post('/api/workspace/profiles', PROFILE), 'agent profile')   # proposed by ann, confirmed by bob; it covers only what every state holds
     profile = must(ann.post('/api/workspace/profiles/skills', {'profile': profile['id'], 'version': profile['version'], 'files': SKILL_FILES}), 'imported skill')
     profile = must(bob.post('/api/workspace/profiles/confirm', {'id': profile['id'], 'version': profile['version']}), 'confirm agent profile')
@@ -928,6 +942,8 @@ def build_state(team, variant: str, fake=None):
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
                                                    'when': {'op': 'gt', 'value': 0}, 'channel': 'in_app', 'recipients': [ids['vera'], ids['lena'], ids['bob']]}), 'watch')
     must(ann.post('/api/workspace/watches/run', {'id': watch['id']}), 'watch run')   # each reader's number over the rows they may read, in their notice
+    must(ann.post('/api/workspace/report-templates', {'name': 'Orders report', 'scope': 'everyone', 'sections': [   # published to everyone, over what every state holds: a reader's list, detail and run
+        {'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}, {'heading': 'Customers', 'query': 'SELECT count(c) FROM (c:Customer)'}]}), 'report template')
     if variant in TRACE_WORLDS:
         build_trace(team, variant, ids, fake)
     # the hidden additions
@@ -1249,6 +1265,12 @@ NOTES = 'note_id,text\nN1,call back\nN2,price asked\n'
 RULES_DOC = ('order-rules.md', '# Order rules\n\n1.1 A paid order is shipped within five working days.\n\n1.2 A delivered order is closed after thirty days.\n')   # numbered clauses, for the drafter
 LENA_FUNCTION = {**FUNCTION, 'english_name': 'lena_amounts', 'name': 'Lena amounts'}
 LENA_PROFILE = {**PROFILE, 'english_name': 'lena_desk', 'name': 'Lena desk', 'skills': ['documents'], 'functions': [], 'scope': {**PROFILE['scope'], 'views': []}}
+# A library skill (skill_library): the team's, with a script its policy lets run; and the ones Lena writes, a personal one that reads what she may read
+LIB_SKILL = {'scope': 'space', 'files': [{'path': 'SKILL.md', 'text': '---\nname: desk-tone\ndescription: How the desk words answers.\n---\n\nName the customer first.\n'}],
+             'script': {'code': FUNCTION['code'].replace("tables['valid']", "tables['orders']").replace("{r['order_id'] for r in tables['orders']}", "{r['order_id'] for r in tables['orders']}"),
+                        'inputs': [{'name': 'orders', 'type': 'order'}], 'columns': FUNCTION['columns']}, 'policy': 'allowed'}
+LENA_SKILL = {**LIB_SKILL, 'files': [{'path': 'SKILL.md', 'text': LIB_SKILL['files'][0]['text'].replace('desk-tone', 'lena-tone')}]}
+LENA_MINE = {**LENA_SKILL, 'scope': 'personal', 'files': [{'path': 'SKILL.md', 'text': LIB_SKILL['files'][0]['text'].replace('desk-tone', 'lena-mine')}]}
 LENA_BOARD = {'name': 'Lena board', 'scope': 'everyone', 'spec': {'components': [{'id': 'n', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number'}},
                                                                                {'id': 'lone', 'title': 'Customer orders', 'query': {'type': 'customer'},
                                                                                 'chart': {'kind': 'bar', 'group': 'customer_id', 'measure': 'derived:order_count', 'fn': 'sum'}}], 'filters': []}}
@@ -1495,6 +1517,15 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('profile confirm', lena, 'POST', '/api/workspace/profiles/confirm', {'id': LENA_PROFILE['english_name'], 'version': prof().get('version')})
     _, link = t('profile link', lena, 'POST', '/api/workspace/profile-links', {'profile': 'desk', 'readers': [ids['vera']], 'days': 1})
     t('profile link revoke', lena, 'POST', '/api/workspace/profile-links/revoke', {'link': (link.get('link') or {}).get('id') if isinstance(link, dict) else 0})
+    # library skills (skill_library): she puts one forward, edits it, tries to confirm her own (refused), runs a personal one that reads what she may read, and tries to decide a request
+    _, skill = t('skill', lena, 'POST', '/api/workspace/skills', LENA_SKILL)
+    skill = skill if isinstance(skill, dict) else {}
+    _, skill = t('skill update', lena, 'POST', '/api/workspace/skills/update', {**LENA_SKILL, 'id': skill.get('id'), 'version': skill.get('version'), 'policy': 'ask'})
+    skill = skill if isinstance(skill, dict) else {}
+    t('skill confirm', lena, 'POST', '/api/workspace/skills/confirm', {'id': skill.get('id'), 'version': skill.get('version')})
+    t('skill personal', lena, 'POST', '/api/workspace/skills', LENA_MINE)
+    t('skill run', lena, 'POST', '/api/workspace/skills/run', {'skill': '~lena-mine'})
+    t('skill decide', lena, 'POST', '/api/workspace/skills/decide', {'request': 1, 'decision': 'approve'})
     t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)
     fn = lambda: get('/api/workspace/functions/' + LENA_FUNCTION['english_name'])
     t('function update', lena, 'POST', '/api/workspace/functions/update', {**LENA_FUNCTION, 'id': LENA_FUNCTION['english_name'], 'version': fn().get('version'), 'name': 'Lena amounts two'})
@@ -1562,6 +1593,11 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('ask schedule resume', lena, 'POST', '/api/workspace/ask-schedules/resume', {'id': ask_schedule.get('id')})
     t('ask schedule subscribe', lena, 'POST', '/api/workspace/ask-schedules/subscribe', {'id': ask_schedule.get('id'), 'on': False})
     t('ask schedule delete', lena, 'POST', '/api/workspace/ask-schedules/delete', {'id': ask_schedule.get('id')})
+    _, report = t('report template', lena, 'POST', '/api/workspace/report-templates', {'name': 'Lena report', 'scope': 'everyone', 'sections': [{'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}]})   # a report template (report_templates): made, changed, run and deleted
+    report = report if isinstance(report, dict) else {}
+    t('report template update', lena, 'POST', '/api/workspace/report-templates/update', {'id': report.get('id'), 'version': report.get('version'), 'name': 'Lena report 2', 'scope': 'everyone', 'sections': [{'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}]})
+    t('report template run', lena, 'POST', '/api/workspace/report-templates/run', {'id': report.get('id')})
+    t('report template delete', lena, 'POST', '/api/workspace/report-templates/delete', {'id': report.get('id')})
     t('thread delete', lena, 'POST', '/api/workspace/ask/threads/delete', {'id': (thread.get('thread') or {}).get('id') if isinstance(thread, dict) else 0})
     t('tally', lena, 'GET', '/api/workspace/ask/tally')
     t('privacy', lena, 'POST', '/api/workspace/types/privacy', {'id': 'order', 'column': 'order_date', 'hide_values': True})   # last: a don't-send mark changes what later asks send

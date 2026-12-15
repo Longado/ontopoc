@@ -186,6 +186,8 @@ def queue(conn, user: dict | None, light: bool = False) -> dict:
     items += [approval_item(r, conn, user) for r in open_records(conn, user)]   # the submissions waiting for a second person: a card each
     from ontology_poc_generator.action_batches import open_batches   # it reads object_actions, as this module does
     items += [batch_item(b) for b in open_batches(conn, user)]   # a batch waits as one card, its children under it
+    from ontology_poc_generator import skill_library   # it reads this module's neighbours
+    items += skill_library.waiting_cards(conn, user)   # a skill's script waiting for a person to approve that run: a card each, decided through the skill's own route
     items += conflict_items(conn, user, light)   # two rules that disagree (cited_rules): a finding each, confirmable once a "known" note waits that this person did not write
     items.sort(key=lambda i: (not i['can_confirm'], ORDER[i['state']], i['element']))
     unchecked = sum(1 for i in items if i.get('rules_unchecked'))

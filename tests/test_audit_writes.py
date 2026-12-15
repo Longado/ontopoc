@@ -50,6 +50,7 @@ ELSEWHERE = (   # module tests that drive the writes the D-2 world does not, thr
     'tests.test_action_batch.BatchTests.test_an_undo_batch_reverses_every_child_under_one_approval_and_a_delete_batch_comes_back',   # actions/batch, /decide, /undo
     'tests.test_action_batch.BatchTests.test_a_child_is_decided_and_withdrawn_only_through_its_batch_and_withdraw_and_expiry_act_on_the_whole_batch',   # /withdraw
     'tests.test_agent_batch_requests.TokenBatchTests.test_a_token_requests_an_edit_batch_that_waits_as_one_request_and_its_owner_cannot_approve_it',   # a token's batch
+    'tests.test_skill_library.AskWithoutSandboxTests.test_an_ask_request_waits_and_is_decided_whether_or_not_the_sandbox_is_here',   # skills/run (a request that waits), skills/decide: no sandbox needed
     'tests.test_agent_batch_requests.TokenBatchTests.test_a_tokens_replay_is_kept_as_a_line_of_its_own',   # a token's replay: its agent_request line and its log line
 )
 
@@ -158,6 +159,10 @@ def extra_writes(team, ids):
     must(admin.post('/api/workspace/ask-schedules/resume', {'id': made['id']}), 'ask schedule resume')
     must(admin.post('/api/workspace/ask-schedules/subscribe', {'id': made['id'], 'on': False}), 'ask schedule subscribe')
     must(admin.post('/api/workspace/ask-schedules/delete', {'id': made['id']}), 'ask schedule delete')
+    sections = [{'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:Order)'}]   # a report template: made, changed and deleted
+    report = must(admin.post('/api/workspace/report-templates', {'name': 'Audit report', 'sections': sections}), 'report template')
+    must(admin.post('/api/workspace/report-templates/update', {'id': report['id'], 'version': report['version'], 'name': 'Audit report 2'}), 'report template update')
+    must(admin.post('/api/workspace/report-templates/delete', {'id': report['id']}), 'report template delete')
     must(vera.post('/api/workspace/ask/threads/delete', {'id': thread}), 'delete thread')
     notices = must(vera.get('/api/workspace/notices'), 'notices')['notices']
     must(vera.post('/api/workspace/notices/read', {'ids': [notices[0]['id']]}), 'notice read')
