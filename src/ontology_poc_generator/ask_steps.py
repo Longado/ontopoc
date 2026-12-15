@@ -671,9 +671,9 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             if problem is None:
                 break
     except StepsRefused as refused:
-        result = refused.result
+        result = _name_refused(conn, sc, parts, known, refused.result, reply)
         reasoning = str(reply.get('reasoning') or '') if isinstance(reply, dict) else ''
-        return {**result, 'reasoning': reasoning, 'model': model, 'definitions': [], 'types': [], 'datasets': {}, 'numbers': [], **said,
+        return {**result, 'reasoning': reasoning, 'model': model, 'numbers': [], **said,
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': result['reason'], 'failed': True}]}
     reasoning = str(reply.get('reasoning') or '') if isinstance(reply, dict) else ''
     said = {**said, 'reasoning': reasoning, 'model': model}
@@ -810,6 +810,29 @@ def _stood_on(conn, sc: dict, parts: dict, step: dict) -> tuple[list[dict], dict
     views = [{'name': v, 'element': f'{VIEW_PREFIX}{v}'} for v in step['views'] if v in sc['views']]
     lines, _, datasets = wq._used_definitions(conn, sc, parts, read, walked, fields, views)
     return lines, datasets
+
+
+def _name_refused(conn, sc: dict, parts: dict, known: set, result: dict, reply) -> dict:
+    """A plan refused before anything ran, with each step that reads as the steps of a plan do named by what it is written on (_stood_on), and the answer's types,
+    definitions and datasets built from them, so that reopening it and following it up check them. A step that does not read (the blocking one, or one cut by the
+    refusal) keeps its text only when it is the refused step, whose definition the refusal names; any other loses its text."""
+    steps = reply.get('steps') if isinstance(reply, dict) and isinstance(reply.get('steps'), list) else []
+    failed = (result.get('refusal') or {}).get('step')
+    catalog = wq.query_catalog(sc)
+    trace, datasets = [], {}
+    for t, given in zip(result.get('trace') or [], steps):
+        try:
+            query = compile_query(given['query'], catalog, rows=True, steps=True)
+            views = [v for v in given.get('views') or [] if isinstance(v, str)] + query.pop('views', [])
+            query.pop('named_measure', None)
+            lines, ds = _stood_on(conn, sc, parts, {'query': query, 'views': [v for v in dict.fromkeys(views) if v in known]})
+        except (QueryError, KeyError, TypeError, AttributeError, ValueError):
+            trace.append(t if t['step'] == failed else {**t, 'written': None})
+            continue
+        trace.append({**t, 'definitions': lines, 'datasets': ds})
+        datasets.update(ds)
+    definitions = list({d['id']: d for t in trace for d in t.get('definitions') or []}.values())
+    return {**result, 'trace': trace, 'definitions': definitions, 'types': _all_types(sc, trace, []), 'datasets': datasets}
 
 
 def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
@@ -967,8 +990,8 @@ def again(conn, user: dict | None, sc: dict, record: dict, question: str) -> dic
     try:
         plan, problem = _plan(conn, user, sc, reply, known, offset)
     except StepsRefused as refused:
-        result = refused.result
-        return {**result, **said, 'definitions': [], 'types': [], 'datasets': {}, 'numbers': [],
+        result = _name_refused(conn, sc, parts, known, refused.result, reply)
+        return {**result, **said, 'numbers': [],
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': result['reason'], 'failed': True}]}
     if problem is not None or not plan:
         return None

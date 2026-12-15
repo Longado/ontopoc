@@ -456,6 +456,20 @@ class RefusedPlanTests(StepsCase):
             self.assertNotIn('earlier', model.requests[before])
             self.assertNotIn('售后工单', json.dumps(model.requests[before], ensure_ascii=False))
 
+    def test_a_follow_up_drops_a_plan_refused_for_another_step_once_a_type_only_a_non_blocking_step_names_is_hidden(self):
+        model = PlanModel(self.TICKETS, {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, ticket_confirmed=False)
+            admin, ann = team['admin'], team['ann']
+            body = self.ask(ann, '电机产品的相关记录有多少？', conversation='c1')[1]
+            self.assertEqual((body['status'], body['refusal']['kind'], body['refusal']['step']), ('refused', 'unsettled', 2), body)
+            self.assertIn('product', [t['id'] for t in body['types']])   # step 1 was not the blocking one: the answer still names what it reads
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'product', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            before = len(model.requests)
+            follow = self.ask(ann, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('earlier', model.requests[before])
+
     def test_a_plan_refused_because_no_step_applies_a_definition_names_what_its_steps_are_written_on(self):
         question = '买过电机类产品的客户，有多少已取消的订单？'
         dropped = {'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
