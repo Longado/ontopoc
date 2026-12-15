@@ -307,3 +307,43 @@ class NamedKnownNeverNullTests(MemoryCase):
             self.assertEqual(status, 409)
             self.assertNotIn('needs_rewording', json.dumps(body))
             self.assertEqual(self.ok(ann.get(f'{URL}/{item["id"]}'))['text'], item['text'])   # nothing was written
+
+
+class PeopleCarryAttributesTests(MemoryCase):
+    def test_a_reader_whose_rows_come_from_an_attribute_rule_is_counted_in_the_audience(self):
+        model = MemoryModel(AMOUNT, {'items': [TICKET_WORDS]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera, bob = team['admin'], team['vera'], team['bob']
+            self.assertEqual(admin.post('/api/users', {'username': 'walt', 'display_name': 'Walt', 'role': 'viewer', 'password': 'first password 1'})[0], 200)
+            for name in ('vera', 'bob', 'walt'):
+                self.assertEqual(admin.post('/api/users/update', {'id': self.user_id(admin, name), 'attrs': {'cust': 'KH001'}})[0], 200)
+            self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': '客户编号', 'user_attr': 'cust'}]})[0], 200)   # each reader gets the orders of the customer their own attribute names
+            visible = [self.user_id(admin, n) for n in ('ann', 'bob', 'vera', 'root')]
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': visible})[0], 200)   # walt may not read tickets
+            thread, _ = self.asked(vera, AMOUNT_QUESTION)
+            made = self.propose(vera, thread)
+            self.assertEqual(made['items'], [])   # walt reads the same orders as vera and may not see the ticket named in the words: the same as with a rule that names people
+            self.assertEqual([d['why'] for d in made['dropped']], ['words'])
+
+
+class AuditSharesOneMemoTests(MemoryCase):
+    def test_the_audit_builds_the_named_things_once_for_all_the_memory_elements(self):
+        from ontology_poc_generator import audit_log
+        items = [{'kind': 'knowledge', 'about': f'desk {n}', 'text': f'Reconcile the order amount in way {n}.'} for n in range(3)]
+        model = MemoryModel(AMOUNT, *({'items': [i]} for i in items))
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            for _ in items:
+                thread, _answer = self.asked(ann, AMOUNT_QUESTION)
+                self.propose(ann, thread)
+            conn = open_workspace(out / 'workspace.sqlite')
+            bob_user = dict(zip(('id', 'username', 'display_name', 'role'), conn.execute("SELECT id, username, display_name, role FROM user WHERE username = 'bob'").fetchone()))
+            built = []
+            conn.set_trace_callback(lambda sql: built.append(sql) if sql.startswith('SELECT element_id, content_json FROM element_state WHERE element_id LIKE') else None)   # each build of the named things reads them
+            opens, decided = audit_log._elements(conn, bob_user, {})
+            conn.set_trace_callback(None)
+            conn.close()
+            self.assertGreaterEqual(len([e for e in decided if e.startswith('memory:')]), 3)
+            self.assertEqual(len(built), 1)

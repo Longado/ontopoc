@@ -26,6 +26,7 @@ character, no invisible code point and nothing that looks like a prompt marker. 
 else the prompt has, marked as notes that never override a rule above, under the prompt version suffix '+memory.v1' (added only when a block goes in)."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import json
@@ -392,6 +393,20 @@ def _per_call(fn):
     return wrapper
 
 
+@contextlib.contextmanager
+def one_call():
+    """For a caller that asks this module about many items in one go (the audit): one memo for all of it, as for one entry of this module. Inside an entry already, it
+    changes nothing."""
+    if _MEMO.get() is not None:
+        yield
+        return
+    token = _MEMO.set({})
+    try:
+        yield
+    finally:
+        _MEMO.reset(token)
+
+
 def _fresh(conn):
     """The memo of the call in progress, emptied whenever the connection's file has changed since it was filled (by this connection, or by another that committed
     while the call, a model call among them, went on); a throw-away one outside a call, so nothing is kept."""
@@ -594,7 +609,9 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
 
 
 def _people(conn) -> list[dict]:
-    return [dict(zip(('id', 'username', 'display_name', 'role'), r)) for r in conn.execute('SELECT id, username, display_name, role FROM user WHERE disabled = 0')]
+    """Everyone who may sign in, built as the sign-in builds them (attributes and a custom role included): a row rule that reads an attribute gives each one their own rows."""
+    from ontology_poc_generator import accounts
+    return [p for p in accounts.list_users(conn) if not p['disabled']]
 
 
 def _audience(conn, item: dict, against: dict | None = None) -> frozenset:
