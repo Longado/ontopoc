@@ -146,3 +146,21 @@ class SharedThreadReadableTests(MemoryCase):
             model.plan = AMOUNT
             made = self.propose(vera, thread)   # as if turn 3 were never asked: turn 1 only, which nothing came before
             self.assertEqual(len(made['items']), 1)
+
+
+class CarriedTurnsKeptNotShownTests(MemoryCase):
+    def test_which_turns_a_turn_carried_is_kept_in_the_file_and_is_in_no_reply(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            thread, _ = self.asked(vera, AMOUNT_QUESTION)
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks too.', 'thread': thread}))
+            third = self.ok(vera.post('/api/workspace/ask', {'question': 'Vera again.', 'thread': thread}))
+            self.assertNotIn('carried_turns', json.dumps(third))
+            for who in (vera, ann, admin):
+                self.assertNotIn('carried_turns', json.dumps(self.ok(who.get(f'/api/workspace/ask/threads/{thread}'))), who)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            kept = json.loads(conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (third['id'],)).fetchone()[0])
+            conn.close()
+            self.assertEqual(len(kept['carried_turns']), 1)   # ann's turn: in the file

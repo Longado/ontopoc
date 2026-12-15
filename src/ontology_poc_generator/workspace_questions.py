@@ -2427,6 +2427,7 @@ def reopen(conn, user: dict | None, question_id: int, page=None, owner: bool = T
     kept_now, moved = access_since(conn, user, record, owner)
     record.pop('rules', None)
     record.pop('hidden_columns', None)
+    record.pop('carried_turns', None)   # which other people's turns a thread's ask carried: for memory (memory_items), never shown
     if kept_now:   # a column read then may now be kept from this person: the answer may hold its values
         return {'id': i, 'question': question, 'asked_at': at, 'status': record['status'], 'withheld': {'types': kept_now},
                 'reason': tr(f'“{"、".join(kept_now)}”有属性后来不让你看了，这条回答可能用到它，所以不再显示，请重新问一次。', f'A property of "{", ".join(kept_now)}" is now kept from you and this answer may have used it, so it is no longer shown. Ask again.')}
