@@ -957,6 +957,9 @@ def build_state(team, variant: str, fake=None):
     # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
     # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
     # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
+    # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
+    # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
+    # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
     kept_thread = must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'memory thread')   # ann's own, before the row rule: a note and a figure proposed from it and confirmed by bob (memory_items)
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose')['items']:
         dataset = sorted(kept_thread['datasets'])[0]
@@ -1556,7 +1559,7 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('memory switch off', lena, 'POST', '/api/workspace/memory/switch', {'on': False})
     t('memory switch on', lena, 'POST', '/api/workspace/memory/switch', {'on': True})
     t('memory propose', lena, 'POST', '/api/workspace/memory/propose', {'thread': 1})
-    for number in (1, 2):
+    for number in (1, 2, 3):   # the note, the figure and the held one
         t(f'memory edit {number}', lena, 'POST', '/api/workspace/memory/edit', {'id': number, 'version': get(f'/api/workspace/memory/{number}').get('version', 1), 'text': 'Lena wrote this note.'})
         t(f'memory decide {number}', lena, 'POST', '/api/workspace/memory/decide', {'id': number, 'version': get(f'/api/workspace/memory/{number}').get('version', 1), 'decision': 'reject'})
     t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)

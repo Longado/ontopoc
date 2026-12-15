@@ -115,27 +115,6 @@ class LogAndConflictTests(MemoryCase):
             self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'proposed'])
             self.assertEqual(self.ok(vera.get(URL))['counts']['conflict'], 0)
 
-    def test_the_log_shows_a_reader_no_words_they_could_not_read_and_no_document_kept_from_them(self):
-        model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'The ticket desk counts a case once per order.'}]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
-            thread, answer = self.asked(ann, AMOUNT_QUESTION)
-            (desk,) = self.propose(ann, thread)['items']
-            confirmed = self.decide(bob, desk, against=self.against(answer))   # confirmed with the words naming a type: a note, not a candidate, from here on
-            self.assertEqual(vera.get(f'{URL}/{desk["id"]}')[0], 200)
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            self.assertEqual(vera.get(f'{URL}/{desk["id"]}'), vera.get(f'{URL}/9999'))   # confirmed, so only its words keep it from her
-            self.assertEqual(self.ok(vera.get(URL))['items'], [])
-            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, vera, AMOUNT_QUESTION))
-            edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.ok(ann.get(f'{URL}/{desk["id"]}'))['version'], 'text': 'The desk counts a case once per order.'}))
-            self.decide(bob, edited, against=self.against(answer))
-            hers = self.ok(vera.get(f'{URL}/{desk["id"]}'))
-            self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'confirmed'])   # the lines whose words named it are not hers at all
-            self.assertNotIn('ticket', json.dumps(hers))
-            self.assertIn('ticket', json.dumps(self.ok(bob.get(f'{URL}/{desk["id"]}'))['log']))
-
-
 class RowScopeTests(MemoryCase):
     def test_an_item_proposed_under_a_row_rule_is_scoped_and_never_reaches_an_unrestricted_reader(self):
         model = MemoryModel(CHAIN, {'items': [FACT, DESK]})

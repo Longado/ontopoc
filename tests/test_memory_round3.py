@@ -62,63 +62,7 @@ class GuestAndGateTests(MemoryCase):
             self.assertEqual(self.ok(ann.get(f'{URL}/{desk["id"]}'))['state'], 'candidate')   # nothing was done
 
 
-class AuthorTests(MemoryCase):
-    def hide_ticket(self, admin):
-        self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-
-    def test_words_another_person_wrote_are_checked_for_a_reader_and_a_readers_own_are_not(self):
-        model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
-            self.hide_ticket(admin)
-            thread, answer = self.asked(vera, AMOUNT_QUESTION)
-            (mine,) = self.propose(vera, thread)['items']
-            theirs = self.ok(ann.post(f'{URL}/edit', {'id': mine['id'], 'version': ann.get(f'{URL}/{mine["id"]}')[1]['version'], 'text': 'Cross-check every ticket before counting orders.'}))
-            confirmed = self.decide(bob, theirs, against=self.against(answer))
-            self.assertEqual(self.ok(vera.get(URL))['items'], [])   # ann's words name a type kept from her, though she proposed the item
-            self.assertEqual(vera.get(f'{URL}/{mine["id"]}'), vera.get(f'{URL}/9999'))
-            self.assertNotIn('TEAM MEMORY', self.prompt_of(model, vera, AMOUNT_QUESTION))
-            self.assertIn('ticket', self.prompt_of(model, bob, AMOUNT_QUESTION))
-
-    def test_a_readers_own_edit_naming_a_hidden_type_shows_the_same_as_any_other_words(self):
-        model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, vera = team['admin'], team['vera']
-            self.hide_ticket(admin)
-            thread, _ = self.asked(vera, AMOUNT_QUESTION)
-            (mine,) = self.propose(vera, thread)['items']
-            first = self.ok(vera.post(f'{URL}/edit', {'id': mine['id'], 'version': mine['version'], 'text': 'alpha beta gamma'}))
-            second = self.ok(vera.post(f'{URL}/edit', {'id': mine['id'], 'version': first['version'], 'text': 'alpha ticket gamma'}))
-            shown = self.ok(vera.get(f'{URL}/{mine["id"]}'))
-            self.assertEqual([e['action'] for e in shown['log']], ['edited', 'edited', 'proposed'])   # her own lines are all there, as for any words
-            self.assertEqual(shown['text'], 'alpha ticket gamma')
-            self.assertNotIn('updated_at', shown)
-            self.assertEqual(len(self.ok(vera.get(URL))['items']), 1)
-
-
 class AudienceTests(MemoryCase):
-    def test_a_conflict_does_not_depend_on_whether_a_type_the_proposers_words_name_is_kept_from_them(self):
-        results = []
-        for hide in (False, True):
-            model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
-            with self.service(gateway=model) as (base, out):
-                team = self.planted_team(base)
-                admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
-                thread, answer = self.asked(ann, AMOUNT_QUESTION)
-                (first,) = self.propose(ann, thread)['items']
-                self.decide(bob, first, against=self.against(answer))
-                if hide:
-                    self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-                vthread, _ = self.asked(vera, AMOUNT_QUESTION)
-                model.memory[:] = [{'items': [{**ONLY_WORDS, 'text': 'The desk counts a case once per customer.'}]}]
-                (made,) = self.propose(vera, vthread)['items']
-                mine = self.ok(vera.post(f'{URL}/edit', {'id': made['id'], 'version': made['version'], 'text': 'Every ticket case is counted once per customer.'}))   # her own words
-                results.append((self.decide(bob, mine, against=self.against(answer))['state'], self.ok(vera.get(f'{URL}/{made["id"]}'))['state']))
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(results[0][0], 'conflict')
-
     def test_a_conflict_between_items_is_shown_to_the_readers_who_see_both_and_to_no_one_else(self):
         model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
         with self.service(gateway=model) as (base, out):

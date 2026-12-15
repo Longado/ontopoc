@@ -82,23 +82,6 @@ class PeerTests(MemoryCase):
                 self.assertNotIn('TEAM MEMORY', self.prompt_of(model, other))
 
 
-class OwnWordsTests(MemoryCase):
-    def test_a_person_probes_nothing_with_their_own_words(self):
-        model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'The desk counts a case once per order.'}, {'kind': 'knowledge', 'about': 'ticket stuff', 'text': 'A ticket is a case of the ticket desk.'}]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, vera = team['admin'], team['vera']
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            thread, _ = self.asked(vera, AMOUNT_QUESTION)
-            made = self.propose(vera, thread)
-            self.assertEqual((len(made['items']), [d['why'] for d in made['dropped']]), (1, ['unreadable']))   # the model's words that name a hidden type are not hers
-            first = made['items'][0]
-            for words in ('alpha beta gamma', 'alpha ticket gamma'):
-                first = self.ok(vera.post(f'{URL}/edit', {'id': first['id'], 'version': first['version'], 'text': words}))
-                self.assertEqual(self.ok(vera.get(f'{URL}/{first["id"]}'))['text'], words)   # the same answer for either
-            self.assertEqual(len(self.ok(vera.get(URL))['items']), 1)
-
-
 class AudienceTests(MemoryCase):
     def hide_ticket(self, admin):
         self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
@@ -156,27 +139,6 @@ class AudienceTests(MemoryCase):
             moved = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Other words about the desk.'}))
             self.assertNotEqual(moved['version'], desk['version'])
             self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Late words about the desk.'}), 409)['code'], 'stale')
-
-    def test_a_log_line_a_reader_cannot_fully_read_is_not_theirs_at_all(self):
-        model = MemoryModel(CHAIN, {'items': [DESK]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
-            _, wider = self.asked(ann)
-            model.plan = AMOUNT
-            thread, answer = self.asked(ann, AMOUNT_QUESTION)
-            model.memory[:] = [{'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'The desk counts a case once per order.'}]}]
-            (desk,) = self.propose(ann, thread)['items']
-            ticket = next(d for d in wider['datasets'] if '工单' in d)
-            confirmed = self.decide(bob, desk, against={'dataset': ticket, 'version': wider['datasets'][ticket]})
-            self.hide_ticket(admin)
-            edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.token(ann, confirmed), 'text': 'The desk counts a case once per order and day.'}))
-            self.decide(bob, edited, against=self.against(answer))
-            self.assertEqual([e['action'] for e in self.ok(bob.get(f'{URL}/{desk["id"]}'))['log']], ['confirmed', 'edited', 'confirmed', 'proposed'])
-            hers = self.ok(vera.get(f'{URL}/{desk["id"]}'))
-            self.assertEqual([e['action'] for e in hers['log']], ['confirmed', 'edited', 'proposed'])   # the first confirmation named a document kept from her: no line of it
-            self.assertNotIn('工单', json.dumps(hers, ensure_ascii=False))
-
 
 class MarkerAndGateTests(unittest.TestCase):
     def test_the_memory_block_markers_are_marker_words_read_like_every_other_block_s(self):

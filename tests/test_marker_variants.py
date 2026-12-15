@@ -51,7 +51,18 @@ def refusal(text: str) -> str:
     raise AssertionError(f'not refused: {text!r}')
 
 
-SITES = {'team instructions': team_instructions, 'imported skill': imported_skill, 'outside tool': outside_tool}
+def memory_item(text: str) -> bool:
+    """True when a memory item's words, as its text or as its topic, holding `text` are refused (memory_items)."""
+    from ontology_poc_generator import memory_items
+    for field in ('text', 'about'):
+        try:
+            memory_items._plain(f'Notes {text} on the order desk.', field, field, 300)
+        except memory_items.MemoryRefused:
+            return True
+    return False
+
+
+SITES = {'team instructions': team_instructions, 'imported skill': imported_skill, 'outside tool': outside_tool, 'memory item': memory_item}
 PHRASES = ('BEGIN TEAM INSTRUCTIONS', 'END TEAM INSTRUCTIONS', 'BEGIN IMPORTED SKILL TEXT', 'END IMPORTED SKILL TEXT', 'BEGIN OUTSIDE TOOL TEXT',
            'END OUTSIDE TOOL TEXT', 'BEGIN TEAM MEMORY', 'END TEAM MEMORY')
 
