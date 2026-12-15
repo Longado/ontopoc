@@ -273,12 +273,17 @@ def carried_from_others(conn, user: dict | None, thread: int) -> tuple[list[dict
                 dropped.append({'question_id': question_id, **why})
             else:
                 out.append({'asked': question, **line})
+                if record.get('carried_turns') is not None:   # the person's own turn carried: what it carried this one holds too, through it
+                    others.extend(record['carried_turns'])
+                elif conn.execute('SELECT 1 FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS NOT ? AND t.n < '
+                                  '(SELECT n FROM qa_thread_turn WHERE question_id = ?) LIMIT 1', (thread, (user or {}).get('id'), question_id)).fetchone():
+                    others.append(-1)   # a turn kept before this was recorded, with another person's turn before it: unknown, so counted as carrying one
             continue
         trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
         plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
         out.append({'asked': question, **({'plan': plan} if plan else {})})
         others.append(question_id)
-    return out, dropped, others
+    return out, dropped, list(dict.fromkeys(others))
 
 
 HIDDEN = lambda: tr('你看不到这一轮的回答：它用到了你不能看的内容。', 'Not visible to you: this answer reads something you may not see.')

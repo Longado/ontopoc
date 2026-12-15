@@ -185,3 +185,24 @@ class TransitiveCarryTests(MemoryCase):
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob'), self.user_id(admin, 'root')]})[0], 200)   # turns 2 to 4 are no longer ann's to read
             self.assertEqual(self.propose(ann, thread, 409)['code'], 'access_changed')
             self.assertEqual(len(model.proposals()), 0)
+
+    def test_a_turn_that_carried_older_turns_with_no_record_and_another_persons_before_them_counts_as_carrying_one(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            thread, _ = self.asked(bob, AMOUNT_QUESTION)   # bob's turn 1
+            for n in (2, 3, 4):
+                self.ok(ann.post('/api/workspace/ask', {'question': f'Ann asks {n}.', 'thread': thread}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # turns kept before the record of what they carried was made
+            for (question_id, answer_json) in conn.execute("SELECT id, answer_json FROM qa_question").fetchall():
+                record = json.loads(answer_json)
+                record.pop('carried_turns', None)
+                conn.execute('UPDATE qa_question SET answer_json = ? WHERE id = ?', (json.dumps(record, ensure_ascii=False), question_id))
+            conn.commit()
+            conn.close()
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks 5.', 'thread': thread}))   # turn 5 carries ann's turns 2 to 4 only, none of them with a record
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            carried = json.loads(conn.execute("SELECT answer_json FROM qa_question WHERE question = 'Ann asks 5.'").fetchone()[0])['carried_turns']
+            conn.close()
+            self.assertTrue(carried)   # counted as carrying another person's turn: another person's turn is before them
