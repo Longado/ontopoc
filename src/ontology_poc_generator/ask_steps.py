@@ -181,6 +181,13 @@ DROPPED_ACCESS = lambda: tr('前面一轮算出来以后，你的行规则或隐
                             'Your row rules or hidden columns changed after an earlier question in this conversation was answered, so its numbers no longer hold and it was not carried into this one.')
 
 
+def built_from(record: dict) -> list[dict]:
+    """The steps a kept answer was built from: all of them, or, for a re-planned answer, the re-planned ones alone (the step that found nothing, and what the plan
+    held after it, were replaced)."""
+    trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
+    return [s for s in trace if s.get('replanned')] if isinstance(record.get('replanned'), dict) else trace
+
+
 def carry(conn, user: dict | None, record: dict) -> tuple[dict | None, dict | None]:
     """(the kept answer as a follow-up carries it for its own asker, None), or (None, {'why', 'reason'}) when it is dropped: it read a type this person may
     not see now ('type_not_visible'), or it was worked out under row rules or hidden columns that have changed since ('access_changed'). Its figures are numbers
@@ -189,7 +196,7 @@ def carry(conn, user: dict | None, record: dict) -> tuple[dict | None, dict | No
         return None, {'why': 'type_not_visible', 'reason': DROPPED_TYPE()}
     if not access_unchanged(conn, user, record):
         return None, {'why': 'access_changed', 'reason': DROPPED_ACCESS()}
-    trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
+    trace = built_from(record)
     line = {'status': record.get('status'), 'plan': [{'step': s['step'], 'query': s.get('written')} for s in trace],
             'results': [{'step': s['step'], 'status': s.get('status'), **({'count': s['count']} if isinstance(s.get('count'), int) else {})} for s in trace]}
     shown = figures(conn, record)
@@ -674,7 +681,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             new, problem = _plan(conn, user, sc, judgement.reply, known, offset)
         except StepsRefused:
             return None
-        if problem is not None or not new or len(new) > left or any(s['written'] in {r['query'] for r in results if r['result'] != 'found'} for s in new):   # a query that found nothing is not written again
+        if problem is not None or not new or len(new) > left or _written_again(results, new):
             return None
         return new
     return _ran(conn, user, sc, parts, plan, question, said, replan)
@@ -748,6 +755,21 @@ def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], quest
     return _ran_steps(conn, user, sc, parts, plan, question, said, replan)
 
 
+def _normal(texts: dict[int, str]) -> dict[int, str]:
+    """Each step's query with every STEP k replaced by the query step k stands for, so a plan renumbered after the steps that ran reads as it did before."""
+    out = {}
+    for n in sorted(texts):
+        out[n] = re.sub(r'STEP (\d+)', lambda m: f'STEP [{out.get(int(m.group(1)), m.group(1))}]', texts[n])
+    return out
+
+
+def _written_again(results: list[dict], new: list[dict]) -> bool:
+    """Whether a re-plan writes again a query that found nothing (or whose value is not in the data), whatever its place and numbering."""
+    before = _normal({r['step']: r['query'] for r in results})
+    after = _normal({s['n']: s['written'] for s in new})
+    return any(before[r['step']] in after.values() for r in results if r['result'] != 'found')
+
+
 def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
     """What a re-plan is told of the steps that ran, under the asker's access only: each step's query as the model wrote it, whether it found some, none, or a value
     that is not in the data (with the stored values nearest to it, unless the column's values are kept from the model), and its count. Nothing else of a result
@@ -760,7 +782,7 @@ def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> l
             query = by_n[e['step']]['query']   # a column kept from the model on any type the step walks keeps its stored values from the model
             walked = {*_types_on(sc, query['start'], query.get('via') or []), *(t for d in query.get('group_by') or [] if isinstance(d, dict) for t in _types_on(sc, query['start'], d.get('via') or [])),
                       *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
-            kept = {c for t in walked for c in hidden_values(conn, type_id(t))}
+            kept = {c for t in walked for c in (*hidden_values(conn, type_id(t)), *sc['types'][t]['content']['key'])}   # a key's values are never sent to the model (the catalog's rule)
             told.update({'result': 'not_in_data', 'absent': [{'field': a['field'], 'value': a['value'], **({} if a['field'] in kept else {'closest': a['closest']})}
                                                               for a in stop['refusal']['anchors']]})
         elif e is trace[-1]:
@@ -789,7 +811,9 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                 said_values = tr('、', ', ').join(tr(f'{a["field"]} = “{a["value"]}”', f'{a["field"]} = "{a["value"]}"') for a in absent)
                 near = tr('；', '; ').join(tr(f'“{a["field"]}”里最接近的：{"、".join(a["closest"]) or "（没有能读的值）"}', f'closest in "{a["field"]}": {", ".join(a["closest"]) or "(no value you may read)"}') for a in absent)
                 reason = tr(f'第 {step["n"]} 步写的 {said_values} 不在数据里，计划在这一步停下，没有往下算。{near}。', f'Step {step["n"]} writes {said_values}, which is not in the data, so the plan stops here and nothing after it is worked out. {near}.')
-                trace.append({**_traced(step, {'status': 'stopped', 'reason': reason}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
+                read = _types_on(sc, step['query']['start'], step['query'].get('via') or [])   # the rows it looked in: the answer names these types, so reopening it checks them
+                lines, _, datasets = wq._used_definitions(conn, sc, parts, read, [], set(), [])
+                trace.append({**_traced(step, {'status': 'stopped', 'reason': reason, 'definitions': lines, 'datasets': datasets}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
                 return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}   # the reason quotes the value the model wrote
             result, objects = _run(conn, user, sc, parts, engine, relations, step, asked, found)
             ms = int((time.monotonic() - started) * 1000)
@@ -830,6 +854,9 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
         after = len(trace)
         new = replan(_told(conn, sc, plan, trace, stop), MAX_STEPS - after, after)   # the model is asked with no slot held
         second = phase(new, strict=True) if new else None
+        if second is not None and second[0] != 'missing' and second[1] is not None and second[1]['status'] == 'refused':   # it ran and was refused: the stop stands, as for a plan that cannot be read
+            del trace[after:]
+            second = None
         if second is not None and second[0] != 'missing':
             trace[after - 1] = {**trace[after - 1], 'replanned_after': True}
             trace[after:] = [{**e, 'replanned': True} for e in trace[after:]]
@@ -883,7 +910,7 @@ def again(conn, user: dict | None, sc: dict, record: dict, question: str) -> dic
     views = lambda s: [d['id'][len(VIEW_PREFIX):] for d in s.get('definitions') or [] if isinstance(d, dict) and str(d.get('id', '')).startswith(VIEW_PREFIX)]
     offset = 0
     if isinstance(record.get('replanned'), dict):   # a re-planned answer: its re-planned steps alone, numbered as they were (the step that found nothing is not run again)
-        trace = [s for s in trace if s.get('replanned')]
+        trace = built_from(record)
         offset = record['replanned']['after_step']
         if not trace or any(s['step'] != offset + i for i, s in enumerate(trace, 1)):
             return None
