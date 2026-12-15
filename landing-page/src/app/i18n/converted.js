@@ -150,5 +150,7 @@ export const CONVERTED = [
   "WritebackPanel.jsx",
   "writebackModel.js",
   "AuditPage.jsx",
+  "ModelPage.jsx",
+  "modelModel.js",
   "auditModel.js",
 ];

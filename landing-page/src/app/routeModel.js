@@ -69,7 +69,7 @@ export function parseRoute(hash) {
     if (parts.length === 2) return { page: "relation", id: parts[1] };
     return { page: "notfound" };
   }
-  if (parts.length === 1 && (parts[0] === "confirm" || parts[0] === "permissions")) return { page: parts[0] };
+  if (parts.length === 1 && (parts[0] === "confirm" || parts[0] === "permissions" || parts[0] === "model")) return { page: parts[0] };
   if (parts[0] === "confirm" && parts.length === 4 && parts[1] === "group" && /^[1-9]\d*$/.test(parts[3])) return { page: "confirmgroup", dataset: parts[2], version: Number(parts[3]) };   // what one version of a dataset moved, confirmed together
   if (parts[0] === "pipelines") {
     if (parts.length === 1) return { page: "pipelines" };
@@ -151,7 +151,7 @@ export function hrefFor(route) {
   if (route.page === "function") return `#/functions/${encodeURIComponent(route.id)}`;
   if (route.page === "planned") return `#/${route.key}`;
   if (route.page === "types") return "#/types";
-  if (route.page === "confirm" || route.page === "permissions" || route.page === "lineage") return `#/${route.page}`;
+  if (route.page === "confirm" || route.page === "permissions" || route.page === "model" || route.page === "lineage") return `#/${route.page}`;
   if (route.page === "confirmgroup") return `#/confirm/group/${encodeURIComponent(route.dataset)}/${route.version}`;
   if (route.page === "relations") return route.map ? "#/relations?view=map" : route.list ? "#/relations?view=list" : "#/relations";
   if (route.page === "pipelines") return "#/pipelines";
@@ -192,7 +192,7 @@ export function hrefFor(route) {
 export const PLANNED = {
 };
 
-const BUILT = { memory: "#/memory", home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", skills: "#/skills", functions: "#/functions", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", scheduled: "#/scheduled", reports: "#/reports", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
+const BUILT = { memory: "#/memory", home: "#/home", qa: "#/qa", tasks: "#/tasks", notices: "#/notices", audit: "#/audit", datasets: "#/datasets", documents: "#/documents", types: "#/types", relations: "#/relations", lineage: "#/lineage", agents: "#/agents", profiles: "#/profiles", skills: "#/skills", functions: "#/functions", mcpservers: "#/mcp-servers", boards: "#/boards", pages: "#/pages", watches: "#/watches", scheduled: "#/scheduled", reports: "#/reports", confirm: "#/confirm", needed: "#/needed", cases: "#/cases", questions: "#/questions", users: "#/users", settings: "#/settings", permissions: "#/permissions", model: "#/model", pipelines: "#/pipelines", sources: "#/sources", schedules: "#/schedules" };
 const BUILDERS = ["confirm", "needed", "cases", "questions", "pipelines", "sources", "schedules", "agents", "profiles", "skills", "functions", "mcpservers"];   // in the sidebar of builders and admins only: a viewer has nothing to confirm, and a pipeline's steps and previews quote rows (the service refuses them to a viewer)
 const ONLY_WITH = { notices: "notices" };
 const SIGNED_IN = ["watches", "scheduled", "audit", "memory"];   // in the first group, which shows before anyone signs in: these wait for a person (every role may open them)
@@ -213,7 +213,7 @@ export const NAV = [
 ];
 
 /** What only an admin sees. */
-export const ADMIN_NAV = [group("settings", "settings", { items: [item("settings", "settings"), item("users", "users"), item("permissions", "shield")] })];
+export const ADMIN_NAV = [group("settings", "settings", { items: [item("settings", "settings"), item("users", "users"), item("permissions", "shield"), item("model", "cube")] })];
 
 const REVIEW = ["confirm", "needed", "cases", "questions"];   // what waits for a person to look at: in a workspace with no data yet, shown only once it holds something
 
@@ -266,7 +266,7 @@ export const PAGES = {
   boards: { nav: "boards" }, board: { nav: "boards" }, boardnew: { nav: "boards", role: "builder" }, boardedit: { nav: "boards", role: "builder" },
   apppages: { nav: "pages" }, apppage: { nav: "pages" }, apppagenew: { nav: "pages", role: "builder" }, apppageedit: { nav: "pages", role: "builder" },   // a viewer opens the pages published to them; composing is a builder's
   lineage: { nav: "lineage" },
-  settings: { nav: "settings", role: "admin" }, users: { nav: "users", role: "admin" }, permissions: { nav: "permissions", role: "admin" },
+  settings: { nav: "settings", role: "admin" }, users: { nav: "users", role: "admin" }, permissions: { nav: "permissions", role: "admin" }, model: { nav: "model", role: "admin" },
   account: { nav: null },
   planned: { nav: null },   // a page not built yet lives under its own key (navKeyOf)
 };

@@ -39,6 +39,7 @@ export default {
   "settings": "Workspace",
   "users": "Users",
   "permissions": "Permissions",
+  "model": "Model",
   "account": "My account",
   "tab.fields": "Fields",
   "tab.preview": "Preview",

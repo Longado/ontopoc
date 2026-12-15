@@ -7,6 +7,7 @@ import { AppPageEditor, AppPageView, AppPagesList } from "./AppPages.jsx";
 import { WORKSPACE_CHANGED, getCaseSet, getDatasets, getNeeded, getNotices, getQuestions, getQueueCount } from "./api.js";
 import { NoticesPage } from "./NoticesPage.jsx";
 import { AuditPage } from "./AuditPage.jsx";
+import { ModelPage } from "./ModelPage.jsx";
 import { useAuth } from "./Auth.jsx";
 import { askOff } from "./demoModel.js";
 import { useDemoAsk } from "./useDemoAsk.js";
@@ -342,6 +343,7 @@ const VIEWS = {
   settings: () => <SettingsPage />,
   users: () => <UsersPage />,
   permissions: () => <PermissionsPage />,
+  model: () => <ModelPage />,
   account: () => <AccountPage />,
   notices: () => <NoticesPage />,
   audit: () => <AuditPage />,
