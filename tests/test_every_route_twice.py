@@ -270,6 +270,7 @@ CALLS = [
     ('GET', '/api/workspace/memory', None),   # memory items: the ones a reader may read, with their own switch and the counts (memory_items)
     ('GET', '/api/workspace/memory/1', None),
     ('GET', '/api/workspace/memory/2', None),
+    ('GET', '/api/workspace/memory/3', None),   # the held one
     ('GET', '/api/workspace/memory/999', None),
     ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/shared', None),   # value types and shared properties (shared_definitions): a type kept from the reader is not named, nor its counts
@@ -705,11 +706,15 @@ MEMORY_ITEMS = [{'kind': 'knowledge', 'about': 'order counts', 'text': 'Orders a
                 {'kind': 'fact', 'about': 'order total', 'text': 'The team has a fixed number of orders in all.'}]
 
 
+MEMORY_CONFLICT = [{'kind': 'knowledge', 'about': 'order counts', 'text': 'Orders are counted once per customer.'}]
+
+
 class RecordingModel:
     """The fake model: answers every question with a count of orders but DECLINE_QUESTION, which it declines, and keeps exactly what it was sent."""
 
     def __init__(self):
         self.calls = []
+        self.memory_calls = 0
 
     def complete_json(self, *, system_prompt, user_prompt, timeout_seconds=None):
         self.calls.append(json.dumps({'system': system_prompt, 'user': user_prompt}, ensure_ascii=False))
@@ -718,7 +723,8 @@ class RecordingModel:
         except ValueError:
             sent = None
         if isinstance(sent, dict) and 'turns' in sent and 'asked' not in sent:   # memory items proposed from a thread (memory_items): one note and one figure
-            return ModelCompletion('test', 'test-model', json.dumps({'items': MEMORY_ITEMS}))
+            self.memory_calls += 1
+            return ModelCompletion('test', 'test-model', json.dumps({'items': MEMORY_ITEMS if self.memory_calls == 1 else MEMORY_CONFLICT}))   # the second proposal says it otherwise
         asked = sent.get('asked') if isinstance(sent, dict) else None
         item = ({'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION
                 else {**COUNT, 'query': {**COUNT['query'], 'list': {}}} if asked == LIST_QUESTION else COUNT)
@@ -955,6 +961,8 @@ def build_state(team, variant: str, fake=None):
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose')['items']:
         dataset = sorted(kept_thread['datasets'])[0]
         must(bob.post('/api/workspace/memory/decide', {'id': item['id'], 'version': item['version'], 'decision': 'confirm', 'against': {'dataset': dataset, 'version': kept_thread['datasets'][dataset]}}), 'memory confirm')
+    for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose again')['items']:   # says it otherwise: held, for a builder who sees both to decide
+        assert item['state'] == 'conflict', item
     must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',

@@ -22,6 +22,7 @@ export default {
   "kind.knowledge": "知识",
   "kind.experience": "经验",
   "kind.fact": "事实",
+  "scoped": "按你的行规则算出：只有规则相同的人看得到",
   "fromModel": "模型写的",
   "state.candidate": "候选：还没有用",
   "state.conflict": "等待决定",

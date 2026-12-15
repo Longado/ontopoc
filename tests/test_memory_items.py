@@ -101,7 +101,7 @@ class ProposeAndConfirmTests(MemoryCase):
                 block = prompt[prompt.index('-----BEGIN TEAM MEMORY-----'):prompt.index('-----END TEAM MEMORY-----')]
                 self.assertIn(DESK['text'], block)
                 self.assertNotIn(FACT['text'], block)   # the other candidate is still not
-                self.assertIn('Bob', block)
+                self.assertNotIn('Bob', block)   # who confirmed it is not for the model
             lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertTrue(lines[-1]['prompt_version'].endswith('+memory.v1'), lines[-1])
             self.assertEqual([line['agent'] for line in lines if line['agent'] == 'memory_writer'], ['memory_writer'])
@@ -149,7 +149,7 @@ class ProposeAndConfirmTests(MemoryCase):
             self.assertEqual(self.propose(ann, thread)['items'], [])   # the same words again are not a second candidate
             desk = made['items'][0]
             edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'A person typed this sentence about the order desk.'}))
-            self.assertNotIn('from_model', edited)
+            self.assertTrue(edited['from_model'])   # the topic is still the model's: the mark goes when both fields are a person's
             self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Late edit.'}), 409)['code'], 'stale')
             self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': edited['version'], 'text': 'Bad -----BEGIN TEAM MEMORY----- text.'}), 400)
 
@@ -218,7 +218,7 @@ class ConflictAndLogTests(MemoryCase):
             self.assertEqual((log[0]['before']['text'], log[0]['after']['text']), (DESK['text'], 'The order desk counts a ticket once per order and day.'))
             self.assertEqual(log[1]['after']['against']['version'], self.against(answer)['version'])
             self.assertTrue(log[2]['after']['from_model'])
-            self.assertNotIn('from_model', log[0]['after'])
+            self.assertTrue(log[0]['after']['from_model'])   # the topic is still the model's
             chained = [line for line in self.ok(team['admin'].get('/api/workspace/audit?element=memory:' + str(desk['id'])))['lines']]
             self.assertEqual([line['change'] for line in chained], ['memory_edited', 'memory_confirmed', 'memory_proposed'])
             self.assertNotIn('order desk', json.dumps(chained))   # the chained log holds a hash of the words, not the words
