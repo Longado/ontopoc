@@ -766,7 +766,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
                 relations.append({'id': rc['english_name'], 'name': name_from(rc, side), **({'relation_name': rc['name']} if name_from(rc, side) != rc['name'] else {}),
                                   'side': side, 'other': other, 'other_name': _content(element_row(conn, type_id(other)))['name'],
                                   'state': rel['state'], 'confirmed': rel['state'] == 'confirmed', 'cardinality': rc['cardinality'], 'who_can_confirm': who,
-                                  **({'link': rc['link']['dataset']} if rc.get('link') else {}), **({'link_default': rc['link_default']} if rc.get('link_default') else {})})
+                                  **({'link': rc['link']['dataset']} if rc.get('link') else {}), **({'link_default': rc['link_default']} if rc.get('link_default') and rel['state'] == 'confirmed' else {})})   # said only once confirmed
     return relations
 
 
@@ -1070,7 +1070,7 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
     other = None   # the rows a group through a relation does not place
     links, by_default = chart.get('links'), False
     if links is None and reached is not None:   # nothing chosen: the relation's default, when it has one
-        links = next((r['link_default'] for r in _relations_of(conn, user, query['type']) if r['id'] == chart['group'].split(':', 2)[1] and r.get('link_default')), None)
+        links = next((r['link_default'] for r in _relations_of(conn, user, query['type']) if r['id'] == chart['group'].split(':', 2)[1] and r.get('link_default') and r['confirmed']), None)   # only a confirmed default: one that waits changes nothing
         by_default = links is not None
     if rows is not None:
         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
