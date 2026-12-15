@@ -279,11 +279,11 @@ def carried_from_others(conn, user: dict | None, thread: int) -> tuple[list[dict
                     own.extend(record['carried_own'])
                 else:   # kept before this was recorded: each of the person's own turns before it, within the window, counts as carried
                     own.extend(i for (i,) in conn.execute(f'SELECT q.id FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ? AND t.n < '
-                                                          f'(SELECT n FROM qa_thread_turn WHERE question_id = ?) ORDER BY t.n DESC LIMIT {FOLLOW_UP_TURNS}', (thread, (user or {}).get('id'), question_id)))
+                                                          f'(SELECT n FROM qa_thread_turn WHERE question_id = ? AND thread_id = ?)', (thread, (user or {}).get('id'), question_id, thread)))
                 if record.get('carried_turns') is not None:   # the person's own turn carried: what it carried this one holds too, through it
                     others.extend(record['carried_turns'])
                 elif conn.execute('SELECT 1 FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS NOT ? AND t.n < '
-                                  '(SELECT n FROM qa_thread_turn WHERE question_id = ?) LIMIT 1', (thread, (user or {}).get('id'), question_id)).fetchone():
+                                  '(SELECT n FROM qa_thread_turn WHERE question_id = ? AND thread_id = ?) LIMIT 1', (thread, (user or {}).get('id'), question_id, thread)).fetchone():
                     others.append(-1)   # a turn kept before this was recorded, with another person's turn before it: unknown, so counted as carrying one
             continue
         trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
