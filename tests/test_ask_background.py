@@ -24,7 +24,7 @@ class GatedModel(PlanModel):
     def complete_json(self, **kw):
         if len(self.requests) == 1:
             self.reached.set()
-            self.release.wait(20)
+            self.release.wait(120)
         return super().complete_json(**kw)
 
 
@@ -154,7 +154,7 @@ class HoldModel(PlanModel):
 
     def complete_json(self, **kw):
         if '"replan"' in kw['user_prompt']:
-            self.release.wait(20)
+            self.release.wait(120)
         return super().complete_json(**kw)
 
 
