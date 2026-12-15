@@ -190,5 +190,41 @@ class ExplorerTests(UseLayerCase):
             self.assertEqual((over['links']['mode'], 'from' in over['links']), ('inner', False))
 
 
+class UnconfirmedDefaultTests(UseLayerCase):
+    """A default nobody has confirmed changes nothing: not a chart's counts, not what the explorer says of a relation."""
+
+    def test_the_explorer_ignores_a_default_that_is_not_confirmed_yet(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            bob = team['bob']
+            chart = {'kind': 'bar', 'group': 'via:order_customer:客户名称', 'fn': 'count'}
+            before = self.chart(bob, ORDER_Q, chart)
+            set_default(team, 'order_customer', 'kept', confirm=False)   # put forward by ann, not confirmed
+            self.assertEqual(team['admin'].get('/api/workspace/relations/order_customer')[1]['state'], 'checked')
+            self.assertEqual(self.chart(bob, ORDER_Q, chart), before)   # no `links`, no `from`, the counts as they were
+            self.assertNotIn('link_default', json.dumps(self.meta(bob)))
+            self.assertNotIn('link_default', json.dumps(self.meta(bob, 'customer')))
+            set_default(team, 'order_customer', 'kept')   # confirmed now
+            self.assertEqual(self.chart(bob, ORDER_Q, chart)['links']['from'], 'relation')
+
+
+class UnconfirmedAnswerTests(DefaultCase):
+    def test_a_question_ignores_a_default_that_is_not_confirmed_in_both_engines_and_when_asked_again_in_steps_form(self):
+        model = AskModel({})
+        with self.service(gateway=model) as (base, out):
+            team = self.world(base, model)
+            self.assertEqual(self.ask(team, model, 'admin')['status'], 'answered')
+            set_default(team, 'order_customer', 'inner', confirm=False)
+            for engine in (True, False):
+                query_sql.ON = engine
+                try:
+                    got = self.ask(team, model, 'admin')   # the relation waits to be confirmed again, so the question is not answered over it at all
+                    self.assertNotEqual(got['status'], 'answered', engine)
+                    self.assertNotIn('links', got.get('answer') or {})
+                finally:
+                    query_sql.ON = True
+
+
 if __name__ == '__main__':
     unittest.main()
