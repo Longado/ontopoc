@@ -24,6 +24,7 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS ask_task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, who TEXT, question TEXT NOT NULL, phase TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, current INTEGER,
     started_at TEXT NOT NULL, ended_at TEXT, question_id INTEGER, error TEXT, access_json TEXT NOT NULL)'''
 RUNNING: set[int] = set()   # the tasks this process is running now
+RUN_LIMIT = 2   # runs one person may have going at once
 TITLE_LIMIT = 200
 
 
@@ -37,6 +38,35 @@ def has_table(conn) -> bool:
 
 def _who(user: dict | None) -> int | None:
     return user.get('id') if user is not None else None
+
+
+def _sees_all(user: dict | None) -> bool:
+    """An admin signed in as a person sees every run's owner, state and progress; a token (an admin's too) sees only its own owner's, as the history and the Model page treat one."""
+    return user is not None and user.get('role') == 'admin' and user.get('token_id') is None
+
+
+def room(conn, user: dict | None) -> None:
+    """QaRefused (429) when this person already has RUN_LIMIT runs going: said before the ask is charged."""
+    if not has_table(conn) or not RUNNING:
+        return
+    marks = ','.join('?' for _ in RUNNING)
+    going = conn.execute(f"SELECT COUNT(*) FROM ask_task WHERE user_id IS ? AND phase = 'running' AND id IN ({marks})", (_who(user), *RUNNING)).fetchone()[0]
+    if going >= RUN_LIMIT:
+        raise QaRefused(tr(f'你已经有 {RUN_LIMIT} 个问题在后台运行，等其中一个跑完再开新的。', f'You already have {RUN_LIMIT} questions running in the background. Start another when one has finished.'), 429)
+
+
+def _active(conn, user: dict | None) -> bool:
+    """Whether the asker may still act: their account is not disabled, and a token they asked with is not revoked or past its end."""
+    if user is None or user.get('id') is None:
+        return True
+    row = conn.execute('SELECT disabled FROM user WHERE id = ?', (user['id'],)).fetchone()
+    if row is None or row[0]:
+        return False
+    if user.get('token_id') is not None:
+        token = conn.execute('SELECT revoked_at, expires_at FROM api_token WHERE id = ?', (user['token_id'],)).fetchone()
+        if token is None or token[0] is not None or (token[1] and datetime.now(timezone.utc) >= datetime.fromisoformat(token[1])):
+            return False
+    return True
 
 
 def _access(sc: dict) -> dict:
@@ -91,8 +121,8 @@ def finish(conn, task: int, user: dict | None, body: dict) -> str:
     row = conn.execute('SELECT question, access_json FROM ask_task WHERE id = ?', (task,)).fetchone()
     question, started = row[0], json.loads(row[1])
     question_id = body.get('id') if isinstance(body.get('id'), int) else None
-    state = 'done'
-    if question_id is not None:
+    state = 'done' if _active(conn, user) else 'withheld'   # asked by someone since deactivated, or with a token since revoked: nothing is shown or sent
+    if question_id is not None and state == 'done':
         with transaction(conn):
             kept = conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (question_id,)).fetchone()
             if kept is not None:
@@ -108,7 +138,8 @@ def finish(conn, task: int, user: dict | None, body: dict) -> str:
             state = 'withheld'
     total = len(body.get('trace') or []) or None
     _end(conn, task, state, question_id if state == 'done' else None, None, total)
-    _told(conn, user, task, state, question)
+    if _active(conn, user):
+        _told(conn, user, task, state, question)
     return state
 
 
@@ -139,10 +170,12 @@ def _state(state: str, task: int) -> str:
     return 'interrupted' if state == 'running' and task not in RUNNING else state
 
 
-def _view(r: tuple) -> dict:
+def _view(r: tuple, user: dict | None) -> dict:
+    """A run as this person sees it: its asker sees everything; an admin sees the owner, the state and the progress, not the question (the history and the tally keep other people's questions from them) or the answer."""
     task, user_id, who, question, state, done, current, started, ended, question_id, error = r
-    return {'id': task, 'state': _state(state, task), 'question': question, 'done': done, 'current': current, 'started_at': started, 'ended_at': ended,
-            'question_id': question_id, 'error': error, 'who': who}
+    mine = user_id == _who(user)
+    return {'id': task, 'state': _state(state, task), 'question': question if mine else None, 'done': done, 'current': current, 'started_at': started, 'ended_at': ended,
+            'question_id': question_id if mine else None, 'error': error if mine else None, 'who': who}
 
 
 COLUMNS = 'id, user_id, who, question, phase, done, current, started_at, ended_at, question_id, error'
@@ -151,20 +184,20 @@ COLUMNS = 'id, user_id, who, question, phase, done, current, started_at, ended_a
 def status(conn, user: dict | None, task: int) -> dict:
     """One task, to its asker or an admin: QaRefused (404) for anyone else's."""
     row = conn.execute(f'SELECT {COLUMNS} FROM ask_task WHERE id = ?', (task,)).fetchone() if has_table(conn) else None
-    if row is None or (row[1] != _who(user) and (user or {}).get('role') != 'admin'):
+    if row is None or (row[1] != _who(user) and not _sees_all(user)):
         raise QaRefused(tr('没有这个任务', 'No such task'), 404)
-    return _view(row)
+    return _view(row, user)
 
 
 def task_rows(conn, user: dict | None) -> list[dict]:
     """The asks run in the background as the Tasks page lists them: this person's own, or all of them for an admin."""
     if not has_table(conn):
         return []
-    where, args = ('1 = 1', ()) if (user or {}).get('role') == 'admin' else ('user_id IS ?', (_who(user),))
+    where, args = ('1 = 1', ()) if _sees_all(user) else ('user_id IS ?', (_who(user),))
     out = []
     for r in conn.execute(f'SELECT {COLUMNS} FROM ask_task WHERE {where} ORDER BY id DESC LIMIT 100', args):
-        v = _view(r)
-        out.append({'kind': 'ask', 'id': f'ask:{v["id"]}', 'title': v['question'][:TITLE_LIMIT], 'state': v['state'], 'at': v['started_at'], 'ended_at': v['ended_at'], 'who': v['who'],
+        v = _view(r, user)
+        out.append({'kind': 'ask', 'id': f'ask:{v["id"]}', 'title': (v['question'] or tr('别人提的问题', 'A question by someone else'))[:TITLE_LIMIT], 'state': v['state'], 'at': v['started_at'], 'ended_at': v['ended_at'], 'who': v['who'],
                     'done': v['done'], 'current': v['current'], 'question_id': v['question_id'], 'error': v['error'], '_order': (1, v['id'])})
     return out
 

@@ -45,7 +45,9 @@ class ReviewTests(Flagged, StepsCase):
             self.assertEqual([(s['step'], s['status']) for s in body['trace']], [(1, 'answered'), (2, 'answered'), (3, 'answered')])
             self.assertEqual(body['trace'][2]['written'], THEIR_ORDERS)
             (revision,) = body['revisions']
-            self.assertEqual({k: revision[k] for k in ('after_step', 'kept', 'steps', 'dropped')}, {'after_step': 2, 'kept': False, 'steps': [3], 'dropped': [3]})
+            self.assertEqual({k: revision[k] for k in ('after_step', 'kept', 'steps')}, {'after_step': 2, 'kept': False, 'steps': [3]})
+            (dropped,) = revision['dropped']   # the step the change replaced, kept with the number it was planned under: the new step 3 is another
+            self.assertEqual((dropped['planned_n'], dropped['written'], dropped['purpose']), (3, THEIR_TICKETS, CHAIN['steps'][2]['purpose']))
             self.assertEqual((revision['reason'], revision['from_model']), (CHANGE['reasoning'], True))   # the model's words, marked as the model's
             seen = model.requests[1]['replan']
             self.assertEqual((seen['after_step'], seen['steps_left']), (2, 3))
@@ -128,6 +130,28 @@ class ReviewTests(Flagged, StepsCase):
             self.assertEqual(body['status'], 'answered', body)
             self.assertEqual((body['revisions'][0]['kept'], body['revisions'][0]['unusable']), (True, True))
             self.assertIn('已取消', body['trace'][2]['written'])
+
+
+class DroppedStepTests(Flagged, StepsCase):
+    def test_a_step_a_change_dropped_names_what_it_was_written_on_so_reopening_and_follow_ups_withhold_the_answer(self):
+        model = PlanModel(REVIEWED, CHANGE, CHANGE, CHANGE)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            body = self.ask(vera, conversation='c1')[1]
+            self.assertEqual(body['status'], 'answered', body)
+            (dropped,) = body['revisions'][0]['dropped']
+            self.assertIn('ticket', [d['id'].partition(':')[2] for d in dropped['definitions']])   # what the dropped step stood on
+            self.assertTrue(dropped['datasets'])
+            self.assertIn('ticket', [t['id'] for t in body['types']])   # the answer names it, though only the dropped step read it
+            self.assertIn('ticket', [d['id'].partition(':')[2] for d in body['definitions']])
+            self.assertIn('售后工单', body['datasets'])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            self.assertIn('withheld', vera.get(f'/api/workspace/ask/{body["id"]}')[1])
+            before = len(model.requests)
+            follow = self.ask(vera, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('earlier', model.requests[before])
 
 
 class ReviewAccessTests(Flagged, StepsCase):
