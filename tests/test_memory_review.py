@@ -2,7 +2,6 @@
 what is kept from them did not exist; nothing a reader does answers differently for an item they cannot see.
 
 Walked through the real service with the fake model of test_memory_items; no real model is asked."""
-import os
 import json
 import sqlite3
 from unittest import mock
@@ -273,7 +272,6 @@ class ProposeTests(MemoryCase):
 
 
 class SwitchAndBoundaryTests(MemoryCase):
-    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_switch_is_the_persons_own_and_hides_everyones_notes_from_them(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
         with self.service(gateway=model) as (base, out):

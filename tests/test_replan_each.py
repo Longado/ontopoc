@@ -19,7 +19,20 @@ KEEP = {'keep': True, 'reasoning': '客户数合理，照原计划数工单'}
 ORDERS_OF_MOTOR_CUSTOMERS = f'''SELECT count(*) FROM "订单" WHERE "客户编号" IN ({MOTOR_CUSTOMERS_SQL})'''
 
 
-class ReviewTests(StepsCase):
+class Flagged:
+    """The asks of these tests carry the flag that turns the looks on (review: steps), as the Q&A page's do."""
+
+    def ask(self, client, question=QUESTION, conversation=None, **more):
+        return client.post('/api/workspace/ask', {'question': question, 'writes': 'steps', 'review': 'steps', **({'conversation': conversation} if conversation else {})}, **more)
+
+    def start(self, client, question=QUESTION, **more):
+        return client.post('/api/workspace/ask', {'question': question, 'thread': 'new', 'review': 'steps'}, **more)
+
+    def follow(self, client, thread, question='那这些客户有多少个？', **more):
+        return client.post('/api/workspace/ask', {'question': question, 'thread': thread, 'review': 'steps'}, **more)
+
+
+class ReviewTests(Flagged, StepsCase):
     def test_a_step_the_writer_marked_is_looked_at_and_the_rest_is_changed(self):
         model = PlanModel(REVIEWED, CHANGE)
         with self.service(gateway=model) as (base, out):
@@ -117,7 +130,7 @@ class ReviewTests(StepsCase):
             self.assertIn('已取消', body['trace'][2]['written'])
 
 
-class ReviewAccessTests(StepsCase):
+class ReviewAccessTests(Flagged, StepsCase):
     ONLY = '传动'
 
     def worlds(self, plans, question):
@@ -157,7 +170,7 @@ class ReviewAccessTests(StepsCase):
         self.assertEqual(hidden.requests[1]['replan']['results'][0]['result'], 'empty')
 
 
-class ReviewKeptTests(ThreadCase):
+class ReviewKeptTests(Flagged, ThreadCase):
     def test_a_revised_answer_is_worked_out_again_for_another_reader_from_the_steps_it_was_built_from(self):
         model = PlanModel(REVIEWED, CHANGE)
         with self.service(gateway=model) as (base, out):
@@ -176,3 +189,28 @@ class ReviewKeptTests(ThreadCase):
             sent = json.dumps(model.requests[-1]['earlier'], ensure_ascii=False)
             self.assertIn(THEIR_ORDERS, sent)
             self.assertNotIn(THEIR_TICKETS, sent)
+
+
+class OptInTests(StepsCase):
+    def test_without_the_flag_the_prompt_the_version_and_the_calls_are_what_they_were(self):
+        from ontology_poc_generator import ask_steps
+        model = PlanModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'])[1]   # a plan that marks a step: nothing looks at it
+            self.assertEqual((body['status'], body['answer']['total'], len(model.requests)), ('answered', 36, 1), body)
+            self.assertNotIn('revisions', body)
+            self.assertEqual(model.prompts[0], ask_steps.STEPS_SYSTEM_PROMPT)   # byte for byte
+        model = PlanModel(REVIEWED, KEEP)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = team['ann'].post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps', 'review': 'steps'})
+            self.assertEqual((status, len(model.requests)), (200, 2), body)
+            self.assertEqual(model.prompts[0], ask_steps.STEPS_SYSTEM_PROMPT + ask_steps.REVIEW_NOTE)
+
+    def test_the_flag_is_steps_or_nothing(self):
+        with self.service(gateway=PlanModel(CHAIN)) as (base, out):
+            team = self.planted_team(base)
+            for bad in ('yes', True, 'query'):
+                status, body = team['ann'].post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps', 'review': bad})
+                self.assertEqual(status, 400, (bad, body))

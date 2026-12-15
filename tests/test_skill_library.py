@@ -7,8 +7,6 @@ sandbox under the skill's policy (off, ask, allowed); its output is outside text
 
 Walked through the real service on the invented planted workspace (tests.test_ask_in_steps); the script tests skip where the pinned sandbox runtime is not
 installed. No model is asked for a script: the only model is the fake that writes a plan."""
-import os
-from unittest import mock
 import json
 import sqlite3
 import unittest
@@ -65,7 +63,6 @@ class SkillCase(ProfileCase):
 
 
 class LibraryTests(SkillCase):
-    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_one_skill_used_by_two_profiles_and_editing_it_changes_both(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):
@@ -98,7 +95,6 @@ class LibraryTests(SkillCase):
             lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertEqual(lines[-1]['prompt_version'], 'workspace_query_text.v3+agent_profile.v1+library_skill.v1')
 
-    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_profile_without_library_skills_is_exactly_what_it_was(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):

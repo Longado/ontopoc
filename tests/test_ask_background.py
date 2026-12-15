@@ -29,7 +29,7 @@ class GatedModel(PlanModel):
 
 class BackgroundCase(StepsCase):
     def background(self, client, question=QUESTION, **more):
-        return client.post('/api/workspace/ask', {'question': question, 'writes': 'steps', 'background': True, **more})
+        return client.post('/api/workspace/ask', {'question': question, 'writes': 'steps', 'background': True, 'review': 'steps', **more})
 
     def task(self, client, task_id):
         return client.get(f'/api/workspace/ask/tasks/{task_id}')

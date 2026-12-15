@@ -635,17 +635,18 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
             **({'count': _count(result)} if _count(result) is not None else {}), **({'answer': summary} if summary and not final else {}), 'ms': ms}
 
 
-def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None, links: bool = False) -> dict:
+def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None, links: bool = False, review: bool = False) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
     the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was.
     A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
     for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
     then carries `outside` (outside_mcp.attach). `thread` (ask_threads): a shared thread this ask continues; its earlier turns are carried under this person's access
-    (ask_threads.earlier) in place of a conversation's. `links`: the question may choose how start objects with no linked object are treated (LINKS_PROMPT, after every other block, +link_choice.v1); not set, the prompt is exactly what it was."""
+    (ask_threads.earlier) in place of a conversation's. `links`: the question may choose how start objects with no linked object are treated (LINKS_PROMPT, after every other block, +link_choice.v1); not set, the prompt is exactly what it was. `review`: the writer may mark a step for a look at its result before the rest runs (REVIEW_NOTE, after every other block, +review.v1;
+    the looks are counted against ask_calls()); not set, the prompt and the version are exactly what they were and no step is looked at."""
     from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
     box = {}
-    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread, links)
+    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread, links, review)
     result = outside_mcp.attach(result, box.get('outside'))
     shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
     if 'carried_turns' in box:   # a thread's ask: which other people's turns it carried into the prompt, for workspace_questions.ask to keep with it and not send back
@@ -653,7 +654,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     return {**result, 'follow_ups': shown} if shown else result
 
 
-def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None, links: bool = False) -> dict:
+def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None, links: bool = False, review: bool = False) -> dict:
     with wq._heavy(user):   # given back before the model is asked
         parts = wq._inputs(conn, sc, question)
         catalog, definitions = wq._catalog_for_model(conn, sc, parts)
@@ -679,7 +680,8 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     remembered = '' if profile is not None else memory_items.prompt_block(conn, user)   # under any agent profile there is no memory block: a plain ask only
     if remembered:
         system, version = system + remembered, f'{version}+{memory_items.PROMPT_VERSION}'
-    if ask_calls() > 1:   # a step may be marked for a look: the model calls left for it are the setting's
+    looking = review and ask_calls() > 1   # asked for, and the setting leaves a call for it
+    if looking:   # a step may be marked for a look: the model calls left for it are the setting's
         system, version = system + REVIEW_NOTE, f'{version}+{REVIEW_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
@@ -774,7 +776,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         if problem is not None or not new or len(new) > left or _written_again(results, new):
             return None
         return new
-    return _ran(conn, user, sc, parts, plan, question, said, replan, look if ask_calls() > 1 else None)
+    return _ran(conn, user, sc, parts, plan, question, said, replan, look if looking else None)
 
 
 def agent_profiles_cap(profile: dict) -> int:

@@ -2688,6 +2688,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     raise QaRefused(ASK_WRITES_REFUSED())
                 if payload.get('links') not in (None, 'question'):
                     raise QaRefused(tr('links 只能是 question：让问题自己决定要不要只算有关联对象的', 'links can only be question: let the question choose whether to count only objects with a link'))
+                if payload.get('review') not in (None, 'steps'):
+                    raise QaRefused(tr('review 只能是 steps：让模型在分步回答里挑出要先看结果的步', 'review can only be steps: let the model mark a step of a plan in steps whose result it wants to see first'))
                 profile = payload.get('profile')   # an agent profile to ask through (agent_profiles); its own test chat with test: true
                 link = payload.get('link')   # or an agent link's token (profile_links): the profile it shares, for a person it names
                 background = payload.get('background', False)
@@ -2719,7 +2721,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         calls = calls_here()
                         try:
                             body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
-                                                 profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'))
+                                                 profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'), review=payload.get('review'))
                         except QaRefused as exc:
                             if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
                                 ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
@@ -2740,7 +2742,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
                 def work():
                     try:
-                        return ask_workspace(conn, gateway, user, payload.get('question'), 'steps', conversation=payload.get('conversation'), thread=payload.get('thread'), links=payload.get('links'))
+                        return ask_workspace(conn, gateway, user, payload.get('question'), 'steps', conversation=payload.get('conversation'), thread=payload.get('thread'), links=payload.get('links'), review=payload.get('review'))
                     except QaRefused as exc:
                         if exc.status == 503 and calls_here() == calls:   # nothing was asked or saved: the ask is not counted, as for an ask that waits
                             ask_budget.give_back(conn, user)
