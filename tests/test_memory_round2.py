@@ -122,8 +122,7 @@ class AudienceTests(MemoryCase):
             (held,) = self.propose(ann, thread)['items']
             self.assertEqual(held['state'], 'conflict')
             self.decide(bob, held, 'replace', against=self.against(answer))
-            states = {i['text']: i['state'] for i in self.ok(bob.get(URL))['items'] + [self.ok(bob.get(f'{URL}/{n}')) for n in (one['id'], 2) if self.ok(bob.get(f'{URL}/{n}'))['state'] == 'superseded']}
-            self.assertEqual(sorted(self.ok(bob.get(f'{URL}/{n}'))['state'] for n in (1, 2, 3)), ['confirmed', 'superseded', 'superseded'])
+            self.assertEqual({n: self.ok(bob.get(f'{URL}/{n}'))['state'] for n in (1, 2, 3)}, {1: 'superseded', 2: 'superseded', 3: 'confirmed'})   # by id: the two it said otherwise than, and itself
 
     def test_a_reader_is_given_an_opaque_token_and_no_version_number_in_the_log(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})

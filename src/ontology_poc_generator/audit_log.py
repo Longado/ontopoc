@@ -230,6 +230,10 @@ def _line(conn, row: tuple, user, scope: str, caches: dict) -> dict | None:
             return None
     elif scope == 'builder' and user_id != me:   # about no element anyone opens: an admin's, or one's own
         return None
+    if scope != 'admin' and element and element.startswith('memory:'):   # a line about a memory item is the reader's only when the item's own log line it was written with is
+        from ontology_poc_generator import memory_items
+        if not memory_items.line_opens(conn, element, after, user):
+            return None
     own = me is not None and user_id == me
     accounts = caches.get('accounts')
     if accounts is None:

@@ -77,11 +77,13 @@ class AudienceIsVisibilityTests(MemoryCase):
             self.decide(bob, first, against={'dataset': ticket, 'version': wider['datasets'][ticket]})   # confirmed against a document every one could open then
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
             self.assertEqual(dan.get(f'{URL}/{first["id"]}'), dan.get(f'{URL}/9999'))   # dan is not in its audience now
-            dthread, dan_answer = self.asked(dan, AMOUNT_QUESTION)
             model.memory[:] = [{'items': [{**ONLY_WORDS, 'text': 'The desk counts a case once per customer.'}]}]
-            (mine,) = self.propose(dan, dthread)['items']
-            self.assertEqual(mine['state'], 'candidate')
-            self.assertEqual(self.decide(dan, mine, against=self.against(dan_answer))['state'], 'confirmed')   # nothing held him: the item that would have is not in his world
+            model.plan = AMOUNT
+            thread2, _ = self.asked(ann, AMOUNT_QUESTION)
+            (mine,) = self.propose(ann, thread2)['items']
+            self.assertEqual(mine['state'], 'candidate')   # not held against an item whose audience is another
+            self.assertEqual(self.ok(dan.get(f'{URL}/{mine["id"]}'))['state'], 'candidate')   # dan is shown it, as he would be with no hidden item
+            self.assertEqual(self.decide(bob, mine, against=self.against(answer))['state'], 'confirmed')
 
     def test_the_audit_log_shows_a_reader_exactly_the_lines_the_items_own_log_shows_them(self):
         model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
@@ -96,7 +98,7 @@ class AudienceIsVisibilityTests(MemoryCase):
             (held,) = self.propose(ann, thread2)['items']
             self.assertEqual(held['state'], 'conflict')
             edited = self.ok(ann.post(f'{URL}/edit', {'id': held['id'], 'version': self.token(ann, held), 'text': 'The desk counts a case once per day.'}))
-            self.decide(bob, edited, 'confirm', 403, against=self.against(answer))   # he did not edit it: held again, not refused (the proposer is)
+            self.assertEqual(self.decide(bob, edited, against=self.against(answer))['state'], 'conflict')   # held again
             for reader in (ann, bob, vera, admin):
                 for item in (first, held):
                     shown = reader.get(f'{URL}/{item["id"]}')
