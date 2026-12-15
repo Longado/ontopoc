@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from datetime import datetime, timezone
 
 from ontology_poc_generator.accounts import transaction
@@ -23,7 +24,10 @@ from ontology_poc_generator.workspace_questions import QaRefused
 SCHEMA = '''CREATE TABLE IF NOT EXISTS ask_task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, who TEXT, question TEXT NOT NULL, phase TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, current INTEGER,
     started_at TEXT NOT NULL, ended_at TEXT, question_id INTEGER, error TEXT, access_json TEXT NOT NULL)'''
-RUNNING: set[int] = set()   # the tasks this process is running now
+RUNNING: set[int] = set()   # the tasks this process is running now: read and changed only under _LOCK
+_LOCK = threading.Lock()   # the count of a person's runs and the new run's place are one step
+_FLIGHT = threading.Condition()   # how many runs have a place and have not yet landed (their thread is done, its connections closed): idle() waits for none
+_FLYING = [0]
 RUN_LIMIT = 2   # runs one person may have going at once
 TITLE_LIMIT = 200
 
@@ -43,16 +47,6 @@ def _who(user: dict | None) -> int | None:
 def _sees_all(user: dict | None) -> bool:
     """An admin signed in as a person sees every run's owner, state and progress; a token (an admin's too) sees only its own owner's, as the history and the Model page treat one."""
     return user is not None and user.get('role') == 'admin' and user.get('token_id') is None
-
-
-def room(conn, user: dict | None) -> None:
-    """QaRefused (429) when this person already has RUN_LIMIT runs going: said before the ask is charged."""
-    if not has_table(conn) or not RUNNING:
-        return
-    marks = ','.join('?' for _ in RUNNING)
-    going = conn.execute(f"SELECT COUNT(*) FROM ask_task WHERE user_id IS ? AND phase = 'running' AND id IN ({marks})", (_who(user), *RUNNING)).fetchone()[0]
-    if going >= RUN_LIMIT:
-        raise QaRefused(tr(f'你已经有 {RUN_LIMIT} 个问题在后台运行，等其中一个跑完再开新的。', f'You already have {RUN_LIMIT} questions running in the background. Start another when one has finished.'), 429)
 
 
 def _active(conn, user: dict | None) -> bool:
@@ -75,15 +69,45 @@ def _access(sc: dict) -> dict:
 
 
 def begin(conn, user: dict | None, question, sc: dict | None = None) -> int:
-    """A task for this question, running: the question as asked (QaRefused when it is not one), the access it starts under."""
+    """A task for this question, running: the question as asked (QaRefused when it is not one), the access it starts under. QaRefused (429) when this person already
+    has RUN_LIMIT runs going; counting them and taking the new run's place are one step (under _LOCK, in one write), so asks that arrive together cannot pass the
+    cap. Called before the ask is charged; `cancel` gives the place back if the charge is refused."""
     question = wq._clean_question(question)
     access = _access(sc if sc is not None else wq.scope(conn, user))
     conn.execute(SCHEMA)
-    with transaction(conn):
-        task = conn.execute('INSERT INTO ask_task(user_id, who, question, phase, started_at, access_json) VALUES (?, ?, ?, ?, ?, ?)',
-                            (_who(user), (user or {}).get('display_name'), question, 'running', _now(), json.dumps(access, ensure_ascii=False))).lastrowid
-    RUNNING.add(task)
+    with _LOCK:
+        with transaction(conn):
+            going = conn.execute("SELECT id FROM ask_task WHERE user_id IS ? AND phase = 'running'", (_who(user),)).fetchall()
+            if sum(1 for (i,) in going if i in RUNNING) >= RUN_LIMIT:
+                raise QaRefused(tr(f'你已经有 {RUN_LIMIT} 个问题在后台运行，等其中一个跑完再开新的。', f'You already have {RUN_LIMIT} questions running in the background. Start another when one has finished.'), 429)
+            task = conn.execute('INSERT INTO ask_task(user_id, who, question, phase, started_at, access_json) VALUES (?, ?, ?, ?, ?, ?)',
+                                (_who(user), (user or {}).get('display_name'), question, 'running', _now(), json.dumps(access, ensure_ascii=False))).lastrowid
+        RUNNING.add(task)
+    with _FLIGHT:
+        _FLYING[0] += 1
     return task
+
+
+def cancel(conn, task: int) -> None:
+    """A task that never started (its ask was refused when it came to be charged): its place is given back and its row removed."""
+    with _LOCK:
+        RUNNING.discard(task)
+    with transaction(conn):
+        conn.execute('DELETE FROM ask_task WHERE id = ?', (task,))
+    landed()
+
+
+def landed() -> None:
+    """The thread of a run is done and has closed what it opened."""
+    with _FLIGHT:
+        _FLYING[0] -= 1
+        _FLIGHT.notify_all()
+
+
+def idle(timeout: float = 60) -> bool:
+    """Waits until every run that took a place has landed (tests: a service's folder is removed only when nothing still writes in it). True when none is left."""
+    with _FLIGHT:
+        return _FLIGHT.wait_for(lambda: _FLYING[0] <= 0, timeout)
 
 
 def progress(conn, task: int, done: int, current: int | None) -> None:
@@ -95,7 +119,8 @@ def _end(conn, task: int, state: str, question_id: int | None, error: str | None
     with transaction(conn):
         conn.execute('UPDATE ask_task SET phase = ?, ended_at = ?, question_id = ?, error = ?, current = NULL, done = COALESCE(?, done) WHERE id = ?',
                      (state, _now(), question_id, error, done, task))
-    RUNNING.discard(task)
+    with _LOCK:
+        RUNNING.discard(task)
 
 
 def _told(conn, user: dict | None, task: int, state: str, question: str, error: str | None = None) -> None:
@@ -167,7 +192,9 @@ def run(conn, task: int, user: dict | None, work, progress_conn) -> None:
 
 
 def _state(state: str, task: int) -> str:
-    return 'interrupted' if state == 'running' and task not in RUNNING else state
+    with _LOCK:
+        gone = task not in RUNNING
+    return 'interrupted' if state == 'running' and gone else state
 
 
 def _view(r: tuple, user: dict | None) -> dict:
