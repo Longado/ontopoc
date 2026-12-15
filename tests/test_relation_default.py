@@ -24,7 +24,7 @@ BY_CUSTOMER = {'start': 'order', 'where': [], 'via': [], 'group_by': [{'via': ['
 
 def set_default(team, name, value, confirm=True):
     """ann puts the default forward on a relation; bob confirms it when the edit sent the relation back."""
-    ann, bob = team['ann'], team['bob']
+    ann, bob = team['ann'], team['admin']   # the admin confirms: a builder a row rule limits may not (nor bob in the leak world)
     detail = ann.get(f'/api/workspace/relations/{name}')[1]
     status, body = ann.post('/api/workspace/relations/update', {'id': name, 'version': detail['version'], 'link_default': value})
     assert status == 200, body
@@ -52,7 +52,7 @@ class SettingTests(DefaultCase):
         model = AskModel({})
         with self.service(gateway=model) as (base, out):
             team = self.world(base, model)
-            ann, bob = team['ann'], team['bob']
+            ann, bob = team['ann'], team['admin']
             self.assertNotIn('link_default', bob.get('/api/workspace/relations/order_customer')[1])   # an existing relation has none
             for bad in ('some', 7, ['inner']):
                 detail = ann.get('/api/workspace/relations/order_customer')[1]
