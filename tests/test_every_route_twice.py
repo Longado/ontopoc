@@ -267,6 +267,10 @@ CALLS = [
     ('GET', '/api/workspace/skills/desk-tone', None),
     ('GET', '/api/workspace/skills/~desk-tone', None),
     ('GET', '/api/workspace/skills/runs', None),
+    ('GET', '/api/workspace/memory', None),   # memory items: the ones a reader may read, with their own switch and the counts (memory_items)
+    ('GET', '/api/workspace/memory/1', None),
+    ('GET', '/api/workspace/memory/2', None),
+    ('GET', '/api/workspace/memory/999', None),
     ('GET', '/api/workspace/profiles/nothing', None),
     ('GET', '/api/workspace/shared', None),   # value types and shared properties (shared_definitions): a type kept from the reader is not named, nor its counts
     ('GET', '/api/workspace/shared/valuetype:CustomerCode', None),
@@ -440,6 +444,10 @@ POST_CLASSES = {
     '/api/workspace/shared(/(update|confirm|delete|reach))?': RUN_TWICE + ' (reach: what an edit would do, nothing written); the others: ' + TRACE + '; ' + WRITES + ' (a value type or a shared property put forward, edited, confirmed by another person or deleted: shared_definitions)',
     '/api/workspace/skills(/(update|confirm))?': TRACE + '; ' + WRITES + ' (a library skill put forward, edited or confirmed by another person: skill_library)',
     '/api/workspace/skills/run': TRACE + '; ' + WRITES + ' (a skill script run, or asked to run: each keeps a run record of its own, read as the person who asked)',
+    '/api/workspace/memory/propose': TRACE + '; ' + WRITES + '; asks the model once, started by a person at the page, from the person\'s own thread (memory_items): candidates, never used as fact',
+    '/api/workspace/memory/edit': TRACE + '; ' + WRITES + ' (a memory item edited by its proposer or a builder: it goes back to a candidate; memory_items)',
+    '/api/workspace/memory/decide': TRACE + '; ' + WRITES + ' (a memory item confirmed against a document version, rejected, replaced or kept by a builder who did not write it: memory_items)',
+    '/api/workspace/memory/switch': TRACE + '; ' + WRITES + ' (one\'s own memory switch: memory_items)',
     '/api/workspace/skills/decide': TRACE + '; ' + WRITES + ' (a waiting script run approved or rejected by a person who did not ask for it)',
     '/api/workspace/functions/(call|rerun)': RUN_TWICE + ' (each call and re-run keeps a run record of its own)',
     '/api/workspace/case-templates(/(update|confirm))?': WRITES + ' (a lab template\'s column mapping, a convention: put forward with its demo file, edited, confirmed by another person: case_template)',
@@ -693,6 +701,10 @@ def normalised(text: str) -> str:
     return text
 
 
+MEMORY_ITEMS = [{'kind': 'knowledge', 'about': 'order counts', 'text': 'Orders are counted once per order number.'},
+                {'kind': 'fact', 'about': 'order total', 'text': 'The team has a fixed number of orders in all.'}]
+
+
 class RecordingModel:
     """The fake model: answers every question with a count of orders but DECLINE_QUESTION, which it declines, and keeps exactly what it was sent."""
 
@@ -705,6 +717,8 @@ class RecordingModel:
             sent = json.loads(user_prompt)
         except ValueError:
             sent = None
+        if isinstance(sent, dict) and 'turns' in sent and 'asked' not in sent:   # memory items proposed from a thread (memory_items): one note and one figure
+            return ModelCompletion('test', 'test-model', json.dumps({'items': MEMORY_ITEMS}))
         asked = sent.get('asked') if isinstance(sent, dict) else None
         item = ({'reasoning': 'test', 'query': None, 'missing': 'ontology'} if asked == DECLINE_QUESTION
                 else {**COUNT, 'query': {**COUNT['query'], 'list': {}}} if asked == LIST_QUESTION else COUNT)
@@ -937,6 +951,10 @@ def build_state(team, variant: str, fake=None):
     # thread 1, asked by a reader before the row rule: its kept count holds the rows kept from the readers. Asked by a reader, not a builder, because a
     # member kept from more of the workspace than the asker reads none of the asker's words (ask_threads._question_shown): the type variant would change
     # that on purpose, and the words are not what this compares. QuestionTextTests in test_ask_threads cover that rule.
+    kept_thread = must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'memory thread')   # ann's own, before the row rule: a note and a figure proposed from it and confirmed by bob (memory_items)
+    for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose')['items']:
+        dataset = sorted(kept_thread['datasets'])[0]
+        must(bob.post('/api/workspace/memory/decide', {'id': item['id'], 'version': item['version'], 'decision': 'confirm', 'against': {'dataset': dataset, 'version': kept_thread['datasets'][dataset]}}), 'memory confirm')
     must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
     must(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': [{'column': 'customer_id', 'value': 'C012', 'user_ids': [ids['vera'], ids['lena']]}]}), 'row rule')
     watch = must(ann.post('/api/workspace/watches', {'name': 'Valid order amount', 'type': 'order', 'view': 'Valid orders', 'measure': 'amount', 'fn': 'sum',
@@ -1526,6 +1544,13 @@ def run_trace(team, variant: str, base: str, out: Path, server, model: Recording
     t('skill personal', lena, 'POST', '/api/workspace/skills', LENA_MINE)
     t('skill run', lena, 'POST', '/api/workspace/skills/run', {'skill': '~lena-mine'})
     t('skill decide', lena, 'POST', '/api/workspace/skills/decide', {'request': 1, 'decision': 'approve'})
+    # memory items (memory_items): she turns hers off and on, proposes from a thread that holds no answer of hers (refused), edits the note and the figure, and decides them
+    t('memory switch off', lena, 'POST', '/api/workspace/memory/switch', {'on': False})
+    t('memory switch on', lena, 'POST', '/api/workspace/memory/switch', {'on': True})
+    t('memory propose', lena, 'POST', '/api/workspace/memory/propose', {'thread': 1})
+    for number in (1, 2):
+        t(f'memory edit {number}', lena, 'POST', '/api/workspace/memory/edit', {'id': number, 'version': get(f'/api/workspace/memory/{number}').get('version', 1), 'text': 'Lena wrote this note.'})
+        t(f'memory decide {number}', lena, 'POST', '/api/workspace/memory/decide', {'id': number, 'version': get(f'/api/workspace/memory/{number}').get('version', 1), 'decision': 'reject'})
     t('function', lena, 'POST', '/api/workspace/functions', LENA_FUNCTION)
     fn = lambda: get('/api/workspace/functions/' + LENA_FUNCTION['english_name'])
     t('function update', lena, 'POST', '/api/workspace/functions/update', {**LENA_FUNCTION, 'id': LENA_FUNCTION['english_name'], 'version': fn().get('version'), 'name': 'Lena amounts two'})

@@ -151,6 +151,9 @@ TOKEN_WRITES = [('/api/workspace/type-groups', {'name': 'Swept', 'types': ['orde
 def extra_writes(team, ids):
     """The writes build_state does not make, each once, as the person who may."""
     must, admin, ann, bob, vera = d2.must, team['admin'], team['ann'], team['bob'], team['vera']
+    item = must(ann.get('/api/workspace/memory/1'), 'memory item')   # a memory item edited by its proposer (it goes back to a candidate), and a person's own switch (memory_items)
+    must(ann.post('/api/workspace/memory/edit', {'id': 1, 'version': item['version'], 'text': 'Orders are counted once per order number and day.'}), 'memory edit')
+    must(ann.post('/api/workspace/memory/switch', {'on': False}), 'memory switch')
     thread = must(vera.get('/api/workspace/ask/threads'), 'threads')['threads'][0]['id']
     asked = must(admin.get(f'/api/workspace/ask/threads/{thread}'), 'thread')['turns'][0]['question_id']   # a scheduled question of an admin's: made, changed, paused, resumed, left and deleted (ask_schedules)
     made = must(admin.post('/api/workspace/ask-schedules', {'kind': 'question', 'target': asked, 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}), 'ask schedule')

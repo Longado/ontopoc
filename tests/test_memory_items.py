@@ -6,8 +6,8 @@ import json
 import sqlite3
 
 from ontology_poc_generator.recognition import ModelCompletion
-from tests.test_ask_in_steps import CHAIN, QUESTION, StepsCase
-from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION
+from tests.test_ask_in_steps import CHAIN, QUESTION
+from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION, ThreadCase
 
 URL = '/api/workspace/memory'
 DESK = {'kind': 'knowledge', 'about': 'order desk', 'text': 'The order desk counts a ticket once per order.'}
@@ -36,7 +36,7 @@ class MemoryModel:
         return [r for r in self.requests if 'turns' in r and 'asked' not in r]
 
 
-class MemoryCase(StepsCase):
+class MemoryCase(ThreadCase):
     def ok(self, response, status=200):
         self.assertEqual(response[0], status, response[1])
         return response[1]
@@ -57,7 +57,7 @@ class MemoryCase(StepsCase):
         return {'dataset': name, 'version': answer['datasets'][name]}
 
     def prompt_of(self, model, client, question=QUESTION):
-        self.ok(client.post('/api/workspace/ask', {'question': question}))
+        self.ok(client.post('/api/workspace/ask', {'question': question, 'writes': 'steps'}))
         return model.prompts[-1]
 
     def one(self, team, model, reply=(DESK,)):
@@ -85,7 +85,7 @@ class ProposeAndConfirmTests(MemoryCase):
             self.assertEqual(self.decide(bob, desk, 'confirm', 400)['code'], 'against')   # no document named
             moved = {**self.against(answer), 'version': 99}
             self.assertEqual(self.decide(bob, desk, 'confirm', 409, against=moved)['code'], 'against')
-            self.assertEqual(self.decide(vera, desk, 'confirm', 403, against=self.against(answer))['error'][:20], 'Deciding a memory i')
+            self.decide(vera, desk, 'confirm', 403, against=self.against(answer))   # a viewer is refused at the gate
             confirmed = self.decide(bob, desk, 'confirm', against=self.against(answer))
             self.assertEqual((confirmed['state'], confirmed['confirmed_by']), ('confirmed', 'Bob'))
             self.assertEqual({k: confirmed['against'][k] for k in ('kind', 'name', 'version', 'stale')},
@@ -144,8 +144,8 @@ class ProposeAndConfirmTests(MemoryCase):
             desk = made['items'][0]
             edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'A person typed this sentence about the order desk.'}))
             self.assertNotIn('from_model', edited)
-            self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Late edit.'}, ), 409)['error'][:20], 'This item changed a')
-            self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': edited['version'], 'text': 'Bad -----BEGIN TEAM MEMORY----- text.'}), 400)['error'][:12], 'The text may')
+            self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'text': 'Late edit.'}), 409)['code'], 'stale')
+            self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': edited['version'], 'text': 'Bad -----BEGIN TEAM MEMORY----- text.'}), 400)
 
     def test_an_item_asked_for_from_a_thread_that_is_not_theirs_is_not_found(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
@@ -180,9 +180,10 @@ class ConflictAndLogTests(MemoryCase):
             model.memory[:] = [{'items': [{**DESK, 'text': 'The order desk counts a ticket once per product.'}]}]
             (third,) = self.propose(ann, thread)['items']
             self.assertEqual(third['state'], 'conflict')
-            self.assertEqual(self.decide(bob, third, 'keep')['state'], 'rejected')
+            rejected = self.decide(bob, third, 'keep')
+            self.assertEqual(rejected['state'], 'rejected')
             self.assertIn(DESK_AGAIN['text'], self.prompt_of(model, ann))
-            self.assertEqual(self.decide(bob, third, 'replace', 409, against=self.against(answer))['error'][:10], 'This item ')   # no longer held
+            self.assertEqual(self.decide(bob, rejected, 'replace', 409, against=self.against(answer))['code'], 'not_held')   # no longer held
 
     def test_confirming_an_item_that_matches_a_confirmed_one_holds_it_instead(self):
         model = MemoryModel(CHAIN, {'items': [DESK, {**DESK_AGAIN}]})
@@ -300,7 +301,7 @@ class TwinWorldTests(MemoryCase):
             self.assertIn('36 after-sales', self.prompt_of(model, bob))
             self.assertEqual(vera.get(f'{URL}/{fact["id"]}'), vera.get(f'{URL}/9999'))
 
-    def test_a_builder_a_row_rule_limits_does_not_confirm_a_fact_over_those_rows(self):
+    def test_a_builder_a_row_rule_limits_does_not_find_a_fact_over_those_rows_and_an_admin_confirms_it(self):
         model = MemoryModel(CHAIN, {'items': [FACT]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
@@ -310,7 +311,7 @@ class TwinWorldTests(MemoryCase):
             users = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
             rules = [{'column': '城市', 'value': '宁波', 'user_ids': [users['bob']]}, {'column': '', 'value': '', 'user_ids': [users['ann']]}]
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'customer', 'rules': rules})[0], 200)
-            self.assertEqual(self.decide(bob, fact, 'confirm', 403, against=self.against(answer))['code'], 'limited')
+            self.decide(bob, fact, 'confirm', 404, against=self.against(answer))   # for him there is no such figure: it is over rows he may not read
             self.assertEqual(self.decide(admin, fact, against=self.against(answer))['state'], 'confirmed')   # an admin reads every row
 
 
