@@ -49,6 +49,7 @@ Writing OntoPoc Query instead of JSON cuts the characters needed for the same 5 
 - Comparing with today: `o.承诺日期 < today`, `BETWEEN '2026-01-01' AND today`. `today` takes no quotes and can be compared only with a date property. When the query runs, it becomes that day in the time zone of the service, and `today` in the answer says which day and which time zone were used. Only this unquoted word counts: `'today'` in quotes, `'today'` given as a parameter, and `today` compared with a number are all plain text and are refused as before. In Q&A, the structured query the model writes also counts only a value written exactly as `"today"` on the bound of a date-property range (`"Today "` does not count). Board queries do not accept `today`. There is no other relative time: `yesterday`, this week and last month are not understood and are refused.
 - By month or year: `SELECT month(o.下单日期), sum(o.金额) … GROUP BY month(o.下单日期)`, and `year()` the same way. Objects with no date, or a date that cannot be read, go under "no value to group by".
 - `ORDER BY` sorts by the computed number (`DESC` high to low, `ASC` low to high), and `LIMIT n` keeps only the first n groups.
+- Start objects with no linked object (a query that walks a relation): write `LINKS INNER` as the last clause to keep only the start objects that have one, or `LINKS KEPT` to keep them all and have the answer count those with none (`answer.links`: `mode`, `kept_without_link`, `left_out`). A link to an object the asker may not read is no link. Writing neither changes nothing: the answer is what it always was and has no `links`. It is refused on a query that walks no relation. In the structured query it is `links: "inner" | "kept"`; asked in steps with `links: "question"` the model may write it in a step (prompt version `+link_choice.v1`); the explorer's chart takes `links` in the chart for a group through a relation.
 - `$name` is a parameter, given a value with `params` when called. A parameter is only ever a value, never read as query text: type `KH001' OR '1'='1` on a board and it looks for a customer whose ID is that string, and the result is no data. A template that pastes the value straight into an SQL string would count all 160 orders.
 - `SELECT count(c) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消'` counts the customers who have cancelled orders.
 
@@ -119,7 +120,7 @@ These are refused outright, with the reason, and never read as meaning something
 `src/ontology_poc_generator/ontopoc_query.py` depends only on the Python standard library. Its input is a catalog (type → properties, relation → its two ends) and its output is a structured query. A test makes sure it imports no other OntoPoc module, so if it is lifted out later, copying this one file is enough.
 
 ```
-query     := SELECT item {, item} FROM chain {, chain} [WHERE cond {AND cond}] [GROUP BY group {, group}] [ORDER BY target [ASC|DESC]] [LIMIT n]
+query     := SELECT item {, item} FROM chain {, chain} [WHERE cond {AND cond}] [GROUP BY group {, group}] [ORDER BY target [ASC|DESC]] [LIMIT n] [LINKS INNER|KEPT]
            | SELECT GRAPH FROM chain {, chain} [WHERE cond {AND cond}] [LIMIT n]
            | SELECT LIST var [{, var.property}] FROM node [WHERE cond {AND cond}] [LIMIT n]
            | SELECT ONE var FROM node WHERE ref = value {AND ref = value}
