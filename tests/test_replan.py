@@ -5,9 +5,10 @@ very request a world without those rows would give (twin world). Recorded replie
 import json
 from unittest import TestCase, mock
 
-from ontology_poc_generator import ask_steps
+from ontology_poc_generator import ask_steps, heavy_work
 from ontology_poc_generator.recognition import RecognitionError
 from tests.test_ask_in_steps import (CHAIN, CUSTOMER_ONE_KEY, MOTOR, MOTOR_CUSTOMERS, ORDER, PRODUCT, QUESTION, SOURCES, TABLES, TICKET, PlanModel, StepsCase)
+from tests.test_object_types import VALID
 from tests.test_relations_many import table
 from tests.test_ask_threads import ThreadCase
 
@@ -162,13 +163,18 @@ class TwinWorldTests(StepsCase):
             self.assertEqual(self.ask(team['ann'], '买过贵的产品的客户有多少？')[1]['trace'][0]['status'], 'answered')
 
     def test_a_step_that_found_some_is_told_by_its_count_alike_in_both_worlds(self):
-        some = {'steps': [{'purpose': '传动', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '传动'"},
+        some = {'steps': [{'purpose': '产品', 'query': 'SELECT LIST p FROM (p:产品)'},   # unfiltered: how many she finds is what her rows decide
                           {'purpose': '客户', 'query': "SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.城市 = '没有这个城市' AND p IN (STEP 1)"}]}
         second = {'steps': [{'purpose': '传动', 'query': "SELECT count(p) FROM (p:产品) WHERE p.品类 = '传动'"}]}
-        (hidden, _), (plain, _) = self.worlds([some, second], '买过传动产品的没有这个城市的客户有多少？')
+        (hidden, _), (plain, _) = self.worlds([some, second], '买过产品的没有这个城市的客户有多少？')
         self.assertEqual(hidden.requests[1], plain.requests[1])
         self.assertEqual([r['result'] for r in hidden.requests[1]['replan']['results']], ['found', 'not_in_data'])
         self.assertEqual(hidden.requests[1]['replan']['results'][0]['found'], 2)
+        whole = PlanModel(some, second)   # the control: a reader of every row finds all twelve, so the count she is told is what her rows decide
+        with self.service(gateway=whole) as (base, _):
+            team = self.planted_team(base)
+            self.ask(team['ann'], '买过产品的没有这个城市的客户有多少？')
+            self.assertEqual(whole.requests[1]['replan']['results'][0]['found'], 12)
 
     def test_a_column_hidden_from_the_reader_is_told_as_a_world_without_that_column(self):
         grade = {**CUSTOMER_ONE_KEY, 'properties': [{'column': '客户名称'}, {'column': '城市'}]}   # the world that never had the grade column
@@ -231,20 +237,27 @@ class EdgeTests(StepsCase):
             self.assertNotIn('replanned', body)
 
     def test_a_gateway_error_on_the_replan_leaves_the_stop_and_no_slot_held(self):
+        gate = heavy_work.from_environment({'ONTOPOC_HEAVY_SLOTS': '1'})
+        held = []
+
         class Broken(PlanModel):
             def complete_json(self, **kw):
+                held.append((heavy_work.holding(), gate.running()))   # at every call: is a slot held now?
                 if len(self.requests) == 1:
                     self.requests.append({})
                     raise RecognitionError('gateway down')
                 return super().complete_json(**kw)
         model = Broken(EMPTY_FIRST)
-        with self.service(gateway=model) as (base, out):
+        with mock.patch.object(heavy_work, 'GATE', gate), self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             body = self.ask(team['ann'])[1]
             self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
             self.assertNotIn('replanned', body)
-            again = self.ask(team['ann'])[1]   # the slot was given back: the next ask is not refused as busy
+            self.assertEqual(held, [(False, 0), (False, 0)])   # the plan's call and the re-plan's: no slot held while the model is asked
+            self.assertEqual(gate.running(), 0)   # and none left behind by the error
+            again = self.ask(team['ann'])[1]   # the one slot there is: the next ask is not refused as busy
             self.assertEqual(again['status'], 'stopped', again)
+            self.assertEqual(gate.running(), 0)
 
     def test_the_models_words_keep_their_mark_after_a_replan(self):
         model = PlanModel(self.ABSENT, SECOND)
@@ -272,6 +285,60 @@ class EdgeTests(StepsCase):
             body = self.ask(team['ann'], '马达类产品有哪些？')[1]
             self.assertEqual((body['status'], len(model.requests), body['trace'][4]['status']), ('stopped', 1, 'stopped'), body)
             self.assertNotIn('replanned', body)
+
+
+    def test_closest_values_of_a_key_column_are_never_sent(self):
+        key = {'steps': [{'purpose': '客户', 'query': "SELECT LIST c FROM (c:客户) WHERE c.客户编号 = 'KH999'"},
+                         {'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 1)'}]}
+        model = PlanModel(key, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            self.ask(team['ann'], '客户 KH999 的订单有多少？')
+            self.assertEqual(model.requests[1]['replan']['results'][0]['absent'], [{'field': '客户编号', 'value': 'KH999'}])
+            self.assertNotIn('KH001', json.dumps(model.requests[1], ensure_ascii=False))
+
+    def test_a_renumbered_repeat_of_a_later_stopped_step_is_not_run_again(self):
+        stops = "SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.城市 = '没有这个城市' AND p IN (STEP {})"
+        first = {'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': stops.format(1)},
+                           {'purpose': '工单', 'query': 'SELECT count(t) FROM (t:售后工单)-[:工单属于订单]->(o:订单)-[:订单属于客户]->(c:客户) WHERE c IN (STEP 2)'}]}
+        repeat = {'steps': [{'purpose': '电机', 'query': MOTOR}, {'purpose': '客户', 'query': stops.format(3)}]}   # the same two steps, renumbered after the two that ran
+        model = PlanModel(first, repeat)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'], '买过电机的没有这个城市的客户的工单有多少？')[1]
+            self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
+            self.assertNotIn('replanned', body)
+            self.assertEqual([s['status'] for s in body['trace']], ['answered', 'stopped', 'not_run'])
+
+    def test_a_replan_that_ran_keeps_the_types_of_the_step_it_replaced_so_reopening_withholds_it(self):
+        absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(absent, {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            body = self.ask(vera, '买过马达类产品的客户有多少？')[1]
+            self.assertEqual((body['status'], body['replanned']['after_step']), ('answered', 1), body)
+            self.assertIn('product', [t['id'] for t in body['types']])   # the answer says it read the product rows too
+            self.assertEqual(vera.get(f'/api/workspace/ask/{body["id"]}')[1].get('status'), 'answered')
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'product', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            shown = vera.get(f'/api/workspace/ask/{body["id"]}')[1]
+            self.assertIn('withheld', shown)
+            self.assertNotIn('closest', json.dumps(shown, ensure_ascii=False))
+
+    def test_a_one_step_lookup_replan_that_applies_no_view_the_question_names_leaves_the_stop_as_it_was(self):
+        first = {'steps': [{'purpose': '贵的', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"},
+                           {'purpose': '有效订单', 'query': 'SELECT count(o) FROM (o:订单)', 'views': ['有效订单']}]}
+        model = PlanModel(first, {'steps': [{'purpose': '一张订单', 'query': "SELECT ONE o FROM (o:订单) WHERE o.订单号 = 'DD20260001'"}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            self.assertEqual(ann.post('/api/workspace/types/views', VALID)[0], 200)
+            shown = next(v for v in bob.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == '有效订单')
+            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '有效订单', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+            body = self.ask(ann, '有效订单有多少，和贵的电机有关的？')[1]
+            self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
+            self.assertNotIn('replanned', body)
+            self.assertEqual([s['status'] for s in body['trace']], ['stopped', 'not_run'])
 
 
 class ReplanThreadLeakTests(ThreadCase):
@@ -308,3 +375,24 @@ class ReplanThreadTests(ThreadCase):
             self.assertEqual((turn['shown'], turn['status'], turn['answer']['total']), ('again', 'answered', 4), turn)
             self.assertEqual([s['step'] for s in turn['trace']], [2, 3])
             self.assertEqual(len(model.requests), 2)
+
+
+class ReplanContinueTests(ThreadCase):
+    def test_a_follow_up_in_a_replanned_thread_carries_only_the_steps_the_answer_was_built_from(self):
+        dead = {'steps': [{'purpose': '传感器', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '传感器' AND p.单价 > 99999"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(dead, SECOND, SECOND, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            rule = {'type': 'product', 'rules': [{'column': '品类', 'value': '传动', 'user_ids': [self.user_id(admin, 'vera')]},
+                                                 {'column': '', 'value': '', 'user_ids': [self.user_id(admin, n) for n in ('ann', 'bob')]}]}
+            self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            status, body = self.start(team['ann'], '买过电机类产品的客户有多少？')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            thread = body['thread']['id']
+            for who in ('vera', 'ann'):   # another reader, and the author
+                self.follow(team[who], thread, '其中上海的客户有多少？')
+                carried = model.requests[-1]['earlier'][0]
+                plan = carried.get('plan') or []
+                self.assertEqual([p['step'] for p in plan], [2, 3], (who, carried))
+                self.assertNotIn('传感器', json.dumps(carried, ensure_ascii=False), who)
