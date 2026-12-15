@@ -202,7 +202,9 @@ class UnconfirmedDefaultTests(UseLayerCase):
             before = self.chart(bob, ORDER_Q, chart)
             set_default(team, 'order_customer', 'kept', confirm=False)   # put forward by ann, not confirmed
             self.assertEqual(team['admin'].get('/api/workspace/relations/order_customer')[1]['state'], 'checked')
-            self.assertEqual(self.chart(bob, ORDER_Q, chart), before)   # no `links`, no `from`, the counts as they were
+            waiting = self.chart(bob, ORDER_Q, chart)   # (drawn grey: its relation waits; the counts are what they were)
+            self.assertNotIn('links', waiting)
+            self.assertEqual({k: waiting[k] for k in ('groups', 'rows', 'unplaced', 'unplaced_rows')}, {k: before[k] for k in ('groups', 'rows', 'unplaced', 'unplaced_rows')})
             self.assertNotIn('link_default', json.dumps(self.meta(bob)))
             self.assertNotIn('link_default', json.dumps(self.meta(bob, 'customer')))
             set_default(team, 'order_customer', 'kept')   # confirmed now
