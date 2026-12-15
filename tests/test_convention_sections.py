@@ -4,6 +4,8 @@ A file of a skill folder is cut at its headings (or every SECTION_CHARS characte
 question's words plus the names of the types and properties it mentions (code only: no model, no embedding), and the best few go into the prompt, under the same
 size cap as before. The answer names the sections it used (file and heading). A small skill still goes in whole, as it did. The skill folders are invented here;
 the model is the recorded-plan fake."""
+import os
+from unittest import mock
 import json
 import unittest
 
@@ -98,6 +100,7 @@ class ReviewTests(unittest.TestCase):
 
 
 class ServiceTests(SkillCase):
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_question_gets_only_the_relevant_sections_and_the_answer_cites_them(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):

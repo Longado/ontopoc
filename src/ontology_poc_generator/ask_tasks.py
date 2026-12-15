@@ -21,7 +21,7 @@ from ontology_poc_generator import workspace_questions as wq
 from ontology_poc_generator.workspace_questions import QaRefused
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS ask_task (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, who TEXT, question TEXT NOT NULL, state TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, current INTEGER,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, who TEXT, question TEXT NOT NULL, phase TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, current INTEGER,
     started_at TEXT NOT NULL, ended_at TEXT, question_id INTEGER, error TEXT, access_json TEXT NOT NULL)'''
 RUNNING: set[int] = set()   # the tasks this process is running now
 TITLE_LIMIT = 200
@@ -50,7 +50,7 @@ def begin(conn, user: dict | None, question, sc: dict | None = None) -> int:
     access = _access(sc if sc is not None else wq.scope(conn, user))
     conn.execute(SCHEMA)
     with transaction(conn):
-        task = conn.execute('INSERT INTO ask_task(user_id, who, question, state, started_at, access_json) VALUES (?, ?, ?, ?, ?, ?)',
+        task = conn.execute('INSERT INTO ask_task(user_id, who, question, phase, started_at, access_json) VALUES (?, ?, ?, ?, ?, ?)',
                             (_who(user), (user or {}).get('display_name'), question, 'running', _now(), json.dumps(access, ensure_ascii=False))).lastrowid
     RUNNING.add(task)
     return task
@@ -58,12 +58,12 @@ def begin(conn, user: dict | None, question, sc: dict | None = None) -> int:
 
 def progress(conn, task: int, done: int, current: int | None) -> None:
     with transaction(conn):
-        conn.execute('UPDATE ask_task SET done = ?, current = ? WHERE id = ? AND state = ?', (done, current, task, 'running'))
+        conn.execute('UPDATE ask_task SET done = ?, current = ? WHERE id = ? AND phase = ?', (done, current, task, 'running'))
 
 
 def _end(conn, task: int, state: str, question_id: int | None, error: str | None, done: int | None = None) -> None:
     with transaction(conn):
-        conn.execute('UPDATE ask_task SET state = ?, ended_at = ?, question_id = ?, error = ?, current = NULL, done = COALESCE(?, done) WHERE id = ?',
+        conn.execute('UPDATE ask_task SET phase = ?, ended_at = ?, question_id = ?, error = ?, current = NULL, done = COALESCE(?, done) WHERE id = ?',
                      (state, _now(), question_id, error, done, task))
     RUNNING.discard(task)
 
@@ -145,7 +145,7 @@ def _view(r: tuple) -> dict:
             'question_id': question_id, 'error': error, 'who': who}
 
 
-COLUMNS = 'id, user_id, who, question, state, done, current, started_at, ended_at, question_id, error'
+COLUMNS = 'id, user_id, who, question, phase, done, current, started_at, ended_at, question_id, error'
 
 
 def status(conn, user: dict | None, task: int) -> dict:

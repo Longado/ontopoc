@@ -2,6 +2,8 @@
 
 Walked through the real service on the invented planted workspace with a fake model: it writes the plan it is told to write for a question, and the memory
 items it is told to write for a proposal. No real model is asked. The marks of the model's words (D-1) are checked at every exit by the suite's own hook."""
+import os
+from unittest import mock
 import json
 import sqlite3
 
@@ -75,6 +77,7 @@ class MemoryCase(ThreadCase):
 
 
 class ProposeAndConfirmTests(MemoryCase):
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_candidate_is_never_used_until_another_person_confirms_it_against_a_document_version(self):
         model = MemoryModel(CHAIN, {'items': [DESK, FACT]})
         with self.service(gateway=model) as (base, out):
@@ -328,6 +331,7 @@ class TwinWorldTests(MemoryCase):
 
 
 class SecondWorldTests(MemoryCase):
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_a_workspace_without_memory_asks_exactly_what_it_asked_before(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
         with self.service(gateway=model) as (base, out):

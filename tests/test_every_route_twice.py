@@ -314,6 +314,7 @@ CALLS = [
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
     ('GET', '/api/workspace/ask/tally', None),
+    ('GET', '/api/workspace/ask/tasks/1', None),   # a question run in the background (ask_tasks): its asker's, or an admin's; no task 1 here: the same answer to both readers
     ('GET', '/api/workspace/ask/{q}', None),
     ('GET', '/api/workspace/ask/{q}?page=1', None),
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}),   # a shared thread of the reader's own (ask_threads)
@@ -652,7 +653,7 @@ def allowed(variant: str, key: str, path: str, values) -> bool:
 # The GET dispatchers under the role table's wildcard patterns, and how many branches each has on its path or query (counted from the source by BRANCH). A
 # branch added to one (a new sub-route or a new parameter) changes its count and fails test_every_dispatcher_branch_has_a_call until a call for the new shape is
 # in CALLS and the count here is updated; every path word and query key its branches name must also appear in a call under its prefix.
-DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 6, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
+DISPATCH_ARMS = {'workspace_get': 4, 'types_get': 9, 'pipelines_get': 7, 'ask_get': 7, 'actions_get': 2, 'relations_get': 8, 'documents_route': 3, 'assistant_get': 2,
                  'graph_get': 0, 'use_layer.get': 32, 'sources_http.sources_get': 4, 'sources_http.schedules_get': 2, 'rule_items_route': 3,
                  'case_check_route': 2, 'questions_route': 1, 'case_sets_route': 4, 'case_templates_route': 1, 'profiles_route': 2, 'agent_requests_route': 2, 'profile_links_route': 1,
                  'outside_route': 3, 'functions_route': 3, 'audit_route': 2}

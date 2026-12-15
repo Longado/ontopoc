@@ -4,6 +4,7 @@ intersected with the asker's access. The instructions can never weaken a refusal
 
 Walked through the real service with a model that writes the plan it is told to write (tests.test_ask_in_steps.PlanModel); the data is the invented planted
 workspace (orders, customers, products, tickets)."""
+import os
 import hashlib
 import json
 import sqlite3
@@ -232,6 +233,7 @@ class ScopeTests(ProfileCase):
 
 
 class PromptAndTraceTests(ProfileCase):
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_with_no_profile_the_prompt_is_byte_identical_to_v3(self):
         """7."""
         self.assertEqual(hashlib.sha256(ask_steps.STEPS_SYSTEM_PROMPT.encode()).hexdigest(), STEPS_V3_SHA)
@@ -246,6 +248,7 @@ class PromptAndTraceTests(ProfileCase):
             lines = [json.loads(line) for line in (out / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertEqual({l['prompt_version'] for l in lines}, {'workspace_query_text.v3'})
 
+    @mock.patch.dict(os.environ, {'ONTOPOC_ASK_CALLS': '1'})   # no looks at the plan: the prompt is what it was before row 34 added its block
     def test_the_instructions_sit_below_the_rules_in_a_labelled_block_and_the_answer_records_the_profile(self):
         model = PlanModel(TWO_STEPS)
         with self.service(gateway=model) as (base, out):
