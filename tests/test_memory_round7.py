@@ -136,8 +136,9 @@ class GuestAndTokenTests(MemoryCase):
                                        ('post', f'{URL}/edit', {'id': desk['id'], 'version': 'x', 'text': 'a b'}), ('post', f'{URL}/decide', {'id': desk['id'], 'version': 'x', 'decision': 'reject'})):
                 status, reply = guest.get(path) if method == 'get' else guest.post(path, body)
                 self.assertEqual(status, 403, (path, reply))
-            lines = guest.get('/api/workspace/audit')[1].get('lines', [])
-            self.assertEqual([x for x in lines if 'memory' in str(x.get('element_id') or '')], [])
+            status, body = guest.get('/api/workspace/audit')
+            self.assertEqual(status, 200)
+            self.assertEqual([x for x in body.get('lines', []) if 'memory' in str(x.get('element_id') or '')], [])
             self.assertTrue(self.ok(team['admin'].get(f'/api/workspace/audit?element=memory:{desk["id"]}'))['lines'])   # they are in the file
 
     def test_a_bearer_token_sees_no_switch_line_after_a_switch(self):
@@ -147,8 +148,9 @@ class GuestAndTokenTests(MemoryCase):
             made = self.ok(team['ann'].post('/api/auth/tokens', {'label': 'memory', 'scope': 'all'}))
             self.ok(team['ann'].post(f'{URL}/switch', {'on': False}))
             from tests import test_access
-            lines = test_access.Client(base).get('/api/workspace/audit', headers={'Authorization': f'Bearer {made["token"]}'})[1].get('lines', [])
-            self.assertEqual([x for x in lines if str(x.get('element_id') or '').startswith('memory')], [])
+            status, body = test_access.Client(base).get('/api/workspace/audit', headers={'Authorization': f'Bearer {made["token"]}'})
+            self.assertEqual(status, 200)
+            self.assertEqual([x for x in body.get('lines', []) if str(x.get('element_id') or '').startswith('memory')], [])
             self.assertTrue([x for x in self.ok(team['admin'].get('/api/workspace/audit?kind=memory_switched'))['lines']])
 
 

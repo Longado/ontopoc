@@ -153,17 +153,6 @@ class HttpGateTests(MemoryCase):
                 status, reply = token.get(path, headers=head) if method == 'get' else token.post(path, body, headers=head)
                 self.assertEqual(status, 403, (path, reply))
             for path in ('/api/workspace/audit', f'/api/workspace/audit?element=memory:{desk["id"]}'):
-                lines = token.get(path, headers=head)[1].get('lines', [])
-                self.assertEqual([x for x in lines if str(x.get('element_id') or '').startswith('memory:')], [], path)
-
-    def test_a_real_demo_guest_session_reaches_no_memory_route(self):
-        with serving(True) as (base, _):
-            guest = Browser(base)
-            self.assertEqual(guest.call('POST', '/api/auth/demo', {})[0], 200)
-            for method, path, body in (('GET', URL, None), ('GET', f'{URL}/1', None), ('POST', f'{URL}/propose', {'thread': 1}), ('POST', f'{URL}/switch', {'on': False}),
-                                       ('POST', f'{URL}/edit', {'id': 1, 'version': 'x', 'text': 'a b'}), ('POST', f'{URL}/decide', {'id': 1, 'version': 'x', 'decision': 'reject'})):
-                status, reply = guest.call(method, path, body)
-                self.assertIn(status, (403, 404), (path, reply))
-                self.assertNotEqual(status, 200, path)
-            status, reply = guest.call('GET', '/api/workspace/audit')
-            self.assertEqual([x for x in reply.get('lines', []) if str(x.get('element_id') or '').startswith('memory')], [])
+                status, body = token.get(path, headers=head)
+                self.assertEqual(status, 200, path)
+                self.assertEqual([x for x in body.get('lines', []) if str(x.get('element_id') or '').startswith('memory:')], [], path)
