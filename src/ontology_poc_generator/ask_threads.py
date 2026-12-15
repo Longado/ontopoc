@@ -251,7 +251,7 @@ def earlier(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict
     turn as a C6 follow-up carries it (ask_steps.carry: status, each step's count, the figures as numbers), or dropped with why when it read a type they may not
     see now or their row rules or hidden columns changed since; another person's turn as its question, with its plan only when the continuer may see all the
     plan reads. Never a row, never another person's count, status or figure, never a label of a group."""
-    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS, carry   # it reads this module
+    from ontology_poc_generator.ask_steps import FOLLOW_UP_TURNS, built_from, carry   # it reads this module
     if not _made(conn):
         return [], []
     rows = conn.execute(f'SELECT q.id, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? '
@@ -268,7 +268,7 @@ def earlier(conn, user: dict | None, thread: int) -> tuple[list[dict], list[dict
             else:
                 out.append({'asked': question, **line})
             continue
-        trace = [s for s in record.get('trace') or [] if isinstance(s, dict)]
+        trace = built_from(record)
         plan = [{'step': s['step'], 'query': s.get('written')} for s in trace]
         out.append({'asked': question, **({'plan': plan} if plan else {})})
     return out, dropped
