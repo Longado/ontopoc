@@ -100,7 +100,7 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/memory/propose', 'viewer', 'ask'),   # candidates written by the model from the person's own thread (one ask of the hourly allowance): a person only (SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/memory/edit', 'viewer', 'edit_profiles'),   # an item edited by its proposer or a builder: its words go into prompts once confirmed again (SIGNED_IN_POSTS)
     ('POST', r'/api/workspace/memory/switch', 'viewer', None),   # one's own switch: nothing of the team's is written
-    ('POST', r'/api/workspace/memory/decide', 'builder', 'confirm'),   # confirmed against a document version, rejected, replaced or kept by a builder who did not write it (PERSON_ONLY_POSTS)
+    ('POST', r'/api/workspace/memory/decide', 'builder', 'confirm'),   # confirmed against a document version, rejected, replaced or kept by a builder who did not write it (SIGNED_IN_POSTS)
     ('GET', r'/api/workspace/shared(/[^/]+)?', 'viewer', None),   # value types and shared properties: every one for a builder, a confirmed one a column they may see uses for a viewer; types kept from the reader not named (shared_definitions)
     ('POST', r'/api/workspace/shared(/(update|confirm|delete|reach))?', 'builder', by_path('edit_types', {'/api/workspace/shared/confirm': 'confirm'})),   # put forward, edited and deleted by a person at the page (SIGNED_IN_POSTS), confirmed by another (PERSON_ONLY_POSTS); reach writes nothing
     ('GET', r'/api/workspace/measures(/[^/]+)?', 'viewer', None),   # confirmed measures: every one for a builder, a confirmed one for a viewer, none that reads a column kept from the reader; the whole-data value only to one no rule limits (measures)
@@ -293,7 +293,6 @@ PERSON_ONLY_POSTS = (
     '/api/workspace/case-sets/draft',         # drafting cases with the model: the set is kept in the name of the person who pressed the button (case_drafter)
     '/api/workspace/case-templates/confirm',  # a lab template's column mapping, a convention, confirmed by a person (case_template)
     '/api/workspace/skills/confirm',          # a space skill confirmed by a person who did not write or change it (skill_library)
-    '/api/workspace/memory/decide',           # a memory item confirmed against a document version, or a conflict decided, by a person who did not write it (memory_items)
     '/api/workspace/functions/confirm',       # a function published: confirmed by a person who did not write or change it (published_functions, D19)
     '/api/workspace/shared/confirm',          # a value type or a shared property, confirmed by a person who did not write or change it (shared_definitions, D19)
     '/api/workspace/measures/confirm',        # a measure, confirmed by a person who did not write or change it, with its whole-data value then (measures, D19)
@@ -334,7 +333,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    '/api/workspace/profiles', '/api/workspace/profiles/update',   # an agent profile's instructions and scope are written by a named person at the page (agent_profiles)
                    '/api/workspace/skills/run', '/api/workspace/skills/decide',   # a script run asked or approved: by a named person, who reads what they may (skill_library)
                    '/api/workspace/skills', '/api/workspace/skills/update',   # a library skill's text and script are written by a named person at the page (skill_library)
-                   '/api/workspace/memory/propose', '/api/workspace/memory/edit', '/api/workspace/memory/switch',   # memory items proposed from a person's own thread, edited, and switched by that person (memory_items)
+                   '/api/workspace/memory/propose', '/api/workspace/memory/edit', '/api/workspace/memory/switch', '/api/workspace/memory/decide',   # memory items proposed from a person's own thread, edited, decided by a builder who did not write them, and switched (memory_items)
                    '/api/workspace/profiles/skills', '/api/workspace/profiles/skills/delete',   # and the outside text of a skill imported onto it (skill_import)
                    '/api/workspace/profile-links', '/api/workspace/profile-links/revoke',   # who may ask through an agent, until when: a named person at the page (profile_links)
                    # a low-code page is composed by a person at the page, and its button pressed by one: the submit it makes waits for another person's approval (app_pages)
