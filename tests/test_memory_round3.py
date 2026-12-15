@@ -112,10 +112,12 @@ class AudienceTests(MemoryCase):
                 if hide:
                     self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
                 vthread, _ = self.asked(vera, AMOUNT_QUESTION)
-                model.memory[:] = [{'items': [{**ONLY_WORDS, 'text': 'Every ticket case is counted once per customer.'}]}]
+                model.memory[:] = [{'items': [{**ONLY_WORDS, 'text': 'The desk counts a case once per customer.'}]}]
                 (made,) = self.propose(vera, vthread)['items']
-                results.append(made['state'])
-        self.assertEqual(results, ['conflict', 'conflict'])
+                mine = self.ok(vera.post(f'{URL}/edit', {'id': made['id'], 'version': made['version'], 'text': 'Every ticket case is counted once per customer.'}))   # her own words
+                results.append((self.decide(bob, mine, against=self.against(answer))['state'], self.ok(vera.get(f'{URL}/{made["id"]}'))['state']))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], 'conflict')
 
     def test_a_conflict_between_items_is_shown_to_the_readers_who_see_both_and_to_no_one_else(self):
         model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
@@ -324,8 +326,8 @@ class AuditTests(MemoryCase):
             thread, answer, (desk,) = self.one(team, model)
             self.decide(bob, desk, against=self.against(answer))
             lines = lambda client: self.ok(client.get(f'/api/workspace/audit?element=memory:{desk["id"]}'))['lines']
-            self.assertEqual(len(lines(bob)), 1)   # his own confirmation, while he may open the item
+            self.assertEqual(len(lines(bob)), 2)   # the proposal and his confirmation, while he may open the item
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann')]})[0], 200)
             self.assertEqual(lines(bob), [])
             self.assertEqual(self.ok(bob.get('/api/workspace/audit?kind=memory_confirmed'))['lines'], [])
-            self.assertEqual(len(lines(admin)), 3)
+            self.assertEqual(len(lines(admin)), 2)

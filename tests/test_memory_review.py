@@ -222,7 +222,7 @@ class EditTests(MemoryCase):
             (desk,) = self.propose(vera, thread)['items']
             edited = self.ok(vera.post(f'{URL}/edit', {'id': desk['id'], 'version': desk['version'], 'about': 'amounts'}))   # her own candidate
             confirmed = self.decide(bob, edited, against=self.against(answer))
-            mine = vera.post(f'{URL}/edit', {'id': desk['id'], 'version': confirmed['version'], 'about': 'other'})
+            mine = vera.post(f'{URL}/edit', {'id': desk['id'], 'version': self.token(vera, confirmed), 'about': 'other'})
             self.assertEqual(mine[0], 404)
             self.assertEqual(mine, vera.post(f'{URL}/edit', {'id': 9999, 'version': 1, 'about': 'other'}))
             self.assertEqual(self.ok(vera.get(f'{URL}/{desk["id"]}'))['state'], 'confirmed')

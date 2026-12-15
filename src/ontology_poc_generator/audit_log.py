@@ -78,6 +78,12 @@ def _dataset_opens(conn, element_id: str, user) -> bool:
     return not dataset_hidden(conn, name.rpartition('@')[0] if element_id.startswith('deleted:') else name, user)
 
 
+def _memory_opens(conn, element_id: str, user) -> bool:
+    """A line about a memory item is the reader's only when they may be given the item (memory_items)."""
+    from ontology_poc_generator import memory_items
+    return memory_items.opens(conn, element_id, user)
+
+
 def _readers() -> dict:
     """Element-id prefix -> whether this person may open that element, as its own page decides. A prefix not here is the admins' (default deny)."""
     from ontology_poc_generator.derived_properties import derived_visible
@@ -88,7 +94,7 @@ def _readers() -> dict:
     from ontology_poc_generator.workspace_pipelines import pipeline_visible
     return {TYPE_PREFIX: _type_opens, ENUM_PREFIX: _meaning_opens, VIEW_PREFIX: _row_check(view_visible), RELATION_PREFIX: _row_check(_relation_visible),
             DERIVED_PREFIX: _row_check(derived_visible), ACTION_PREFIX: _row_check(action_visible), PIPELINE_PREFIX: _row_check(pipeline_visible),
-            'dataset:': _dataset_opens, 'deleted:': _dataset_opens}
+            'dataset:': _dataset_opens, 'deleted:': _dataset_opens, 'memory:': _memory_opens}
 
 
 _READERS: dict | None = None   # ELEMENT_READERS, made at first use (the modules it names read this one's neighbours)

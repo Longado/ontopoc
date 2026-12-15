@@ -53,7 +53,7 @@ function Item({ item, builder, onChange }) {
     <li className="card" aria-label={item.about}>
       <p><strong>{t(`memory.kind.${item.kind}`)}</strong> · {item.about}</p>
       <p><Words words={item} /> {item.scoped && <span className="chip small">{t("memory.scoped")}</span>}</p>
-      <p className="muted small">{stateText(item)} · {t("memory.proposedBy", { who: item.proposed_by })} · {timeText(item.updated_at)}</p>
+      <p className="muted small">{stateText(item)} · {t("memory.proposedBy", { who: item.proposed_by })} · {timeText(item.confirmed_at ?? item.proposed_at)}</p>
       {item.conflicts_with && <p className="muted small">{t("memory.conflictWith", { text: item.conflicts_with.text })}</p>}
       <div className="ap-actions">
         {actions.includes("confirm") && <button className="primary" type="button" disabled={busy} onClick={() => setOpen("confirm")}>{t("memory.action.confirm")}</button>}

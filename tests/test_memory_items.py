@@ -51,8 +51,13 @@ class MemoryCase(ThreadCase):
     def propose(self, client, thread, status=200):
         return self.ok(client.post(f'{URL}/propose', {'thread': thread}), status)
 
+    def token(self, client, item):
+        """The token this reader is given for the item now (a token is made for one reader: the one in a view another reader was given is not theirs)."""
+        status, body = client.get(f'{URL}/{item["id"]}')
+        return body['version'] if status == 200 else item['version']
+
     def decide(self, client, item, decision='confirm', status=200, **more):
-        return self.ok(client.post(f'{URL}/decide', {'id': item['id'], 'version': item['version'], 'decision': decision, **more}), status)
+        return self.ok(client.post(f'{URL}/decide', {'id': item['id'], 'version': self.token(client, item), 'decision': decision, **more}), status)
 
     def against(self, answer):
         name = sorted(answer['datasets'])[0]
@@ -222,7 +227,7 @@ class ConflictAndLogTests(MemoryCase):
             chained = [line for line in self.ok(team['admin'].get('/api/workspace/audit?element=memory:' + str(desk['id'])))['lines']]
             self.assertEqual([line['change'] for line in chained], ['memory_edited', 'memory_confirmed', 'memory_proposed'])
             self.assertNotIn('order desk', json.dumps(chained))   # the chained log holds a hash of the words, not the words
-            self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': edited['version'], 'text': 'Mine now.'}))['state'], 'candidate')   # its proposer may edit too
+            self.assertEqual(self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.token(ann, edited), 'text': 'Mine now.'}))['state'], 'candidate')   # its proposer may edit too
             self.ok(team['vera'].post(f'{URL}/edit', {'id': desk['id'], 'version': 9, 'text': 'x'}), 404)   # a viewer does not even find a candidate
 
 
