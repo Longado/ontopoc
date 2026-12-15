@@ -164,3 +164,24 @@ class CarriedTurnsKeptNotShownTests(MemoryCase):
             kept = json.loads(conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (third['id'],)).fetchone()[0])
             conn.close()
             self.assertEqual(len(kept['carried_turns']), 1)   # ann's turn: in the file
+
+
+class TransitiveCarryTests(MemoryCase):
+    def test_a_turn_that_carried_only_the_proposers_own_turns_inherits_what_they_carried(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob = team['admin'], team['ann'], team['bob']
+            thread, _ = self.asked(bob, AMOUNT_QUESTION)   # turn 1: bob's, public
+            model.plan = CHAIN
+            for n in (2, 3, 4):   # ann's turns 2 to 4 read the ticket type, and carry bob's turn 1 (the window is three turns)
+                self.ok(ann.post('/api/workspace/ask', {'question': f'Ann asks about tickets, {n}.', 'thread': thread}))
+            model.plan = AMOUNT
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks about orders.', 'thread': thread}))   # turn 5: carries turns 2 to 4 only
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            carried = [json.loads(a).get('carried_turns') for (a,) in conn.execute("SELECT answer_json FROM qa_question WHERE user_id = (SELECT id FROM user WHERE username = 'ann') ORDER BY id")]
+            conn.close()
+            self.assertEqual(len(carried[-1]), 1)   # turn 5 holds bob's turn, through the ones it carried
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'bob'), self.user_id(admin, 'root')]})[0], 200)   # turns 2 to 4 are no longer ann's to read
+            self.assertEqual(self.propose(ann, thread, 409)['code'], 'access_changed')
+            self.assertEqual(len(model.proposals()), 0)
