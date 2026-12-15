@@ -960,7 +960,7 @@ def build_state(team, variant: str, fake=None):
     kept_thread = must(ann.post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'memory thread')   # ann's own, before the row rule: a note and a figure proposed from it and confirmed by bob (memory_items)
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose')['items']:
         dataset = sorted(kept_thread['datasets'])[0]
-        must(bob.post('/api/workspace/memory/decide', {'id': item['id'], 'version': item['version'], 'decision': 'confirm', 'against': {'dataset': dataset, 'version': kept_thread['datasets'][dataset]}}), 'memory confirm')
+        must(bob.post('/api/workspace/memory/decide', {'id': item['id'], 'version': must(bob.get(f'/api/workspace/memory/{item["id"]}'), 'memory item')['version'], 'decision': 'confirm', 'against': {'dataset': dataset, 'version': kept_thread['datasets'][dataset]}}), 'memory confirm')
     for item in must(ann.post('/api/workspace/memory/propose', {'thread': kept_thread['thread']['id']}), 'memory propose again')['items']:   # says it otherwise: held, for a builder who sees both to decide
         assert item['state'] == 'conflict', item
     must(team['vera'].post('/api/workspace/ask', {'question': QUESTION, 'thread': 'new'}), 'thread')
