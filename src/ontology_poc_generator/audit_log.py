@@ -252,13 +252,15 @@ def _elements(conn, user, caches: dict) -> tuple[list[str], list[str]]:
     """(the element ids in the log this reader may open, every element id in the log a page decides on), each element judged once (log_element indexed)."""
     opened = caches.setdefault('opens', {})
     opens, decided = [], []
-    for (element,) in conn.execute('SELECT DISTINCT element_id FROM log WHERE element_id IS NOT NULL'):
-        check = element_reader(element)
-        if check is None:
-            continue
-        decided.append(element)
-        if opened.setdefault(element, check(conn, element, user)):
-            opens.append(element)
+    from ontology_poc_generator import memory_items
+    with memory_items.one_call():   # the named things of the workspace are read once for all the memory elements, not once for each
+        for (element,) in conn.execute('SELECT DISTINCT element_id FROM log WHERE element_id IS NOT NULL'):
+            check = element_reader(element)
+            if check is None:
+                continue
+            decided.append(element)
+            if opened.setdefault(element, check(conn, element, user)):
+                opens.append(element)
     return opens, decided
 
 

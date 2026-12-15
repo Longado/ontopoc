@@ -341,7 +341,7 @@ class AuditSharesOneMemoTests(MemoryCase):
             conn = open_workspace(out / 'workspace.sqlite')
             bob_user = dict(zip(('id', 'username', 'display_name', 'role'), conn.execute("SELECT id, username, display_name, role FROM user WHERE username = 'bob'").fetchone()))
             built = []
-            conn.set_trace_callback(lambda sql: built.append(sql) if 'FROM element_state WHERE element_id LIKE' in sql else None)   # each build of the named things reads them
+            conn.set_trace_callback(lambda sql: built.append(sql) if sql.startswith('SELECT element_id, content_json FROM element_state WHERE element_id LIKE') else None)   # each build of the named things reads them
             opens, decided = audit_log._elements(conn, bob_user, {})
             conn.set_trace_callback(None)
             conn.close()
