@@ -785,6 +785,12 @@ def _written_again(results: list[dict], new: list[dict]) -> bool:
     return any(before[r['step']] in after.values() for r in results if r['result'] != 'found')
 
 
+def walked_types(sc: dict, query: dict) -> set[str]:
+    """Every type a step reads rows of: its start, the nodes of its walk, of each grouping and of each list condition."""
+    return {*_types_on(sc, query['start'], query.get('via') or []), *(t for d in query.get('group_by') or [] if isinstance(d, dict) for t in _types_on(sc, query['start'], d.get('via') or [])),
+            *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
+
+
 def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
     """What a re-plan is told of the steps that ran, under the asker's access only: each step's query as the model wrote it, whether it found some, none, or a value
     that is not in the data (with the stored values nearest to it, unless the column's values are kept from the model), and its count. Nothing else of a result
@@ -795,8 +801,7 @@ def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> l
         told = {'step': e['step'], 'query': e['written']}
         if e is trace[-1] and stop['refusal']['kind'] == 'not_in_data':
             query = by_n[e['step']]['query']   # a column kept from the model on any type the step walks keeps its stored values from the model
-            walked = {*_types_on(sc, query['start'], query.get('via') or []), *(t for d in query.get('group_by') or [] if isinstance(d, dict) for t in _types_on(sc, query['start'], d.get('via') or [])),
-                      *(t for w in query.get('within') or [] for t in _types_on(sc, query['start'], w['via']))}
+            walked = walked_types(sc, query)
             kept = kept_columns(conn, sc, walked) | {c for t in walked for c in sc['types'][t]['content']['key']}   # a key's values are never sent to the model (the catalog's rule)
             told.update({'result': 'not_in_data', 'absent': [{'field': a['field'], 'value': a['value'], **({} if a['field'] in kept else {'closest': a['closest']})}
                                                               for a in stop['refusal']['anchors']]})
@@ -826,7 +831,7 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                 said_values = tr('、', ', ').join(tr(f'{a["field"]} = “{a["value"]}”', f'{a["field"]} = "{a["value"]}"') for a in absent)
                 near = tr('；', '; ').join(tr(f'“{a["field"]}”里最接近的：{"、".join(a["closest"]) or "（没有能读的值）"}', f'closest in "{a["field"]}": {", ".join(a["closest"]) or "(no value you may read)"}') for a in absent)
                 reason = tr(f'第 {step["n"]} 步写的 {said_values} 不在数据里，计划在这一步停下，没有往下算。{near}。', f'Step {step["n"]} writes {said_values}, which is not in the data, so the plan stops here and nothing after it is worked out. {near}.')
-                read = _types_on(sc, step['query']['start'], step['query'].get('via') or [])   # the rows it looked in: the answer names these types, so reopening it checks them
+                read = sorted(walked_types(sc, step['query']))   # the rows it looked in: the answer names these types, so reopening it checks them
                 lines, _, datasets = wq._used_definitions(conn, sc, parts, read, [], set(), [])
                 trace.append({**_traced(step, {'status': 'stopped', 'reason': reason, 'definitions': lines, 'datasets': datasets}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
                 return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}   # the reason quotes the value the model wrote
