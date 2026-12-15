@@ -192,7 +192,9 @@ def carry(conn, user: dict | None, record: dict) -> tuple[dict | None, dict | No
     """(the kept answer as a follow-up carries it for its own asker, None), or (None, {'why', 'reason'}) when it is dropped: it read a type this person may
     not see now ('type_not_visible'), or it was worked out under row rules or hidden columns that have changed since ('access_changed'). Its figures are numbers
     only (figures)."""
-    if any(not wq._may_see(conn, user, type_id(t['id'])) for t in record.get('types', []) if isinstance(t, dict) and t.get('id')):
+    named = [*record.get('named', []), *(type_id(t['id']) for t in record.get('types', []) if isinstance(t, dict) and t.get('id')),
+             *(d['id'] for d in record.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str))]   # whatever the turn names, a refusal's too
+    if any(not wq._may_see(conn, user, e) for e in dict.fromkeys(named)):
         return None, {'why': 'type_not_visible', 'reason': DROPPED_TYPE()}
     if not access_unchanged(conn, user, record):
         return None, {'why': 'access_changed', 'reason': DROPPED_ACCESS()}
@@ -886,7 +888,10 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
         refused = unmet_refusal(missing)
         reason = tr('没有回答：计划里没有哪一步用到问题里说的定义，哪一步都没有执行。', 'Not answered: no step of the plan applies a definition the question names, so no step was run. ') + refused['reason']
         result = _refused([{'purpose': s['purpose'], 'query': s['written']} for s in plan], reason, {'kind': 'definition_unmet', 'unmet': missing})
-        return {**result, **said, 'definitions': [], 'types': [], 'datasets': {}, 'numbers': [],
+        stood = [_stood_on(conn, sc, parts, s) for s in plan]   # each step names what it is written on: reopening and follow-ups check them
+        result['trace'] = [{**t, 'definitions': d, 'datasets': ds} for t, (d, ds) in zip(result['trace'], stood)]
+        definitions_all = list({d['id']: d for t in result['trace'] for d in t['definitions']}.values())
+        return {**result, **said, 'definitions': definitions_all, 'types': _all_types(sc, result['trace'], []), 'datasets': {k: v for _, ds in stood for k, v in ds.items()}, 'numbers': [],
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': reason, 'failed': True}]}
     last, stop = first
     replanned = None
