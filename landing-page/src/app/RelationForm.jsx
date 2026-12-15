@@ -214,6 +214,7 @@ export function RelationForm({ id }) {
               </label>
               <label className="field">
                 <span className="caption">{t("relations.form.linkDefault")}</span>
+                <span className="muted small">{t("relations.form.linkDefaultHelp")}</span>
                 <select value={form.linkDefault ?? ""} onChange={(e) => setForm({ ...form, linkDefault: e.target.value })}>
                   {linkDefaultOptions().map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                 </select>

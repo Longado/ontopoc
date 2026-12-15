@@ -109,6 +109,7 @@ export default {
   "detail.reverseName": "从另一头读：{name}",
   "form.linkDefault": "没有关联对象的",
   "form.linkDefaultNone": "每个问题自己选",
+  "form.linkDefaultHelp": "对每条走到这个关系的查询都生效，从哪一头走都一样，已确认的度量、用例、规则和检查也算在内：确认之后它们的数字可能变。",
   "form.linkDefaultInner": "只看有关联的",
   "form.linkDefaultKept": "留下，单独数出",
   "detail.linkDefault.inner": "没有另外选择时：只看有关联对象的",

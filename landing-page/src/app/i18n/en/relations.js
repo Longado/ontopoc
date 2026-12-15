@@ -109,6 +109,7 @@ export default {
   "detail.reverseName": "From the other end: {name}",
   "form.linkDefault": "Objects with no link",
   "form.linkDefaultNone": "Each question chooses",
+  "form.linkDefaultHelp": "Applies to every query that walks this relation, from either end, including confirmed measures, cases, rules and checks: their numbers can change once it is confirmed.",
   "form.linkDefaultInner": "Only objects with a link",
   "form.linkDefaultKept": "Keep them, counted apart",
   "detail.linkDefault.inner": "When nothing is chosen: only objects with a link",
