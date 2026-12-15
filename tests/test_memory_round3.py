@@ -208,18 +208,18 @@ class ThreadAndTokenTests(MemoryCase):
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             ann, bob = team['ann'], team['bob']
-            thread, _ = self.asked(ann)
-            self.ok(bob.post('/api/workspace/ask', {'question': 'Bob asked this in the same thread.', 'thread': thread}))
+            thread, _ = self.asked(bob)   # bob starts it; ann carries on in it
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asked this in the same thread.', 'thread': thread}))
             self.propose(bob, thread)
             (sent,) = model.proposals()
-            self.assertEqual([t['asked'] for t in sent['turns']], ['Bob asked this in the same thread.'])   # not Ann's
+            self.assertEqual([t['asked'] for t in sent['turns']], [QUESTION])   # not Ann's
             self.ok(ann.post(f'{URL}/switch', {'on': False}))
             before = len(model.proposals())
             self.assertEqual(self.ok(ann.post(f'{URL}/propose', {'thread': thread}))['items'], [])
-            self.assertEqual(len(model.proposals()), before)
+            self.assertEqual(len(model.proposals()), before)   # off: the model is not asked
             model.memory[:] = [{'items': [{**DESK, 'about': 'again', 'text': 'Another sentence about the order desk.'}]}]
             self.propose(bob, thread)
-            self.assertEqual([t['asked'] for t in model.proposals()[-1]['turns']], ['Bob asked this in the same thread.'])   # off for Ann: her turn still not carried
+            self.assertEqual([t['asked'] for t in model.proposals()[-1]['turns']], [QUESTION])   # off for Ann: her turn still not carried
 
     def test_a_thread_the_caller_may_not_read_is_as_missing_as_one_that_is_not_there(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
