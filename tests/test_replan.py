@@ -400,22 +400,22 @@ class EdgeTests(StepsCase):
 
 
 class StoppedViewTests(ThreadCase):
-    def test_a_step_stopped_on_a_value_not_in_the_data_keeps_its_view_so_a_shared_answer_works_out_again(self):
+    def test_a_step_stopped_on_a_value_not_in_the_data_keeps_the_view_it_was_written_on(self):
         first = {'steps': [{'purpose': '有效订单', 'query': "SELECT count(o) FROM (o:订单) WHERE o.订单号 = 'DD99999999'", 'views': ['有效订单']},
                            {'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}
-        model = PlanModel(first, 'not json')   # the re-plan cannot be read: the stop stands
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            ann, bob = team['ann'], team['bob']
-            self.assertEqual(ann.post('/api/workspace/types/views', VALID)[0], 200)
-            shown = next(v for v in bob.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == '有效订单')
-            self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '有效订单', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
-            status, body = self.start(ann, '有效订单 DD99999999 有多少？')
-            self.assertEqual((status, body['status'], body['refusal']['kind']), (200, 'stopped', 'not_in_data'), body)
-            self.assertIn(VIEW_PREFIX + '有效订单', [d['id'] for d in body['trace'][0]['definitions']])
-            status, seen = self.thread(bob, body['thread']['id'])
-            (turn,) = seen['turns']
-            self.assertEqual((turn['shown'], turn['status']), ('again', 'stopped'), turn)   # worked out again with its view: not refused as one no step applies
+        for second in ('not json', {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]}):   # the stop stands, and a re-plan answers
+            model = PlanModel(first, second)
+            with self.service(gateway=model) as (base, out):
+                team = self.planted_team(base)
+                ann, bob = team['ann'], team['bob']
+                self.assertEqual(ann.post('/api/workspace/types/views', VALID)[0], 200)
+                shown = next(v for v in bob.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == '有效订单')
+                self.assertEqual(bob.post('/api/workspace/types/views/confirm', {'id': '有效订单', 'version': shown['version'], 'seen': shown['seen']})[0], 200)
+                body = self.ask(ann, '有效订单 DD99999999 有多少？')[1]
+                self.assertEqual(body['trace'][0]['status'], 'stopped', body)
+                self.assertIn(VIEW_PREFIX + '有效订单', [d['id'] for d in body['trace'][0]['definitions']])   # the step's own record
+                self.assertIn(VIEW_PREFIX + '有效订单', [d['id'] for d in body['definitions']])   # and the answer's: what it stood on, for reopening to compare
+                self.assertEqual(ann.get(f'/api/workspace/ask/{body["id"]}')[1].get('status'), body['status'])
 
 
 class ReplanThreadLeakTests(ThreadCase):
