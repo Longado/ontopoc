@@ -25,12 +25,12 @@ class UnseenNameTests(MemoryCase):
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'ticket', 'column': column, 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)   # ann: not this one
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (mine,) = self.propose(ann, thread)['items']
-            edited = self.ok(ann.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(ann, mine), 'text': f'Look at {column} for the case.'}))   # as where no such column is
+            edited = self.ok(ann.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(ann, mine), 'text': f'Look at {column} for the case.'}))   # taken, as where no such column is
             self.assertEqual(edited['state'], 'candidate')
             model.memory[:] = [{'items': [{**PLAIN, 'about': 'case desk', 'text': f'Read {column} first.'}]}]
             thread2, _ = self.asked(ann, AMOUNT_QUESTION)
             made = self.propose(ann, thread2)
-            self.assertEqual((len(made['items']), made['dropped']), (1, []))
+            self.assertEqual(made['dropped'], [])   # nothing is dropped for a name the proposer cannot see
 
 
 class ConfirmWordsTests(MemoryCase):
@@ -42,17 +42,16 @@ class ConfirmWordsTests(MemoryCase):
             thread, answer = self.asked(ann, AMOUNT_QUESTION)
             (desk,) = self.propose(ann, thread)['items']   # fine while every reader sees the type
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            body = self.decide(bob, desk, 'confirm', 409, against=self.against(answer))
+            self.assertEqual(bob.get(f'{URL}/{desk["id"]}'), bob.get(f'{URL}/9999'))   # since then only an admin is given it
+            body = self.decide(admin, desk, 'confirm', 409, against=self.against(answer))   # who may confirm it is refused the words
             self.assertEqual(body['code'], 'words')
-            self.assertEqual(self.ok(bob.get(f'{URL}/{desk["id"]}'))['state'], 'candidate')
+            self.assertEqual(self.ok(admin.get(f'{URL}/{desk["id"]}'))['state'], 'candidate')
 
-    def test_replace_is_refused_the_same_way_and_a_confirmer_who_cannot_see_the_type_is_refused_nothing(self):
+    def test_replace_is_not_offered_for_an_item_that_needs_rewording(self):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, bob = team['admin'], team['ann'], team['bob']
-            admin.post('/api/users', {'username': 'dan', 'display_name': 'Dan', 'role': 'builder', 'password': 'first password 1'})
-            dan = self.signed_in(base, 'dan')
             thread, answer = self.asked(ann, AMOUNT_QUESTION)
             (first,) = self.propose(ann, thread)['items']
             first = self.decide(bob, first, against=self.against(answer))
@@ -61,8 +60,7 @@ class ConfirmWordsTests(MemoryCase):
             (held,) = self.propose(ann, thread2)['items']
             self.assertEqual(held['state'], 'conflict')
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            self.assertEqual(self.decide(bob, held, 'replace', 409, against=self.against(answer))['code'], 'words')
-            self.assertEqual(self.decide(dan, held, 'replace', against=self.against(answer))['state'], 'confirmed')   # dan cannot see the type: told nothing, refused nothing
+            self.assertEqual(self.decide(admin, held, 'replace', 409, against=self.against(answer))['code'], 'not_held')   # its audience is the admins' now: it is not held against a note of every reader's
 
 
 class OutcomeLines(MemoryCase):

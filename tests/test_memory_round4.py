@@ -46,9 +46,10 @@ class WordsTests(MemoryCase):
             self.hide(admin, 'ann', 'bob')
             thread, _ = self.asked(vera, AMOUNT_QUESTION)
             (mine,) = self.propose(vera, thread)['items']
-            for words in ('alpha beta gamma', 'alpha ticket gamma'):   # the same answer for a word that names a hidden type and one that names nothing
-                mine = self.ok(vera.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(vera, mine), 'text': words}))
-                self.assertEqual(self.ok(vera.get(f'{URL}/{mine["id"]}'))['text'], words)
+            for words in ('alpha beta gamma', 'alpha ticket gamma'):   # the same answer for a word that names a hidden type and one that names nothing: the edit is taken
+                status, body = vera.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(vera, mine), 'text': words})
+                self.assertEqual(status, 200, words)
+                mine = body
 
     def test_a_proposal_is_dropped_for_nothing_it_names(self):
         model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'Orders are reconciled with the ticket desk every Friday.'}]})
@@ -57,7 +58,7 @@ class WordsTests(MemoryCase):
             self.hide(team['admin'], 'ann', 'bob')
             thread, _ = self.asked(team['vera'], AMOUNT_QUESTION)
             made = self.propose(team['vera'], thread)
-            self.assertEqual((len(made['items']), made['dropped']), (1, []))   # as it would be where no such type exists
+            self.assertEqual(made['dropped'], [])   # as where no such type exists: nothing is dropped
 
 
 class AudienceIsVisibilityTests(MemoryCase):
@@ -221,7 +222,7 @@ class GateTests(MemoryCase):
 
 class DocumentAndPeerTests(MemoryCase):
     def test_a_note_is_not_confirmed_against_a_document_kept_from_the_confirmer_or_from_some_of_its_readers(self):
-        model = MemoryModel(AMOUNT, {'items': [DESK]})
+        model = MemoryModel(AMOUNT, {'items': [ONLY_WORDS]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, bob = team['admin'], team['ann'], team['bob']

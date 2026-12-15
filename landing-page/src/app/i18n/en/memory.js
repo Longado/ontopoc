@@ -23,6 +23,7 @@ export default {
   "kind.experience": "Experience",
   "kind.fact": "Fact",
   "scoped": "Worked out under your row rule: only people with the same rule see it",
+  "needsRewording": "Needs rewording: its words name something some readers cannot see, so only admins are given it and it goes into no question",
   "fromModel": "Written by the model",
   "state.candidate": "Candidate: not used yet",
   "state.conflict": "Held for a decision",

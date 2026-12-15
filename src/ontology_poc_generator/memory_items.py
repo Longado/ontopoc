@@ -254,13 +254,23 @@ def _against_of(item: dict, against: dict | None) -> dict | None:
     return against if against is not None else item.get('against') if item.get('state') in ('confirmed', 'superseded') else None
 
 
-def _member(conn, user: dict | None, item: dict, against: dict | None = None) -> bool:
-    """Whether this person is in the item's audience now: they may read what it rests on (_structural), and open the document it is confirmed against. The one
-    test of who is given an item: lists, counts, one item, its log, the audit, a prompt, and every conflict, hold and replace."""
+def _member_base(conn, user: dict | None, item: dict, against: dict | None = None) -> bool:
+    """Whether this person may read what the item rests on (_structural) and open the document it is confirmed against."""
     if user is None:
         return True
     document = _against_of(item, against)
     return _structural(conn, user, item) and not (document is not None and _unseen_documents(conn, user, document))
+
+
+def _member(conn, user: dict | None, item: dict, against: dict | None = None) -> bool:
+    """Whether this person is in the item's audience now: they are a member by what it rests on and its document (_member_base), and its words name nothing some
+    other member cannot see: an item whose words do (access narrowed since they were written, or a person joined) is for no one but admins until it is reworded
+    (_needs_rewording). The one test of who is given an item: lists, counts, one item, its log, the audit, a prompt, and every conflict, hold and replace."""
+    if user is None:
+        return True
+    if not _member_base(conn, user, item, against):
+        return False
+    return user.get('role') == 'admin' or not _needs_rewording(conn, item)
 
 
 def _shown_to(conn, user: dict | None, item: dict) -> bool:
@@ -348,6 +358,8 @@ def view(conn, user: dict | None, item: dict) -> dict:
         from ontology_poc_generator.type_access import dataset_hidden
         out['against_choices'] = [{'dataset': name, 'version': held['version']} for name in sorted(_record_of(item['source']).get('datasets', {}))
                                   if (held := current_dataset(conn, name)) is not None and not dataset_hidden(conn, name, user)]
+    if _needs_rewording(conn, item):   # only an admin is given it: and told
+        out['needs_rewording'] = True
     if item['state'] == 'confirmed':
         against = _against_view(conn, user, item['against'])   # the document is named, and said to have moved, only to a reader who may open it
         out.update(confirmed_by=item['confirmed_by'], confirmed_at=item['confirmed_at'], against=against, stale=bool(against and against['stale']))
@@ -403,6 +415,8 @@ def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tu
     if side is None:
         return None, True
     side = dict(side)
+    if user is not None and ('text' in side or 'about' in side) and _unseen_names(conn, f'{side.get("text", "")} {side.get("about", "")}', [user]):   # words naming what this reader may not see
+        return None, False
     if isinstance(side.get('against'), dict) and _document_unseen(conn, user, side['against']):
         return None, False
     for key in ('conflicts_with', 'superseded_by'):
@@ -494,6 +508,10 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             _refuse('没有这个对话', 'There is no such thread', 404)
         rows = conn.execute('SELECT q.id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ? '
                             'ORDER BY t.n', (thread, _me(user))).fetchall()
+        first_own = rows and conn.execute('SELECT MAX(t.n) FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS ?', (thread, _me(user))).fetchone()[0]
+        if first_own and conn.execute('SELECT 1 FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? AND q.user_id IS NOT ? AND t.n < ? LIMIT 1',
+                                      (thread, _me(user), first_own)).fetchone():   # another person's answer came before one of the person's own, which may draw on it
+            raise MemoryRefused(tr('这个对话里有别人先答的回答，你后面的提问可能用到了它：请在自己的对话里提出', 'Another person\'s answer comes before yours in this thread, and yours may draw on it: propose from a thread of your own'), 409, 'access_changed')
         for question_id, question, answer_json in rows:
             kept = json.loads(answer_json)
             carried, why = ask_steps.carry(conn, user, kept)
@@ -653,30 +671,86 @@ def _squash(text) -> str:
     return marker_text.fold(text).replace(' ', '') if isinstance(text, str) else ''
 
 
-def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str, against: dict | None = None) -> bool:
-    """Whether the words name a type (by its name, English name, other names or id) or a column the editor may see and some of the item's audience may not: such
-    words would tell its readers something it is not for them to know. The audience is the one the item will have as a candidate (no document narrows it).
-    The editor is told nothing they do not already know: what they may not see is no ground for refusing."""
-    from ontology_poc_generator import workspace_questions as wq
-    from ontology_poc_generator.type_access import hidden_columns
-    said = _squash(words)
-    candidate = {**item, 'state': 'candidate'}
-    audience = [p for p in _people(conn) if (_member(conn, p, item, against) if against is not None else _member(conn, p, candidate))]   # as a candidate, or as the note it is being confirmed to be
-    for element_id, content_json in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'").fetchall():
-        if not wq._may_see(conn, editor, element_id):
+_THINGS = ('objtype:', 'relation:', 'objview:', 'derived:', 'document:')
+_CACHE: dict = {}
+
+
+def _fresh(conn):
+    """The memo of what the file looked like at this moment: one per connection and state of the file."""
+    key = (id(conn), conn.total_changes, conn.execute('PRAGMA data_version').fetchone()[0])
+    if _CACHE.get('key') != key:
+        _CACHE.clear()
+        _CACHE['key'] = key
+    return _CACHE
+
+
+def _things(conn) -> list[dict]:
+    """Every named thing a reader may be kept from: the types, relations, views, derived properties and documents of the workspace (by every name each has: its id's
+    slug, name, English name, other names, title) with the columns of a type, and the datasets."""
+    memo = _fresh(conn)
+    if 'things' in memo:
+        return memo['things']
+    out = []
+    for element_id, content_json in conn.execute(f"SELECT element_id, content_json FROM element_state WHERE {' OR '.join('element_id LIKE ?' for _ in _THINGS)}", [p + '%' for p in _THINGS]).fetchall():
+        if element_id.startswith('relation:') and ':' in element_id[len('relation:'):]:   # the early screen's relations are not the workspace's
             continue
         content = json.loads(content_json or '{}')
-        names = [element_id.partition(':')[2], content.get('name'), content.get('english_name'), *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
-        columns = [pr.get('column') for pr in content.get('properties') or [] if isinstance(pr, dict)]
-        mine = hidden_columns(conn, element_id, editor)
+        names = [element_id.rpartition(':')[2], content.get('name'), content.get('english_name'), content.get('title'),
+                 *((n.get('name') if isinstance(n, dict) else n) for n in content.get('other_names') or [])]
+        out.append({'element': element_id, 'names': [n for n in names if isinstance(n, str)],
+                    'columns': [pr.get('column') for pr in content.get('properties') or [] if isinstance(pr, dict) and isinstance(pr.get('column'), str)] if element_id.startswith('objtype:') else []})
+    out += [{'dataset': name, 'names': [name], 'columns': []} for (name,) in conn.execute('SELECT name FROM current_dataset').fetchall()]
+    memo['things'] = out
+    return out
+
+
+def _may(conn, who: dict | None, thing: dict) -> bool:
+    from ontology_poc_generator import workspace_questions as wq
+    from ontology_poc_generator.type_access import dataset_hidden
+    if 'dataset' in thing:
+        return not dataset_hidden(conn, thing['dataset'], who)
+    return wq._may_see(conn, who, thing['element'])
+
+
+def _unseen_names(conn, words: str, audience: list[dict], editor: dict | None = None, by_editor: bool = False) -> bool:
+    """Whether the words name a thing (by any name it has, or a column of a type) that some person of `audience` may not see. With `by_editor`, only a thing the
+    editor may see: the editor is told nothing they do not already know, and a column they cannot see themselves is no ground for refusing."""
+    from ontology_poc_generator.type_access import hidden_columns
+    said = _squash(words)
+    for thing in _things(conn):
+        if by_editor and not _may(conn, editor, thing):
+            continue
+        if any(len(n) > 1 and n in said for n in map(_squash, thing['names'])) and any(not _may(conn, p, thing) for p in audience):
+            return True
+        if not thing['columns']:
+            continue
+        mine = hidden_columns(conn, thing['element'], editor) if by_editor else set()
         for p in audience:
-            if not wq._may_see(conn, p, element_id):   # the type is kept from them whole: every name it has and every column
-                kept = [*names, *(c for c in columns if c not in mine)]   # not a column the writer cannot see themselves
-            else:
-                kept = [c for c in hidden_columns(conn, element_id, p) if c not in mine]
-            if any(len(k) > 1 and k in said for k in map(_squash, kept)):
+            kept = [c for c in thing['columns'] if c not in mine] if not _may(conn, p, thing) else [c for c in hidden_columns(conn, thing['element'], p) if c not in mine]
+            if any(len(c) > 1 and c in said for c in map(_squash, kept)):
                 return True
     return False
+
+
+def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str, against: dict | None = None) -> bool:
+    """Whether the words name something (a type, relation, view, derived property, document or dataset by any name, or a column) the editor may see and some of the
+    item's audience may not: such words would tell its readers something it is not for them to know. The audience is the one the item will have as a candidate
+    (no document narrows it), or, with `against`, as the note it is being confirmed to be."""
+    candidate = {**item, 'state': 'candidate'}
+    audience = [p for p in _people(conn) if (_member_base(conn, p, item, against) if against is not None else _member_base(conn, p, candidate))]
+    return _unseen_names(conn, words, audience, editor, by_editor=True)
+
+
+def _needs_rewording(conn, item: dict) -> bool:
+    """Whether the item's words, as they stand now, name something that some current member of its audience may not see (access narrowed since they were written,
+    or a person joined who may not). Such an item is shown to no one but admins, who are told, and goes into no prompt."""
+    memo = _fresh(conn)
+    key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True))
+    if key not in memo:
+        memo[key] = False   # the audience is counted without this test: no loop
+        audience = [p for p in _people(conn) if p.get('role') != 'admin' and _member_base(conn, p, item)]
+        memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience)
+    return memo[key]
 
 
 def edit(conn, user: dict | None, payload: dict) -> dict:
@@ -811,7 +885,7 @@ def prompt_block(conn, user: dict | None) -> str:
         rows = [_row(r) for r in conn.execute(f"SELECT {COLUMNS} FROM memory_item WHERE state = 'confirmed' ORDER BY id DESC")]
         usable = []
         for item in rows:
-            if not _shown_to(conn, user, item) or _stale(conn, item):   # one the reader may read, whose document they may open and has not moved on
+            if not _shown_to(conn, user, item) or _stale(conn, item) or _needs_rewording(conn, item):   # one the reader may read, whose document they may open and has not moved on
                 continue
             usable.append(item)
             if len(usable) >= MAX_IN_PROMPT:

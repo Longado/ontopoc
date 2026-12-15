@@ -23,6 +23,7 @@ export default {
   "kind.experience": "经验",
   "kind.fact": "事实",
   "scoped": "按你的行规则算出：只有规则相同的人看得到",
+  "needsRewording": "要改写：它的字里提到了一些读者看不到的内容，所以只有管理员能看到它，也不会放进提问",
   "fromModel": "模型写的",
   "state.candidate": "候选：还没有用",
   "state.conflict": "等待决定",

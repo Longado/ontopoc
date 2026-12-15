@@ -53,7 +53,7 @@ function Item({ item, builder, onChange }) {
   return (
     <li className="card" aria-label={item.about}>
       <p><strong>{t(`memory.kind.${item.kind}`)}</strong> · {item.about}</p>
-      <p><Words words={item} /> {item.scoped && <span className="chip small">{t("memory.scoped")}</span>}</p>
+      <p><Words words={item} /> {item.scoped && <span className="chip small">{t("memory.scoped")}</span>} {item.needs_rewording && <span className="chip small">{t("memory.needsRewording")}</span>}</p>
       <p className="muted small">{stateText(item)} · {t("memory.proposedBy", { who: item.proposed_by })} · {timeText(item.confirmed_at ?? item.proposed_at)}</p>
       {rival && <p className="muted small">{t("memory.conflictWith")} <Words words={rival} /></p>}
       <div className="ap-actions">

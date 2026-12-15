@@ -52,7 +52,8 @@ class WholeTypeTests(MemoryCase):
             conn.execute("UPDATE memory_item SET text = 'Reconcile with the ticket desk.' WHERE id = ?", (mine['id'],))
             conn.commit()
             conn.close()
-            status, body = ann.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(ann, mine), 'kind': 'experience'})
+            admin = team['admin']   # the item names what some of its readers cannot see: only an admin is given it now
+            status, body = admin.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(admin, mine), 'kind': 'experience'})
             self.assertEqual((status, body.get('code')), (409, 'words'))
 
 

@@ -15,26 +15,28 @@ TICKET_WORDS = {'kind': 'knowledge', 'about': 'order desk', 'text': 'Reconcile t
 
 
 class ProfileGateTests(MemoryCase):
-    def test_a_profile_whose_stored_scope_is_empty_still_gets_no_memory(self):
+    def test_a_profile_with_no_scope_at_all_gets_no_memory(self):
+        """A profile as ask_steps may be handed one that carries no scope types (the service refuses to make one, and refuses an ask through one before the model: this
+        calls the asking itself, as the gate is read there)."""
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             ann, bob = team['ann'], team['bob']
-            made = self.ok(ann.post('/api/workspace/profiles', ORDER_ONLY))
-            self.ok(bob.post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
             thread, answer = self.asked(ann, AMOUNT_QUESTION)
             (desk,) = self.propose(ann, thread)['items']
             self.decide(bob, desk, against=self.against(answer))
-            conn = sqlite3.connect(out / 'workspace.sqlite')   # a profile stored without scope.types (an older one, or written by hand)
-            for (element_id, content_json) in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'agentprofile:%'").fetchall():
-                content = json.loads(content_json)
-                content['scope'] = {'types': [], 'relations': [], 'views': [], 'measures': []}
-                conn.execute('UPDATE element_state SET content_json = ? WHERE element_id = ?', (json.dumps(content, ensure_ascii=False), element_id))
-            conn.commit()
+            self.assertIn('TEAM MEMORY', self.prompt_of(model, ann))   # a plain ask
+            from ontology_poc_generator import ask_steps, workspace_questions as wq
+            from ontology_poc_generator.workspace_store import open_workspace
+            conn = open_workspace(out / 'workspace.sqlite')
+            row = conn.execute("SELECT id, username, display_name, role FROM user WHERE username = 'ann'").fetchone()
+            user = dict(zip(('id', 'username', 'display_name', 'role'), row))
+            for content in ({}, {'scope': {}}, {'scope': {'types': []}}, {'scope': {'types': ['order']}}):
+                before = len(model.prompts)
+                ask_steps.answer(conn, model, user, AMOUNT_QUESTION, wq.scope(conn, user), profile={'content': content, 'block': '', 'prompt_version': 'agent_profile.v1'})
+                self.assertGreater(len(model.prompts), before, content)   # the model was asked
+                self.assertNotIn('TEAM MEMORY', model.prompts[-1], content)
             conn.close()
-            self.assertIn('TEAM MEMORY', self.prompt_of(model, ann))
-            ann.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'profile': 'order_desk', 'writes': 'steps'})
-            self.assertNotIn('TEAM MEMORY', model.prompts[-1])
 
 
 class ReadTimeWordsTests(MemoryCase):
