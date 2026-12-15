@@ -28,7 +28,7 @@ class ProfileScopeTests(MemoryCase):
         self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
 
     def through(self, model, client, profile):
-        client.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'profile': profile, 'writes': 'steps'})
+        self.ok(client.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'profile': profile, 'writes': 'steps'}))
         return model.prompts[-1]
 
     def test_a_profile_carries_only_the_notes_that_rest_on_its_scope_and_name_nothing_outside_it(self):
@@ -41,7 +41,7 @@ class ProfileScopeTests(MemoryCase):
             (inside,) = self.propose(ann, thread)['items']
             self.decide(bob, inside, against=self.against(answer))   # rests on orders
             model.plan = CHAIN
-            model.memory[:] = [{'items': [{**PLAIN, 'about': 'wider desk', 'text': 'Customers and products are counted once.'}]}]
+            model.memory[:] = [{'items': [{**PLAIN, 'about': 'wider desk', 'text': 'The wider desk is read as stated.'}]}]
             wide, wanswer = self.asked(ann)
             (outside,) = self.propose(ann, wide)['items']
             self.decide(bob, outside, against=self.against(wanswer))   # rests on customers, products and more
@@ -51,12 +51,12 @@ class ProfileScopeTests(MemoryCase):
             (names,) = self.propose(ann, thread3)['items']
             self.decide(bob, names, against=self.against(answer3))   # rests on orders, but its words name a type outside the profile
             plain = self.prompt_of(model, ann)
-            for text in (PLAIN['text'], 'Customers and products are counted once.', 'Customers get the same count as orders do.'):
+            for text in (PLAIN['text'], 'The wider desk is read as stated.', 'Customers get the same count as orders do.'):
                 self.assertIn(text, plain)   # without a profile: all of them
             through = self.through(model, ann, 'order_desk')
             self.assertIn('TEAM MEMORY', through)
             self.assertIn(PLAIN['text'], through)
-            self.assertNotIn('Customers and products are counted once.', through)
+            self.assertNotIn('The wider desk is read as stated.', through)
             self.assertNotIn('Customers get the same count as orders do.', through)
 
 
@@ -83,6 +83,24 @@ class AuditRowTests(MemoryCase):
             self.assertTrue({'memory_rejected', 'memory_confirmed', 'memory_superseded', 'memory_held', 'memory_proposed'} <= {r[1] for r in rows})   # they happened
             audit = self.ok(admin.get('/api/workspace/audit'))['lines']
             self.assertTrue({'memory_rejected', 'memory_confirmed', 'memory_superseded'} <= {x['change'] for x in audit})
+            per = {}
+            for element, change, *_ in rows:
+                per.setdefault(int(element.split(':')[1]), []).append(change)
+            expected = {first['id']: ['memory_confirmed', 'memory_proposed', 'memory_superseded'], held['id']: ['memory_held', 'memory_proposed', 'memory_rejected']}
+            rest = sorted(ids - set(expected))   # the rejected one, then the replacing one
+            expected[rest[0]] = ['memory_held', 'memory_proposed', 'memory_rejected']
+            expected[rest[1]] = ['memory_confirmed', 'memory_held', 'memory_proposed']
+            self.assertEqual({k: sorted(v) for k, v in per.items()}, expected)   # each item's own rows, a memory_rejected one on each rejected item
+            texts = {'The desk counts a case once per customer.', 'The desk counts a case once per month.', 'The desk counts a case once per year.', PLAIN['text']}
+            document = next(iter(answer['datasets']))
+            for element, change, before, after in rows:
+                if change in ('memory_rejected', 'memory_confirmed', 'memory_superseded'):
+                    for other in (*texts, document):
+                        self.assertNotIn(other, (before or '') + (after or ''), (element, change))
+            for line in audit:
+                if line['change'] in ('memory_rejected', 'memory_confirmed', 'memory_superseded'):
+                    for other in (*texts, document):
+                        self.assertNotIn(other, json.dumps(line, ensure_ascii=False), line['change'])
             for element, change, before, after in rows:
                 for side in (before, after):
                     self.assertFalse(keys_anywhere(json.loads(side or '{}'), {'state', 'against', 'conflicts_with', 'superseded_by'}), (element, change))
@@ -99,37 +117,62 @@ class AuditRowTests(MemoryCase):
             admin.post('/api/users', {'username': 'dan', 'display_name': 'Dan', 'role': 'builder', 'password': 'first password 1'})
             dan = self.signed_in(base, 'dan')
             first, held, answer = self.held_pair(team, model)   # held, while the audiences are one
-            replaced = self.decide(bob, held, 'replace', against=self.against(answer))   # B is confirmed, A superseded
+            self.decide(bob, held, 'replace', against=self.against(answer))   # B is confirmed, A superseded
             model.memory[:] = [{'items': [{**PLAIN, 'text': 'The desk counts a case once per day.'}]}]
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (second,) = self.propose(ann, thread)['items']
             self.assertEqual(second['state'], 'conflict')   # held against the replacement
-            edited = self.ok(ann.post(f'{URL}/edit', {'id': second['id'], 'version': self.token(ann, second), 'text': 'The desk counts a case once per week.'}))
-            conn = sqlite3.connect(out / 'workspace.sqlite')   # then A and the replacement stand on a document dan cannot open
+            self.ok(ann.post(f'{URL}/edit', {'id': second['id'], 'version': self.token(ann, second), 'text': 'The desk counts a case once per week.'}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')
             name = conn.execute("SELECT name FROM dataset WHERE name LIKE '%工单%' LIMIT 1").fetchone()[0]
-            conn.execute("UPDATE memory_item SET against_json = json_set(against_json, '$.name', ?) WHERE id IN (?, ?)", (name, first['id'], held['id']))
-            conn.commit()
-            conn.close()
+
+            def stand_on_ticket(*ids):
+                conn.execute(f"UPDATE memory_item SET against_json = json_set(against_json, '$.name', ?) WHERE id IN ({','.join('?' * len(ids))})", (name, *ids))
+                conn.commit()
+
+            def held_lines(client, item):
+                status, shown = client.get(f'{URL}/{item["id"]}')
+                audit = [x for x in self.ok(client.get('/api/workspace/audit?kind=memory_held'))['lines'] if x.get('element_id') == f'memory:{item["id"]}']
+                return status, [e['action'] for e in shown['log']] if status == 200 else None, audit
+            stand_on_ticket(first['id'])   # only the first, the superseded rival, rests on a document dan cannot open
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
-            for item in (second, held):
-                shown = dan.get(f'{URL}/{item["id"]}')
-                if shown[0] == 200:
-                    self.assertNotIn('held', [e['action'] for e in shown[1]['log']], item['id'])
-                for path in ('/api/workspace/audit', f'/api/workspace/audit?element=memory:{item["id"]}', '/api/workspace/audit?kind=memory_held'):
-                    lines = self.ok(dan.get(path))['lines']
-                    self.assertEqual([x for x in lines if x['change'] == 'memory_held' and x.get('element_id') == f'memory:{item["id"]}'], [], path)
-            self.assertIn('held', [e['action'] for e in self.ok(ann.get(f'{URL}/{second["id"]}'))['log']])   # ann, who sees both, reads it
+            self.assertEqual(dan.get(f'{URL}/{first["id"]}'), dan.get(f'{URL}/9999'))
+            status, actions, audit = held_lines(dan, held)
+            self.assertEqual(status, 200)   # dan reads the replacement itself
+            self.assertNotIn('held', actions)
+            self.assertEqual(audit, [])
+            self.assertIn('held', held_lines(ann, held)[1])   # ann, who sees both, reads it, in the log and in the audit
+            self.assertTrue(held_lines(ann, held)[2])
+            stand_on_ticket(held['id'])   # now the replacement too: second's rival is hidden from dan
+            status, actions, audit = held_lines(dan, second)
+            self.assertEqual(status, 200)
+            self.assertNotIn('held', actions)
+            self.assertEqual(audit, [])
+            self.assertIn('held', held_lines(ann, second)[1])
+            conn.close()
 
 
 class RivalMarkTests(MemoryCase):
     held_pair = OutcomeLineTests.held_pair
 
-    def test_the_rival_of_a_held_item_carries_the_models_mark_when_the_model_wrote_it(self):
+    def test_the_rival_of_a_held_item_carries_the_models_mark_when_the_model_wrote_it_and_not_when_a_person_did(self):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
-            ann = team['ann']
-            first, held, _ = self.held_pair(team, model)
+            ann, bob = team['ann'], team['bob']
+            first, held, answer = self.held_pair(team, model)
             seen = self.ok(ann.get(f'{URL}/{held["id"]}'))
             self.assertTrue(seen['conflicts_with']['from_model'])   # the page marks the words the model wrote
-            self.assertTrue(self.ok(ann.get(URL))['items'][0].get('conflicts_with', {'from_model': True})['from_model'])
+            listed = next(i for i in self.ok(ann.get(URL))['items'] if i['id'] == held['id'])   # by id, no default
+            self.assertTrue(listed['conflicts_with']['from_model'])
+            self.decide(bob, held, 'keep')
+            # a rival a person wrote: edited by ann in both fields, confirmed by bob, then another proposal says otherwise
+            mine = self.ok(ann.post(f'{URL}/edit', {'id': first['id'], 'version': self.token(ann, first), 'text': 'A person wrote this rival sentence.', 'about': 'Order Desk'}))
+            human = self.decide(bob, mine, against=self.against(answer))
+            self.assertNotIn('from_model', human)
+            model.memory[:] = [{'items': [{**PLAIN, 'text': 'The desk counts a case once per quarter.'}]}]
+            thread, _ = self.asked(ann, AMOUNT_QUESTION)
+            (rival,) = self.propose(ann, thread)['items']
+            self.assertEqual(rival['state'], 'conflict')
+            self.assertNotIn('from_model', rival['conflicts_with'])
+            self.assertNotIn('from_model', next(i for i in self.ok(ann.get(URL))['items'] if i['id'] == rival['id'])['conflicts_with'])
