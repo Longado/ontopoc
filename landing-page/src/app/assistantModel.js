@@ -272,10 +272,10 @@ export const STEPS_BY_DEFAULT = true;
 
 /** What an Ask sends: one query as before, or a plan in steps with the conversation it belongs to. Through a profile its own skills say how it answers (one
  * that answers from documents only is not refused for steps), and the conversation goes with it. */
-export const askPayload = (question, { steps = false, conversation, profile } = {}) => ({
+export const askPayload = (question, { steps = false, conversation, profile, links = false } = {}) => ({
   question,
   ...(profile ? { profile } : {}),   // a confirmed agent (agent_profiles.py): its own skills say how it answers
-  ...(steps ? { ...(profile ? {} : { writes: "steps" }), conversation } : {}),
+  ...(steps ? { ...(profile ? {} : { writes: "steps" }), conversation, ...(links ? { links: "question" } : {}) } : {}),   // links: the question may choose to count only objects with a link
 });
 
 /** The steps of an answer in steps, as the page lists them: each step's query and count, failed and unrun ones too, who confirmed what it stood on, and
