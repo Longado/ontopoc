@@ -47,7 +47,7 @@ export default {
   "outcome.other": "Other",
   "agent.table_modeller": "Table modeller",
   "agent.document_modeller": "Document modeller",
-  "agent.question_writer": "Question writer",
+  "agent.question_writer": "Q&A planner",
   "agent.variant_matcher": "Name matcher",
   "agent.field_describer": "Field describer",
   "agent.org_mapper": "Organization mapper",
@@ -59,5 +59,5 @@ export default {
   "agent.rule_drafter": "Rule drafter",
   "agent.case_drafter": "Case drafter",
   "agent.board_drafter": "Board drafter",
-  "agent.memory_writer": "Memory writer",
+  "agent.memory_writer": "Memory drafter",
 };

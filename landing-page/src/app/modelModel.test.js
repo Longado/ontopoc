@@ -21,7 +21,7 @@ const BODY = {
 
 test("a place is named in English from its agent, with its model and call count", () => {
   const v = modelView(BODY);
-  assert.equal(v.places[0].name, "Question writer");
+  assert.equal(v.places[0].name, "Q&A planner");
   assert.equal(v.places[0].model, "deepseek-flash");
   assert.equal(v.places[1].calls, 0);
   assert.equal(v.places[1].lastText, "—");

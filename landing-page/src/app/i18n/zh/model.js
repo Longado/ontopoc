@@ -47,7 +47,7 @@ export default {
   "outcome.other": "其他",
   "agent.table_modeller": "表格建模员",
   "agent.document_modeller": "文档建模员",
-  "agent.question_writer": "出题员",
+  "agent.question_writer": "问答规划",
   "agent.variant_matcher": "名称对应员",
   "agent.field_describer": "字段释义员",
   "agent.org_mapper": "组织梳理员",
