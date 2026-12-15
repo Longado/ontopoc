@@ -802,14 +802,24 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
 # --- what reaches a prompt (5.1) ---------------------------------------------------------------------------------------------------------------------------
 
 def _within_scope(item: dict, sc: dict, unsayable) -> bool:
-    """Whether a note may go into the prompt of an ask through a profile whose scope is `sc` (workspace_questions.scope, cut to the profile): every type its answers
-    read, and every view or derived property they stood on, is in that scope, and its words name nothing the profile keeps out (ask_steps._unsayable, folded)."""
+    """Whether a note may go into the prompt of an ask through a profile whose scope is `sc` (workspace_questions.scope, cut to the profile). Closed: all of these hold.
+    Every type its answers read is in that scope. Every definition in its source record, of any kind, is in it (a type, a relation, a meaning, a view, a derived
+    property: a definition the scope has no place for, a document for one, puts the note out). The document it was confirmed against is a dataset of a type in
+    the scope, or a type in it; any other (a convention, a document) puts it out. Its words name nothing the profile keeps out (ask_steps._unsayable, folded)."""
     from ontology_poc_generator.ask_steps import _folded
-    standing = {v['row']['element_id'] for v in sc.get('views', {}).values()} | set(sc.get('derived', {}))
+    inside = {row['row']['element_id'] for kind in ('types', 'relations', 'views') for row in sc.get(kind, {}).values()} | set(sc.get('derived', {}))
+    inside |= {m['row']['element_id'] for columns in sc.get('meanings', {}).values() for m in columns.values()}
     if any(t not in sc['types'] for t in _types_of(item['source'])):
         return False
-    if any(d['id'] not in standing for d in _record_of(item['source']).get('definitions', []) if d['id'].startswith(('objview:', 'derived:'))):
+    if any(d['id'] not in inside for d in _record_of(item['source']).get('definitions', [])):
         return False
+    against = item.get('against')
+    if against is not None:
+        if against['kind'] == 'dataset':
+            if against['name'] not in {(t.get('dataset') or {}).get('name') if isinstance(t.get('dataset'), dict) else t.get('dataset') for t in sc['types'].values()}:
+                return False
+        elif against['kind'] != 'type' or against['element'] not in inside:
+            return False
     said = _folded(f'{item["text"]} {item["about"]}')
     return not any(k in said for k in unsayable)
 
