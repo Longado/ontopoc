@@ -33,6 +33,7 @@ export default {
   "left.unplaced": "没画出来的：{list}{more}，在「{through}」里找不到对应的行",
   "left.unplacedMore": "，等 {count} 个",
   "links.label": "没有关联对象的",
+  "links.fromRelation": "（按关系的默认设置）",
   "links.innerButton": "只看有关联的",
   "links.keptButton": "留下，单独数出",
   "links.inner_one": "{count} 行在「{through}」里没有关联对象，没有算进来",

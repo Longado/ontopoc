@@ -3,7 +3,7 @@ import { AiBadge, ModelWrittenBadge } from "./TypeAiProperty.jsx";
 import { SourceValue } from "./SourceValue.jsx";
 import { ChartResult, GroupColumns, GroupShape, NotOfficial, Standing } from "./ChartView.jsx";
 import { exploreChart, exploreTable, getExploreMeta } from "./api.js";
-import { CHART_KINDS, OPS, chartMissing, chartSpec, emptyFilter, fnOptions, gotoNote, linkChoiceOptions, opsFor, pivotLines, pivotQuery, queryFromParam, queryOf, queryToParam, searchWord } from "./explorerModel.js";
+import { CHART_KINDS, OPS, chartMissing, chartSpec, emptyFilter, fnOptions, gotoNote, linkChoiceOptions, pressedChoice, opsFor, pivotLines, pivotQuery, queryFromParam, queryOf, queryToParam, searchWord } from "./explorerModel.js";
 import { t } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
@@ -61,7 +61,7 @@ function ChartControls({ chart, setChart, fields, reach, aggregations }) {
       {(chart.kind === "bar" || chart.kind === "pie" || chart.kind === "table") && chart.group && <GroupShape top={chart.top} order={chart.order} onChange={set} />}
       {(chart.kind === "bar" || chart.kind === "pie" || chart.kind === "table") && chart.group?.startsWith("via:") && (
         <div className="seg" role="group" aria-label={t("objects.links.label")}>
-          {linkChoiceOptions().map(([v, label]) => <button key={v} className={(chart.links || "inner") === v ? "on" : ""} aria-pressed={(chart.links || "inner") === v} onClick={() => set({ links: v })}>{label}</button>)}
+          {linkChoiceOptions().map(([v, label]) => <button key={v} className={pressedChoice(chart, reach?.find((x) => x.key === chart.group)) === v ? "on" : ""} aria-pressed={pressedChoice(chart, reach?.find((x) => x.key === chart.group)) === v} onClick={() => set({ links: v })}>{label}</button>)}
         </div>
       )}
       <label className="field"><span className="caption">{t("objects.chartCtl.measureBy")}</span>

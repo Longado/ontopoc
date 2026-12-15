@@ -5,7 +5,7 @@ import { canBuild } from "./authModel.js";
 import { timeText } from "./format.js";
 import { t } from "./i18n/index.js";
 import { RelationGraph } from "./RelationGraph.jsx";
-import { CARDINALITY_LABEL, confirmedByWho, connectedText, groupByType, healthOf, keyPairText, matchLine, sentBackLine, sentenceParts, sideLines, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
+import { CARDINALITY_LABEL, confirmedByWho, connectedText, groupByType, healthOf, keyPairText, linkDefaultLine, matchLine, sentBackLine, sentenceParts, sideLines, sortProblemsFirst, summarise, waitingText } from "./relationModel.js";
 import { hrefFor } from "./routeModel.js";
 import { State } from "./TypesPage.jsx";
 import { confirmersText, joinList, logText, stateLine } from "./typeModel.js";
@@ -275,6 +275,7 @@ export function RelationPage({ route }) {
               <span>{CARDINALITY_LABEL[r.cardinality]}</span>
               <span><code>{keyPairText(r)}</code></span>
               {r.reverse_name && <span>{t("relations.detail.reverseName", { name: r.reverse_name })}</span>}
+              {linkDefaultLine(r) && <span>{linkDefaultLine(r)}</span>}
               {r.description && <span>{r.description}</span>}
             </p>
             <Health r={{ ...r, numbers: r.check.numbers }} samples={r.check.samples ?? []} />

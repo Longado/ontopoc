@@ -33,6 +33,7 @@ export default {
   "left.unplaced": "Not drawn: {list}{more}, with no matching row in “{through}”",
   "left.unplacedMore": ", and {count} more",
   "links.label": "Objects with no link",
+  "links.fromRelation": " (the default of the relation)",
   "links.innerButton": "Only objects with a link",
   "links.keptButton": "Keep them, counted apart",
   "links.inner_one": "{count} row has no linked object in “{through}” and was left out",

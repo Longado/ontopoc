@@ -111,8 +111,15 @@ export function relationPayload(form) {
     english_name: form.english.trim(), name: form.name.trim(), description: form.description.trim(), from: form.from, to: form.to,
     cardinality: form.cardinality, from_column: stored(form.fromColumn), to_column: stored(form.toColumn), ...linkPayload(form),
     ...("reverseName" in form ? { reverse_name: String(form.reverseName ?? "").trim() } : {}),   // how it reads from the far end; "" takes it away
+    ...("linkDefault" in form ? { link_default: form.linkDefault || "" } : {}),   // what a question does with an object that has no link when it chooses nothing; "" takes it away
   };
 }
+
+/** The default a relation can store for objects with no linked object: none (each question chooses), or one of the two treatments. */
+export const linkDefaultOptions = () => [["", t("relations.form.linkDefaultNone")], ["inner", t("relations.form.linkDefaultInner")], ["kept", t("relations.form.linkDefaultKept")]];
+
+/** The sentence on a relation's page about its stored default; "" when it has none. */
+export const linkDefaultLine = (r) => (r.link_default ? t(`relations.detail.linkDefault.${r.link_default}`) : "");
 
 /** The columns a new relation starts with once both types are picked: the key of the one side (the end that is not "many"), and the many side's column of the
  * same name when it has one. A join on the one side's key is what keeps it from repeating. */
