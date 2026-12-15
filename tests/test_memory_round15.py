@@ -325,3 +325,25 @@ class PeopleCarryAttributesTests(MemoryCase):
             made = self.propose(vera, thread)
             self.assertEqual(made['items'], [])   # walt reads the same orders as vera and may not see the ticket named in the words: the same as with a rule that names people
             self.assertEqual([d['why'] for d in made['dropped']], ['words'])
+
+
+class AuditSharesOneMemoTests(MemoryCase):
+    def test_the_audit_builds_the_named_things_once_for_all_the_memory_elements(self):
+        from ontology_poc_generator import audit_log
+        items = [{'kind': 'knowledge', 'about': f'desk {n}', 'text': f'Reconcile the order amount in way {n}.'} for n in range(3)]
+        model = MemoryModel(AMOUNT, *({'items': [i]} for i in items))
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            for _ in items:
+                thread, _answer = self.asked(ann, AMOUNT_QUESTION)
+                self.propose(ann, thread)
+            conn = open_workspace(out / 'workspace.sqlite')
+            bob_user = dict(zip(('id', 'username', 'display_name', 'role'), conn.execute("SELECT id, username, display_name, role FROM user WHERE username = 'bob'").fetchone()))
+            built = []
+            conn.set_trace_callback(lambda sql: built.append(sql) if 'FROM element_state WHERE element_id LIKE' in sql else None)   # each build of the named things reads them
+            opens, decided = audit_log._elements(conn, bob_user, {})
+            conn.set_trace_callback(None)
+            conn.close()
+            self.assertGreaterEqual(len([e for e in decided if e.startswith('memory:')]), 3)
+            self.assertEqual(len(built), 1)
