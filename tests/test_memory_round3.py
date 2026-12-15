@@ -160,7 +160,7 @@ class TimeAndHoldTests(MemoryCase):
             db.execute("INSERT INTO memory_item(kind, about, text, by_model, about_by_model, state, version, proposer_id, proposer, proposed_at, editors_json, source_json, confirmed_by, "
                        "confirmed_by_id, confirmed_at, against_json, updated_at) SELECT kind, about, 'The order desk counts a ticket once per day.', by_model, about_by_model, state, version, "
                        "proposer_id, proposer, proposed_at, editors_json, source_json, confirmed_by, confirmed_by_id, confirmed_at, ?, updated_at FROM memory_item WHERE id = ?",
-                       (json.dumps({'kind': 'dataset', 'name': 'x', 'version': 1}), desk['id']))
+                       (json.dumps({'kind': 'dataset', 'name': next(iter(answer['datasets'])), 'version': 1}), desk['id']))
             db.commit()
             db.close()
             again = self.ok(bob.get(f'{URL}/{desk["id"]}'))

@@ -290,5 +290,9 @@ class SwitchAndBoundaryTests(MemoryCase):
                                        ('post', f'{URL}/edit', {'id': 1, 'version': 1, 'text': 'x'})):
                 status, reply = token.get(path, headers=headers) if method == 'get' else token.post(path, body, headers=headers)
                 self.assertEqual(status, 403, (path, reply))
-            token.post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps'}, headers=headers)
+            before = len(model.prompts)
+            status, body = token.post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps'}, headers=headers)
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            self.assertEqual(len(model.prompts), before + 1)   # the model was asked: there is a prompt to look in
             self.assertNotIn('TEAM MEMORY', model.prompts[-1])   # a token's question has no memory
+            self.assertIn('TEAM MEMORY', self.prompt_of(model, team['ann']))   # and a person is given the note

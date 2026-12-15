@@ -54,12 +54,14 @@ def refusal(text: str) -> str:
 def memory_item(text: str) -> bool:
     """True when a memory item's words, as its text or as its topic, holding `text` are refused (memory_items)."""
     from ontology_poc_generator import memory_items
+    refused = []
     for field in ('text', 'about'):
         try:
             memory_items._plain(f'Notes {text} on the order desk.', field, field, 300)
+            refused.append(False)
         except memory_items.MemoryRefused:
-            return True
-    return False
+            refused.append(True)
+    return all(refused)   # both fields refuse it, or the site does not
 
 
 SITES = {'team instructions': team_instructions, 'imported skill': imported_skill, 'outside tool': outside_tool, 'memory item': memory_item}

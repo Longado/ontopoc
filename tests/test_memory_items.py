@@ -294,7 +294,7 @@ class TwinWorldTests(MemoryCase):
             self.assertEqual(len(self.ok(ann.get(URL))['items']), 2)
             self.assertEqual([e['action'] for e in self.ok(ann.get(f'{URL}/{amount["id"]}'))['log']], ['confirmed', 'proposed'])
 
-    def test_a_fact_over_rows_is_not_a_limited_readers_and_a_conflict_is_shown_only_to_who_sees_both(self):
+    def test_a_note_and_a_figure_over_rows_are_not_a_limited_readers(self):
         model = MemoryModel(CHAIN, {'items': [FACT, DESK]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
