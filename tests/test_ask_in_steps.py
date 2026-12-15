@@ -62,13 +62,13 @@ class PlanModel:
 
 
 class StepsCase(ManyCase):
-    def planted_team(self, base, ticket_confirmed=True, tables=TABLES):
+    def planted_team(self, base, ticket_confirmed=True, tables=TABLES, types=None):
         """The planted workspace (客户 keyed on 客户编号 after the mended upload), put forward by Ann and confirmed by Bob; Vera is a viewer."""
         team = self.people(base, 'ann', 'bob', 'vera', roles={'vera': 'viewer'})
         ann, bob = team['ann'], team['bob']
         self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': tables})[0], 200)
         self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [customers_mended()]})[0], 200)
-        types = (ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET)
+        types = types or (ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET)
         for t in types:
             self.assertEqual(ann.post('/api/workspace/types', t)[0], 200, t['english_name'])
         for t in types:
@@ -80,7 +80,7 @@ class StepsCase(ManyCase):
                 status, body = bob.post('/api/workspace/types/confirm', {'id': t['english_name'], 'version': shown['version'], 'seen': shown['seen'], **({'column': column} if column else {})})
                 self.assertEqual(status, 200, body)
         for r in RELATIONS:
-            if r['english_name'] in ('order_customer', 'order_product') or (r['english_name'] == 'ticket_order' and ticket_confirmed):
+            if r['english_name'] in ('order_customer', 'order_product') or (r['english_name'] == 'ticket_order' and ticket_confirmed and TICKET in types):
                 self.assertEqual(ann.post('/api/workspace/relations', r)[0], 200, r['english_name'])
                 detail = bob.get(f'/api/workspace/relations/{r["english_name"]}')[1]
                 status, body = bob.post('/api/workspace/queue/confirm', {'element': f'relation:{r["english_name"]}', 'version': detail['version'], 'seen': detail['check']['signature']})

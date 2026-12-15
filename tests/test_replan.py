@@ -3,8 +3,11 @@ step cap (5 steps in all, the re-planned ones numbered after the ones already ru
 step that ran, what it wrote, whether it found nothing and how many objects it found: under the asker's access only, so a reader whose rows are hidden gets the
 very request a world without those rows would give (twin world). Recorded replies only: no real model."""
 import json
+from unittest import TestCase, mock
 
-from tests.test_ask_in_steps import (CHAIN, MOTOR, MOTOR_CUSTOMERS, QUESTION, SOURCES, TABLES, PlanModel, StepsCase)
+from ontology_poc_generator import ask_steps
+from ontology_poc_generator.recognition import RecognitionError
+from tests.test_ask_in_steps import (CHAIN, CUSTOMER_ONE_KEY, MOTOR, MOTOR_CUSTOMERS, ORDER, PRODUCT, QUESTION, SOURCES, TABLES, TICKET, PlanModel, StepsCase)
 from tests.test_relations_many import table
 from tests.test_ask_threads import ThreadCase
 
@@ -91,7 +94,8 @@ class ReplanTests(StepsCase):
 
     def test_a_replan_over_the_step_cap_or_unreadable_or_unchanged_leaves_the_stop_as_it_was(self):
         six = {'steps': [{'purpose': str(i), 'query': MOTOR} for i in range(5)]}   # 1 step ran, so 4 are left: 5 more is over the cap
-        for second in (six, 'not json', EMPTY_FIRST, {'steps': []}):
+        unchanged = {'steps': [EMPTY_FIRST['steps'][0], {'purpose': '客户', 'query': MOTOR_CUSTOMERS.replace('STEP 1', 'STEP 2')}]}   # the same plan, its reference renumbered
+        for second in (six, 'not json', EMPTY_FIRST, unchanged, {'steps': []}):
             model = PlanModel(EMPTY_FIRST, second)
             with self.service(gateway=model) as (base, out):
                 team = self.planted_team(base)
@@ -145,12 +149,149 @@ class TwinWorldTests(StepsCase):
         self.assertEqual([s['status'] for s in hbody['trace']], [s['status'] for s in pbody['trace']])
 
     def test_an_empty_step_caused_by_hidden_rows_is_told_as_an_empty_step_with_no_such_rows(self):
-        empty = {'steps': [{'purpose': '电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '传动' AND p.单价 > 99999999"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        dear = "SELECT LIST p FROM (p:产品) WHERE p.单价 > 4000"   # only the hidden controllers cost more: empty for her, not for a reader of every row
+        empty = {'steps': [{'purpose': '贵的', 'query': dear}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
         second = {'steps': [{'purpose': '传动', 'query': "SELECT count(p) FROM (p:产品) WHERE p.品类 = '传动'"}]}
-        (hidden, hbody), (plain, pbody) = self.worlds([empty, second], '买过贵的传动产品的客户有多少？')
+        (hidden, hbody), (plain, pbody) = self.worlds([empty, second], '买过贵的产品的客户有多少？')
         self.assertEqual(hidden.requests[1], plain.requests[1])
         self.assertEqual(hidden.requests[1]['replan']['results'][0]['result'], 'empty')
         self.assertEqual(hbody['answer']['total'], pbody['answer']['total'])
+        whole = PlanModel(empty, second)   # the control: a reader of every row finds some, so no re-plan
+        with self.service(gateway=whole) as (base, _):
+            team = self.planted_team(base)
+            self.assertEqual(self.ask(team['ann'], '买过贵的产品的客户有多少？')[1]['trace'][0]['status'], 'answered')
+
+    def test_a_step_that_found_some_is_told_by_its_count_alike_in_both_worlds(self):
+        some = {'steps': [{'purpose': '传动', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '传动'"},
+                          {'purpose': '客户', 'query': "SELECT count(c) FROM (c:客户)<-[:订单属于客户]-(o:订单)-[:订单买的产品]->(p:产品) WHERE c.城市 = '没有这个城市' AND p IN (STEP 1)"}]}
+        second = {'steps': [{'purpose': '传动', 'query': "SELECT count(p) FROM (p:产品) WHERE p.品类 = '传动'"}]}
+        (hidden, _), (plain, _) = self.worlds([some, second], '买过传动产品的没有这个城市的客户有多少？')
+        self.assertEqual(hidden.requests[1], plain.requests[1])
+        self.assertEqual([r['result'] for r in hidden.requests[1]['replan']['results']], ['found', 'not_in_data'])
+        self.assertEqual(hidden.requests[1]['replan']['results'][0]['found'], 2)
+
+    def test_a_column_hidden_from_the_reader_is_told_as_a_world_without_that_column(self):
+        grade = {**CUSTOMER_ONE_KEY, 'properties': [{'column': '客户名称'}, {'column': '城市'}]}   # the world that never had the grade column
+        absent = {'steps': [{'purpose': '城市', 'query': "SELECT LIST c FROM (c:客户) WHERE c.城市 = '没有这个城市'"}, {'purpose': '数', 'query': 'SELECT count(c) FROM (c:客户) WHERE c IN (STEP 1)'}]}
+        second = {'steps': [{'purpose': '客户', 'query': 'SELECT count(c) FROM (c:客户)'}]}
+        out = []
+        for hidden in (True, False):
+            model = PlanModel(absent, second)
+            with self.service(gateway=model) as (base, _):
+                team = self.planted_team(base, types=(ORDER, CUSTOMER_ONE_KEY if hidden else grade, PRODUCT, TICKET))
+                if hidden:
+                    admin = team['admin']
+                    self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'customer', 'column': '客户等级', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+                self.assertEqual(self.ask(team['vera'], '没有这个城市的客户有多少？')[0], 200)
+                out.append(model)
+        self.assertEqual(out[0].requests[1]['replan'], out[1].requests[1]['replan'])
+        self.assertNotIn('客户等级', json.dumps(out[0].requests[1], ensure_ascii=False))
+
+    def test_a_type_hidden_from_the_reader_is_told_as_a_world_without_that_type(self):
+        absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        second = {'steps': [{'purpose': '产品', 'query': 'SELECT count(p) FROM (p:产品)'}]}
+        out = []
+        for hidden in (True, False):
+            model = PlanModel(absent, second)
+            with self.service(gateway=model) as (base, _):
+                team = self.planted_team(base, types=(ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET) if hidden else (ORDER, CUSTOMER_ONE_KEY, PRODUCT))
+                if hidden:
+                    admin = team['admin']
+                    self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+                self.assertEqual(self.ask(team['vera'], '买过马达类产品的客户有多少？')[0], 200)
+                out.append(model)
+        self.assertEqual(out[0].requests[1]['replan'], out[1].requests[1]['replan'])
+        self.assertNotIn('售后工单', json.dumps(out[0].requests[1]['replan'], ensure_ascii=False))
+
+
+class ToldTests(TestCase):
+    def test_closest_values_are_withheld_for_a_column_kept_from_the_model_on_any_type_the_step_walks(self):
+        sc = {'relations': {'order_product': {'content': {'from': 'order', 'to': 'product'}}}}
+        step = {'n': 1, 'query': {'start': 'order', 'via': ['order_product'], 'group_by': None, 'within': []}}
+        trace = [{'step': 1, 'written': 'SELECT ...', 'status': 'stopped'}]
+        stop = {'refusal': {'kind': 'not_in_data', 'anchors': [{'field': '品类', 'value': '马达', 'closest': ['电机']}]}}
+        kept = {'objtype:product': {'品类'}}
+        with mock.patch.object(ask_steps, 'hidden_values', lambda conn, type_element: kept.get(type_element, set())):
+            (told,) = ask_steps._told(None, sc, [step], trace, stop)
+        self.assertEqual(told['absent'], [{'field': '品类', 'value': '马达'}])
+
+
+class EdgeTests(StepsCase):
+    ABSENT = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+
+    def test_a_one_step_replan_that_applies_no_definition_the_question_names_leaves_the_stop_as_it_was(self):
+        question = '买过电机类产品的客户，有多少已取消的订单？'
+        first = {'steps': [{'purpose': '电机', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS},
+                           {'purpose': '订单', 'query': "SELECT count(o) FROM (o:订单)-[:订单属于客户]->(c:客户) WHERE o.状态码 = '已取消' AND c IN (STEP 2)"}]}
+        model = PlanModel(first, {'steps': [{'purpose': '订单', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'], question)[1]
+            self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
+            self.assertNotIn('replanned', body)
+
+    def test_a_gateway_error_on_the_replan_leaves_the_stop_and_no_slot_held(self):
+        class Broken(PlanModel):
+            def complete_json(self, **kw):
+                if len(self.requests) == 1:
+                    self.requests.append({})
+                    raise RecognitionError('gateway down')
+                return super().complete_json(**kw)
+        model = Broken(EMPTY_FIRST)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'])[1]
+            self.assertEqual((body['status'], len(model.requests)), ('stopped', 2), body)
+            self.assertNotIn('replanned', body)
+            again = self.ask(team['ann'])[1]   # the slot was given back: the next ask is not refused as busy
+            self.assertEqual(again['status'], 'stopped', again)
+
+    def test_the_models_words_keep_their_mark_after_a_replan(self):
+        model = PlanModel(self.ABSENT, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'], '买过马达类产品的客户有多少？')[1]
+            self.assertEqual(body['status'], 'answered', body)
+            self.assertIs(body['trace'][0]['quotes_model'], True)
+            self.assertIs(body['quotes_model'], True)   # the steps' lines quote what the model wrote: said so on the answer
+            self.assertNotIn('quotes_model', body['trace'][1])
+        again = {'steps': [{'purpose': '再试', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电动机'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS.replace('STEP 1', 'STEP 2')}]}
+        model = PlanModel(self.ABSENT, again)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'], '买过马达类产品的客户有多少？')[1]
+            self.assertEqual((body['status'], body['replanned']['after_step']), ('stopped', 1), body)
+            self.assertIs(body['quotes_model'], True)
+            self.assertEqual([s.get('quotes_model') for s in body['trace']], [True, True, None])
+
+    def test_a_stop_at_the_fifth_step_asks_for_no_replan(self):
+        five = {'steps': [*({'purpose': str(i), 'query': MOTOR} for i in range(4)), {'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}]}
+        model = PlanModel(five, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            body = self.ask(team['ann'], '马达类产品有哪些？')[1]
+            self.assertEqual((body['status'], len(model.requests), body['trace'][4]['status']), ('stopped', 1, 'stopped'), body)
+            self.assertNotIn('replanned', body)
+
+
+class ReplanThreadLeakTests(ThreadCase):
+    def test_a_viewer_of_a_shared_thread_is_told_nothing_of_the_authors_absent_value_or_closest_values(self):
+        absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(absent, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin = team['admin']
+            rule = {'type': 'product', 'rules': [{'column': '品类', 'value': '传动', 'user_ids': [self.user_id(admin, 'vera')]},
+                                                 {'column': '', 'value': '', 'user_ids': [self.user_id(admin, n) for n in ('ann', 'bob')]}]}   # the builders read every row
+            self.assertEqual(admin.post('/api/workspace/row-rules', rule)[0], 200)
+            status, body = self.start(team['ann'], '买过马达类产品的客户有多少？')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            status, seen = self.thread(team['vera'], body['thread']['id'])
+            (turn,) = seen['turns']
+            text = json.dumps({k: v for k, v in turn.items() if k != 'question'}, ensure_ascii=False)   # the question is the asker's own words, shared with the thread
+            for word in ('马达', 'not_in_data', 'closest', 'anchors', '传感器', '控制器'):
+                self.assertNotIn(word, text)
+            self.assertEqual(turn['shown'], 'again')
 
 
 class ReplanThreadTests(ThreadCase):
