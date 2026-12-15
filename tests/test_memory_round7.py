@@ -30,7 +30,7 @@ class UnseenNameTests(MemoryCase):
             model.memory[:] = [{'items': [{**PLAIN, 'about': 'case desk', 'text': f'Read {column} first.'}]}]
             thread2, _ = self.asked(ann, AMOUNT_QUESTION)
             made = self.propose(ann, thread2)
-            self.assertEqual(made['dropped'], [])   # nothing is dropped for a name the proposer cannot see
+            self.assertEqual((len(made['items']), made['dropped']), (1, []))   # nothing is dropped for a name the proposer cannot see, and the item is hers to read
 
 
 class ConfirmWordsTests(MemoryCase):

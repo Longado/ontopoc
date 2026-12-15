@@ -47,9 +47,8 @@ class WordsTests(MemoryCase):
             thread, _ = self.asked(vera, AMOUNT_QUESTION)
             (mine,) = self.propose(vera, thread)['items']
             for words in ('alpha beta gamma', 'alpha ticket gamma'):   # the same answer for a word that names a hidden type and one that names nothing: the edit is taken
-                status, body = vera.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(vera, mine), 'text': words})
-                self.assertEqual(status, 200, words)
-                mine = body
+                mine = self.ok(vera.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(vera, mine), 'text': words}))
+                self.assertEqual(self.ok(vera.get(f'{URL}/{mine["id"]}'))['text'], words)   # taken, and still hers to read: nothing vanishes over a name she cannot see
 
     def test_a_proposal_is_dropped_for_nothing_it_names(self):
         model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'Orders are reconciled with the ticket desk every Friday.'}]})
@@ -58,7 +57,7 @@ class WordsTests(MemoryCase):
             self.hide(team['admin'], 'ann', 'bob')
             thread, _ = self.asked(team['vera'], AMOUNT_QUESTION)
             made = self.propose(team['vera'], thread)
-            self.assertEqual(made['dropped'], [])   # as where no such type exists: nothing is dropped
+            self.assertEqual((len(made['items']), made['dropped']), (1, []))   # as where no such type exists: kept, and hers to read
 
 
 class AudienceIsVisibilityTests(MemoryCase):

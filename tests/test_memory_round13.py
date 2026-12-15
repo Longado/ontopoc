@@ -101,3 +101,31 @@ class SharedThreadTests(MemoryCase):
             self.assertEqual(body['code'], 'access_changed')
             self.assertEqual(len(model.proposals()), 0)
             self.assertEqual(len(self.propose(ann, thread)['items']), 1)   # ann's own, which nothing of bob's came before
+
+
+class LimitedWriterTests(MemoryCase):
+    def hide_ticket(self, admin):
+        self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+
+    def test_a_limited_writers_word_that_matches_a_hidden_name_keeps_the_item_visible_to_them_and_to_everyone_in_its_audience(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            self.hide_ticket(admin)
+            thread, answer = self.asked(vera, AMOUNT_QUESTION)
+            (mine,) = self.propose(vera, thread)['items']
+            edited = self.ok(vera.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(vera, mine), 'text': 'Look at the ticket desk for this.'}))   # she cannot see the type: the word is a word
+            for reader in (vera, ann, bob):   # she and the builders: it stays
+                shown = self.ok(reader.get(f'{URL}/{mine["id"]}'))
+                self.assertEqual(shown['text'], 'Look at the ticket desk for this.')
+                self.assertNotIn('needs_rewording', shown)
+            self.assertEqual(self.ok(vera.get(URL))['counts']['candidate'], 1)
+            status, body = bob.post(f'{URL}/decide', {'id': mine['id'], 'version': self.token(bob, edited), 'decision': 'confirm', 'against': self.against(answer)})
+            self.assertEqual((status, body.get('code')), (409, 'words'))   # a confirmer who sees the type is refused the words: and the item stays where it is
+            self.assertEqual(self.ok(vera.get(f'{URL}/{mine["id"]}'))['state'], 'candidate')
+            model.memory[:] = [{'items': [{**PLAIN, 'about': 'case desk', 'text': 'Ask the ticket team about it.'}]}]
+            thread2, _ = self.asked(vera, AMOUNT_QUESTION)
+            made = self.propose(vera, thread2)   # the model's words, written for her: the same
+            self.assertEqual((len(made['items']), made['dropped']), (1, []))
+            self.assertEqual(self.ok(vera.get(f'{URL}/{made["items"][0]["id"]}'))['state'], 'candidate')
