@@ -15,14 +15,18 @@ from tests.test_object_relations import table_csv
 
 class PromptLineTests(MemoryCase):
     def test_the_prompt_carries_only_a_notes_kind_and_words(self):
-        model = MemoryModel(CHAIN, {'items': [DESK]})
+        words = {'kind': 'knowledge', 'about': 'zzzaboutzzz', 'text': 'The desk counts a case once per order.'}
+        model = MemoryModel(CHAIN, {'items': [words]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
-            _, answer, (desk,) = self.one(team, model)
+            _, answer, (desk,) = self.one(team, model, reply=(words,))
             self.decide(team['bob'], desk, against=self.against(answer))
             prompt = self.prompt_of(model, team['ann'])
             block = prompt[prompt.index('-----BEGIN TEAM MEMORY-----'):prompt.index('-----END TEAM MEMORY-----')]
-            self.assertIn('- [knowledge] ' + DESK['text'], block)
+            lines = block.splitlines()
+            self.assertEqual(lines[0], '-----BEGIN TEAM MEMORY-----')
+            self.assertEqual(lines[2:], ['- [knowledge] The desk counts a case once per order.'])   # the notes, exactly: the topic is not in the prompt
+            self.assertNotIn('zzzaboutzzz', prompt)
             for leaked in ('Bob', 'against ' + self.against(answer)['dataset'], 'version ' + str(self.against(answer)['version']), 'confirmed by'):
                 self.assertNotIn(leaked, block)
 
@@ -87,6 +91,30 @@ class HiddenDocumentTests(MemoryCase):
             self.assertIn('TEAM MEMORY', self.prompt_of(model, bob, AMOUNT_QUESTION))
             shown = json.dumps(self.ok(bob.get(f'{URL}/{desk["id"]}')), ensure_ascii=False)
             self.assertIn(ticket_dataset[0], shown)   # whoever may open the dataset is told what it was confirmed against
+
+
+    def test_an_edit_and_a_re_confirmation_leave_no_trace_of_the_first_document_in_a_readers_log(self):
+        model = MemoryModel(AMOUNT, {'items': [{'kind': 'knowledge', 'about': 'order desk', 'text': 'The desk counts a case once per order.'}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, bob, vera = team['admin'], team['ann'], team['bob'], team['vera']
+            model.plan = CHAIN
+            _, wider = self.asked(ann)
+            model.plan = AMOUNT
+            thread, answer = self.asked(ann, AMOUNT_QUESTION)
+            (desk,) = self.propose(ann, thread)['items']
+            name = next(d for d in wider['datasets'] if '工单' in d)
+            confirmed = self.decide(bob, desk, against={'dataset': name, 'version': wider['datasets'][name]})
+            self.hide_ticket(admin, 'ann', 'bob')
+            edited = self.ok(ann.post(f'{URL}/edit', {'id': desk['id'], 'version': self.token(ann, confirmed), 'text': 'The desk counts a case once per order and day.'}))
+            self.decide(bob, edited, against=self.against(answer))   # now against a document every reader may open
+            for reader in (vera, bob):
+                shown = self.ok(reader.get(f'{URL}/{desk["id"]}'))
+                self.assertEqual([e['action'] for e in shown['log']], ['confirmed', 'edited', 'confirmed', 'proposed'])
+                self.assertNotIn('against', json.dumps(shown['log']))
+                self.assertNotIn(name, json.dumps(shown['log'], ensure_ascii=False))
+            audit = self.ok(admin.get(f'/api/workspace/audit?element=memory:{desk["id"]}'))['lines']
+            self.assertNotIn(name, json.dumps(audit, ensure_ascii=False))
 
 
 class LogAndConflictTests(MemoryCase):

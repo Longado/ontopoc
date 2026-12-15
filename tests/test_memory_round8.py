@@ -51,6 +51,8 @@ class SupersededTests(MemoryCase):
         one = memory_items._token_of(None, user, base_item)
         other = memory_items._token_of(None, user, {**base_item, 'confirmed_by': 'Eve', 'confirmed_at': 't2'})
         self.assertEqual(one, other)   # what is not shown of a superseded item moves nothing
+        confirmed = {**base_item, 'state': 'confirmed'}
+        self.assertNotEqual(memory_items._token_of(None, user, confirmed), memory_items._token_of(None, user, {**confirmed, 'confirmed_by': 'Eve', 'confirmed_at': 't2'}))   # while it is confirmed, who confirmed it moves it
 
 
 class LogHasNoStateTests(MemoryCase):
@@ -79,6 +81,33 @@ class LogHasNoStateTests(MemoryCase):
             for (after,) in conn.execute("SELECT after_json FROM log WHERE element_id LIKE 'memory:%'"):
                 self.assertNotIn('state', json.loads(after or '{}'))
             conn.close()
+
+
+class LogInTheFileTests(MemoryCase):
+    held_pair = OutcomeLineTests.held_pair
+
+    def test_the_rows_of_the_log_for_reject_keep_and_replace_hold_no_state_and_no_document(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, bob = team['ann'], team['bob']
+            first, held, answer = self.held_pair(team, model)
+            self.decide(bob, held, 'keep')
+            for text, how in (('The desk counts a case once per month.', 'reject'), ('The desk counts a case once per year.', 'replace')):
+                model.memory[:] = [{'items': [{**PLAIN, 'text': text}]}]
+                thread, _ = self.asked(ann, AMOUNT_QUESTION)
+                (item,) = self.propose(ann, thread)['items']
+                self.decide(bob, item, how, **({'against': self.against(answer)} if how == 'replace' else {}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            rows = conn.execute('SELECT action, before_json, after_json FROM memory_log').fetchall()
+            conn.close()
+            self.assertEqual({r[0] for r in rows}, {'proposed', 'held', 'rejected', 'confirmed', 'superseded'})
+            for action, before, after in rows:
+                for side in (before, after):
+                    self.assertNotIn('state', json.loads(side or '{}'), action)
+                    self.assertNotIn('against', json.loads(side or '{}'), action)
+                if action in ('rejected', 'confirmed', 'superseded'):
+                    self.assertEqual((before, after), (None, None), action)   # what was done, by whom, when: and nothing else
 
 
 class OneMomentTests(MemoryCase):
@@ -112,8 +141,14 @@ class SlugTests(MemoryCase):
             team = self.planted_team(base)
             ann = team['ann']
             self.ok(ann.post('/api/workspace/types', {**ORDER, 'english_name': 'order_two', 'name': '订单二'}))   # put forward: a viewer cannot see it
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # its id keeps the slug; its English name is another
+            content = json.loads(conn.execute("SELECT content_json FROM element_state WHERE element_id = 'objtype:order_two'").fetchone()[0])
+            content['english_name'] = 'second_orders'
+            conn.execute("UPDATE element_state SET content_json = ? WHERE element_id = 'objtype:order_two'", (json.dumps(content, ensure_ascii=False),))
+            conn.commit()
+            conn.close()
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (mine,) = self.propose(ann, thread)['items']
-            for words in ('See order_two first.', 'See ORDER-TWO first.', 'See Ｏｒｄｅｒ＿ｔｗｏ first.'):
+            for words in ('See order_two first.', 'See ORDER-TWO first.', 'See Ｏｒｄｅｒ＿ｔｗｏ first.', 'See Second Orders first.'):   # the slug in any spelling, and the other name
                 status, body = ann.post(f'{URL}/edit', {'id': mine['id'], 'version': self.token(ann, mine), 'text': words})
                 self.assertEqual((status, body.get('code')), (409, 'words'), words)

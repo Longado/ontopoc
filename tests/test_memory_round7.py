@@ -151,6 +151,9 @@ class GuestAndTokenTests(MemoryCase):
             status, body = test_access.Client(base).get('/api/workspace/audit', headers={'Authorization': f'Bearer {made["token"]}'})
             self.assertEqual(status, 200)
             self.assertEqual([x for x in body.get('lines', []) if str(x.get('element_id') or '').startswith('memory')], [])
+            status, body = test_access.Client(base).get('/api/workspace/audit?kind=memory_switched', headers={'Authorization': f'Bearer {made["token"]}'})
+            self.assertEqual(status, 200)
+            self.assertEqual(body.get('lines'), [])   # her switch is hers, not her token's
             self.assertTrue([x for x in self.ok(team['admin'].get('/api/workspace/audit?kind=memory_switched'))['lines']])
 
 

@@ -221,7 +221,7 @@ class ConflictAndLogTests(MemoryCase):
             log = self.ok(ann.get(f'{URL}/{desk["id"]}'))['log']
             self.assertEqual([(e['action'], e['who']) for e in log], [('edited', 'Bob'), ('confirmed', 'Bob'), ('proposed', 'Ann')])
             self.assertEqual((log[0]['before']['text'], log[0]['after']['text']), (DESK['text'], 'The order desk counts a ticket once per order and day.'))
-            self.assertEqual(log[1]['after']['against']['version'], self.against(answer)['version'])
+            self.assertEqual((log[1]['before'], log[1]['after']), (None, None))   # a line says who and when and what was done; the document is in the view of the item
             self.assertTrue(log[2]['after']['from_model'])
             self.assertTrue(log[0]['after']['from_model'])   # the topic is still the model's
             chained = [line for line in self.ok(team['admin'].get('/api/workspace/audit?element=memory:' + str(desk['id'])))['lines']]
