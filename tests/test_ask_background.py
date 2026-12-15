@@ -233,3 +233,26 @@ class BackgroundCareTests(BackgroundCase):
             self.until(ann, first)
             self.until(ann, second)
             self.assertEqual(self.background(ann)[0], 202)   # a finished run gives its place back
+
+
+class AdminTokenTests(BackgroundCase):
+    def test_an_admins_token_sees_only_its_own_owners_tasks_and_gets_404_for_anyone_elses(self):
+        from tests.test_access import Client
+        model = PlanModel(CHAIN)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann, admin = team['ann'], team['admin']
+            anns = self.background(ann)[1]['task']
+            self.until(ann, anns)
+            _, made = admin.post('/api/auth/tokens', {'label': 'agent'})
+            script = Client(base)
+            bearer = {'headers': {'Authorization': f'Bearer {made["token"]}'}, 'origin': None}
+            self.assertEqual(script.get(f'/api/workspace/ask/tasks/{anns}', **bearer)[0], 404)   # the same 404 a stranger gets
+            self.assertEqual([t for t in script.get('/api/workspace/tasks', **bearer)[1]['tasks'] if t['kind'] == 'ask'], [])
+            status, body = script.post('/api/workspace/ask', {'question': QUESTION, 'writes': 'steps', 'background': True}, **bearer)
+            self.assertEqual(status, 202, body)
+            mine = self.until(script, body['task']) if False else None
+            self.assertEqual(script.get(f'/api/workspace/ask/tasks/{body["task"]}', **bearer)[0], 200)   # its own owner's, as the owner's
+            listed = [t['id'] for t in script.get('/api/workspace/tasks', **bearer)[1]['tasks'] if t['kind'] == 'ask']
+            self.assertEqual(listed, [f'ask:{body["task"]}'])
+            self.assertEqual(self.task(admin, anns)[0], 200)   # signed in as the person, an admin still sees the owner, the state and the progress

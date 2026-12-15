@@ -1026,7 +1026,8 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                     out = phase(rest, None, review is not None)
                 else:
                     queue = new
-                    revisions.append({'after_step': after, 'kept': False, 'steps': [s['n'] for s in new], 'dropped': [s['n'] for s in rest], **_why(decision[2])})
+                    gone = [{'planned_n': s['n'], 'purpose': s['purpose'], 'written': s['written'], **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in rest]   # what it was written on, as a step not run
+                    revisions.append({'after_step': after, 'kept': False, 'steps': [s['n'] for s in new], 'dropped': gone, **_why(decision[2])})
             last, stop, rest = out
         return last, stop, queue
 
@@ -1060,8 +1061,9 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
             last, stop, tail = second
     trace += [{'step': s['n'], 'purpose': s['purpose'], 'written': s['written'], 'status': 'not_run', **({'replanned': True} if replanned else {}),
                **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in tail if s['n'] > trace[-1]['step']]   # a step not run names what it is written on, as one that ran does
-    definitions_all = list({d['id']: d for s in trace for d in s.get('definitions') or []}.values())
-    datasets_all = {k: v for s in trace for k, v in (s.get('datasets') or {}).items()}
+    named = [*trace, *(d for r in revisions for d in r.get('dropped') or [])]   # a step a look replaced names what it stood on too: the answer is withheld when any of it is
+    definitions_all = list({d['id']: d for s in named for d in s.get('definitions') or []}.values())
+    datasets_all = {k: v for s in named for k, v in (s.get('datasets') or {}).items()}
     steps = [{'name': tr('理解问题', 'Understand the question'), 'text': reasoning or tr('模型没有写理解', 'The model gave no reading of the question')}]
     for s in trace:
         steps.append({'name': tr(f'第 {s["step"]} 步', f'Step {s["step"]}'), 'text': _step_line(s), **({'failed': True} if s['status'] not in ('answered', 'no_data') else {}),
@@ -1074,10 +1076,10 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                                                                    f'Step {s["step"]} returned nothing, so the steps from step {first}{"" if first == end else f" to step {end}"} were planned again.')})
     mark = {**({'replanned': replanned} if replanned else {}), **({'revisions': revisions} if revisions else {}), **({'quotes_model': True} if any(e.get('quotes_model') for e in trace) else {})}
     if stop is not None:
-        return {**stop, **said, **mark, 'trace': trace, 'numbers': [], 'definitions': definitions_all, 'types': _all_types(sc, trace, []), 'datasets': datasets_all, 'steps': steps}
+        return {**stop, **said, **mark, 'trace': trace, 'numbers': [], 'definitions': definitions_all, 'types': _all_types(sc, named, []), 'datasets': datasets_all, 'steps': steps}
     final_text = trace[-1]['query_text']
     out = {k: v for k, v in last.items() if k not in ('steps', 'definitions', 'datasets')}
-    return {**out, **said, **mark, 'trace': trace, 'numbers': _numbers(trace[-1]['step'], final_text, last), 'definitions': definitions_all, 'types': _all_types(sc, trace, last.get('types', [])),
+    return {**out, **said, **mark, 'trace': trace, 'numbers': _numbers(trace[-1]['step'], final_text, last), 'definitions': definitions_all, 'types': _all_types(sc, named, last.get('types', [])),
             'datasets': datasets_all, 'steps': steps, **({'query_text': final_text} if final_text else {})}
 
 
