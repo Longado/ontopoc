@@ -17,6 +17,16 @@ from tests.test_memory_round3 import ONLY_WORDS
 PLAIN = {'kind': 'knowledge', 'about': 'order desk', 'text': 'The desk counts a case once per order.'}
 
 
+def written(out) -> tuple[int, int]:
+    """(rows of items, rows of their log) in the file: 0 where the tables were never made."""
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        have = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('memory_item', 'memory_log')")}
+        return tuple(conn.execute(f'SELECT COUNT(*) FROM {name}').fetchone()[0] if name in have else 0 for name in ('memory_item', 'memory_log'))
+    finally:
+        conn.close()
+
+
 class FoldedWordsTests(MemoryCase):
     def hide_ticket(self, admin):
         self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
@@ -82,6 +92,7 @@ class ProposeWriteTests(MemoryCase):
             model.during = during
             self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')
             self.assertEqual(self.ok(vera.get(URL))['counts']['candidate'], 0)
+            self.assertEqual(written(out), (0, 0))   # not a row of an item, not a line of its log
 
     def test_a_turn_under_other_rules_than_the_rules_now_refuses_the_thread_whichever_turn_it_is(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
@@ -95,6 +106,7 @@ class ProposeWriteTests(MemoryCase):
             self.ok(vera.post('/api/workspace/ask', {'question': 'Again, now?', 'thread': thread}))   # turn 2: under the rule, which matches the rules now
             self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')   # turn 1 does not
             self.assertEqual(len(model.proposals()), 0)
+            self.assertEqual(written(out), (0, 0))
 
 
 class HeldAndConflictTests(MemoryCase):
@@ -144,21 +156,35 @@ class GoneDocumentTests(MemoryCase):
                 self.assertEqual(team[who].get(f'{URL}/{desk["id"]}'), team[who].get(f'{URL}/9999'), who)
             self.assertNotIn('TEAM MEMORY', self.prompt_of(model, team['ann']))
 
-    def test_a_hidden_dataset_and_a_missing_one_are_refused_in_one_way(self):
+    def test_a_hidden_dataset_type_and_unconfirmed_type_and_a_missing_one_are_refused_in_one_way(self):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, bob = team['admin'], team['ann'], team['bob']
+            from tests.test_derived_properties import ORDER
             model.plan = CHAIN
             _, wider = self.asked(ann)
             model.plan = AMOUNT
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (desk,) = self.propose(ann, thread)['items']
+            self.ok(ann.post('/api/workspace/types', {**ORDER, 'english_name': 'order_two', 'name': '订单二'}))   # put forward, not confirmed
+            two = self.ok(ann.get('/api/workspace/types/order_two'))['version']
             ticket = next(d for d in wider['datasets'] if '工单' in d)
-            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann')]})[0], 200)
-            hidden = bob.post(f'{URL}/decide', {'id': desk['id'], 'version': self.token(bob, desk), 'decision': 'confirm', 'against': {'dataset': ticket, 'version': wider['datasets'][ticket]}})
-            missing = bob.post(f'{URL}/decide', {'id': desk['id'], 'version': self.token(bob, desk), 'decision': 'confirm', 'against': {'dataset': 'no_such_dataset', 'version': 1}})
-            self.assertEqual(hidden, missing)
+            ticket_type = self.ok(ann.get('/api/workspace/types/ticket'))['version']
+            for hidden in ('ticket', 'order_two'):   # kept from bob alone
+                self.assertEqual(admin.post('/api/workspace/permissions', {'type': hidden, 'visible_to': [self.user_id(admin, 'ann')]})[0], 200)
+            def refused(against):
+                return bob.post(f'{URL}/decide', {'id': desk['id'], 'version': self.token(bob, desk), 'decision': 'confirm', 'against': against})
+            hidden_dataset = refused({'dataset': ticket, 'version': wider['datasets'][ticket]})
+            missing_dataset = refused({'dataset': 'no_such_dataset', 'version': 1})
+            hidden_type = refused({'element': 'objtype:ticket', 'version': ticket_type})
+            unconfirmed_hidden = refused({'element': 'objtype:order_two', 'version': two})
+            missing_type = refused({'element': 'objtype:no_such_type', 'version': 1})
+            for found in (hidden_dataset, hidden_type, unconfirmed_hidden):
+                self.assertEqual((found[0], found[1].get('code')), (404, 'against'))
+            self.assertEqual(hidden_dataset, missing_dataset)
+            self.assertEqual(hidden_type[1], unconfirmed_hidden[1])
+            self.assertEqual(hidden_type, missing_type)
 
 
 class AuditAndGuestTests(MemoryCase):
@@ -219,6 +245,7 @@ class PromptAndViewTests(MemoryCase):
             (mine,) = self.propose(vera, thread)['items']
             self.assertEqual([i['id'] for i in self.ok(vera.get(URL))['items']], [mine['id']])
             self.assertNotIn('against_choices', mine)
+            self.assertNotIn('against_choices', self.ok(vera.get(f'{URL}/{mine["id"]}')))   # nor when she opens it
             self.assertTrue(mine['may_edit'] and mine['mine'])
             self.assertTrue(self.ok(bob.get(f'{URL}/{mine["id"]}'))['against_choices'])   # a builder is offered the datasets it read
 
