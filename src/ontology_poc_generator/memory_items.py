@@ -550,12 +550,10 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             _refuse('没有这个对话', 'There is no such thread', 404)
         rows = conn.execute('SELECT t.n, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n',
                             (thread,)).fetchall()
-        mine, others = [], []   # the numbers of the person's own turns they can still read, and of other people's turns they may read: nothing they cannot read counts
+        mine, preceded = [], []   # the numbers of the person's own turns they can still read, and of those that drew on another person's turn
         for n, uid, question, answer_json in rows:
             kept = json.loads(answer_json)
             if uid != _me(user):
-                if ask_threads._question_shown(conn, user, uid, kept, question):
-                    others.append(n)
                 continue
             carried, why = ask_steps.carry(conn, user, kept)
             if carried is None:
@@ -563,6 +561,8 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
                     raise MemoryRefused(why['reason'], 409, 'access_changed')
                 continue
             mine.append(n)
+            if kept.get('carried_turns') or (kept.get('carried_turns') is None and any(m < n for m, other, *_ in rows if other != _me(user))):   # it carried another person's turn when asked (whatever that turn's readability is now); a turn kept before that was recorded: any other person's turn before it
+                preceded.append(n)
             definitions = [d['id'] for d in kept.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str)]
             saved = {k: v for k, v in (kept.get('rules') or {}).items() if isinstance(k, str)}
             walked = wq.walked_types(conn, definitions)
@@ -575,7 +575,7 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             record['definitions'] += [{'id': d} for d in definitions]
             record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in kept.get('trace', []) if isinstance(s, dict)]
             record['datasets'].update({k: v for k, v in (kept.get('datasets') or {}).items() if isinstance(k, str) and isinstance(v, int)})
-    if mine and any(n < max(mine) for n in others):   # another person's readable answer came before one of the person's own readable ones, which may draw on it
+    if preceded:   # one of the person's own readable turns drew on another person's turn, as far as it was recorded
         raise MemoryRefused(tr('这个对话里有别人先答的回答，你后面的提问可能用到了它：请在自己的对话里提出', 'Another person\'s answer comes before yours in this thread, and yours may draw on it: propose from a thread of your own'), 409, 'access_changed')
     if not turns:
         _refuse('这个对话里没有你自己的、现在还能读的回答', 'This thread holds no answer of yours that you can still read', 409, 'nothing')

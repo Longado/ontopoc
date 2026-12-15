@@ -610,6 +610,8 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread)
     result = outside_mcp.attach(result, box.get('outside'))
     shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
+    if 'carried_turns' in box:   # a thread's ask: which other people's turns it carried into the prompt, for workspace_questions.ask to keep with it and not send back
+        result = {**result, '_carried_turns': box['carried_turns']}
     return {**result, 'follow_ups': shown} if shown else result
 
 
@@ -619,7 +621,8 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         catalog, definitions = wq._catalog_for_model(conn, sc, parts)
     if thread is not None:
         from ontology_poc_generator import ask_threads   # it reads this module
-        turns, dropped = ask_threads.earlier(conn, user, thread)
+        turns, dropped, others = ask_threads.carried_from_others(conn, user, thread)
+        box['carried_turns'] = others   # kept with the answer (workspace_questions.ask), never sent back: what memory reads to know which turns it drew on
     else:
         turns, dropped = earlier(conn, user, conversation)
     request = {'asked': question, 'ontology': catalog, **({'definitions': definitions} if definitions else {}), **({'earlier': turns} if turns else {})}
