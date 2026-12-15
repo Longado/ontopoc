@@ -54,8 +54,12 @@ class Judgement:
         return self.failure == 'request' and 'HTTP Error 402' in self.message
 
 
-def reads_images(gateway) -> bool:
-    """Whether the gateway's model reads images: a gateway that does not say reads none."""
+def reads_images(gateway, agent: str | None = None) -> bool:
+    """Whether the gateway's model reads images: a gateway that does not say reads none. `agent`: the place asking, whose chosen model (model_choice) is the
+    one that would get them: a gateway that names `images_for` answers for it."""
+    asked = getattr(gateway, 'images_for', None)
+    if agent is not None and asked is not None:
+        return asked(agent)
     return getattr(gateway, 'reads_images', False) is True
 
 
@@ -76,7 +80,7 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     the call went out with (of the images, their count)."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
-    if images and not reads_images(gateway):
+    if images and not reads_images(gateway, agent):
         raise ValueError('images for a model that reads none')
     asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning), ('images', len(images or ()))) if v}
     limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **{k: v for k, v in asked.items() if k != 'images'},
@@ -203,6 +207,25 @@ class LoggedGateway:
         name = self._choice.get(agent) if agent else None
         return name if name and name != self.model and any(m['name'] == name for m in self.models) else None
 
+    def entry(self, name: str | None) -> dict | None:
+        return next((m for m in self.models if m['name'] == name), None)
+
+    def images_for(self, agent: str) -> bool:
+        """Whether the model that would answer at this place reads images: the default as the service was told; a chosen one only when its entry says so."""
+        name = self.chosen(agent)
+        return reads_images(self._gateway) if name is None else (self.entry(name) or {}).get('images') is True
+
+    def prices_for(self, name: str | None) -> tuple[float | None, float | None]:
+        """The prices of the model that answered: the default's are the operator's (EIP_MODEL_PRICE_IN/OUT, else its own entry's); a chosen one's are its entry's
+        own, and none otherwise: never the default's."""
+        if name is None:
+            if self.price_in is not None and self.price_out is not None:
+                return self.price_in, self.price_out
+            own = self.entry(self.model) or {}
+            return own.get('price_in'), own.get('price_out')
+        own = self.entry(name) or {}
+        return own.get('price_in'), own.get('price_out')
+
     def set_choice(self, place: str, model: str | None) -> None:
         if model:
             self._choice[place] = model
@@ -216,19 +239,25 @@ class LoggedGateway:
         inner, name = self._gateway, self.chosen(getattr(_ASKED, 'agent', None))
         if name and hasattr(inner, 'with_model'):   # the same provider and key, another model name
             inner = inner.with_model(name)
+        else:
+            name = None
+        _ASKED.used = name   # the model name this call goes out under, for its cost (log_call)
         return inner.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
 
-    def cost(self, tokens_in: int | None, tokens_out: int | None) -> float | None:
-        """The estimate in the operator's currency, None without both prices or without the counts: nothing is guessed."""
-        if None in (self.price_in, self.price_out, tokens_in, tokens_out):
+    def cost(self, tokens_in: int | None, tokens_out: int | None, model: str | None = None) -> float | None:
+        """The estimate in the operator's currency at the prices of the model that answered (None: the default), None without both prices or without the counts:
+        nothing is guessed, and a chosen model with no price of its own is never costed at the default's."""
+        price_in, price_out = self.prices_for(model)
+        if None in (price_in, price_out, tokens_in, tokens_out):
             return None
-        return round((tokens_in * self.price_in + tokens_out * self.price_out) / 1_000_000, 6)
+        return round((tokens_in * price_in + tokens_out * price_out) / 1_000_000, 6)
 
     def log_call(self, record: dict) -> None:
         tokens_in, tokens_out = tokens_of(record.get('usage'))
         if isinstance(record.get('model'), str):
             record = {**record, 'model': record['model'][:MODEL_NAME_MAX]}
-        record = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': self.cost(tokens_in, tokens_out)}
+        record = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': self.cost(tokens_in, tokens_out, getattr(_ASKED, 'used', None))}
+        _ASKED.used = None
         line = json.dumps(record, ensure_ascii=False) + '\n'
         with self._lock:   # three builds run side by side; their lines must not interleave
             self._path.parent.mkdir(parents=True, exist_ok=True)

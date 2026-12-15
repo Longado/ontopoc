@@ -533,7 +533,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
     calls, replies, failed, model, settings, limits = Calls(), [], [], None, None, limits_for(gateway)
     figures = document_answers.figures_of(conn, doc['element_id'], data=True)   # read with the document, which this person may read
-    images, seen, sent = reads_images(gateway), [], []
+    images, seen, sent = reads_images(gateway, AGENT), [], []
     for n, batch in enumerate(batches):
         if failed and failed[-1].get('stop'):
             failed.append({'clauses': [c['label'] for c in batch], 'reason': tr('没有问：模型账户余额不足', 'Not asked: the model account is empty')})

@@ -1162,7 +1162,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     withheld = records_set is not None and bool({record_columns['observed'], record_columns['outcome']} & records_unsent)
     version = document_answers.version_number(conn, doc['element_id'], _content(doc).get('sha256'))
     figures = {f['id']: f for f in document_answers.figures_of(conn, doc['element_id'], data=True)}   # read with the document, which this person may read
-    images = reads_images(gateway)
+    images = reads_images(gateway, AGENT)
     base = {'document': {'name': _content(doc)['name'], 'version': version},
             'vocabulary': vocabulary_sent(dataset_records(conn, vocab_dataset) if vocab_dataset else [], unsent),
             'states': states_sent(_content(states_row)['values'] if states_row else None),
