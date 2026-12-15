@@ -418,6 +418,26 @@ class StoppedViewTests(ThreadCase):
                 self.assertEqual(ann.get(f'/api/workspace/ask/{body["id"]}')[1].get('status'), body['status'])
 
 
+class NotRunTests(StepsCase):
+    def test_a_type_only_a_step_that_did_not_run_names_is_kept_so_reopening_and_follow_ups_withhold_it(self):
+        first = {'steps': [{'purpose': '贵的', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '电机' AND p.单价 > 99999999"},
+                           {'purpose': '工单', 'query': 'SELECT count(t) FROM (t:售后工单)'}]}
+        model = PlanModel(first, 'not json', 'not json')   # the re-plan cannot be read: the stop stands, step 2 stays not run
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            body = self.ask(vera, '贵的电机和售后工单有多少？', conversation='c1')[1]
+            self.assertEqual([s['status'] for s in body['trace']], ['stopped', 'not_run'], body)
+            self.assertIn('ticket', [t['id'] for t in body['types']])   # the answer names what the not-run step is written on
+            self.assertIn('ticket', [d['id'].partition(':')[2] for d in body['definitions']])
+            self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
+            self.assertIn('withheld', vera.get(f'/api/workspace/ask/{body["id"]}')[1])
+            before = len(model.requests)
+            follow = self.ask(vera, '订单一共有多少？', conversation='c1')[1]
+            self.assertEqual([d['why'] for d in follow['carried']['dropped']], ['type_not_visible'])
+            self.assertNotIn('earlier', model.requests[before])
+
+
 class ReplanThreadLeakTests(ThreadCase):
     def test_a_viewer_of_a_shared_thread_is_told_nothing_of_the_authors_absent_value_or_closest_values(self):
         absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
