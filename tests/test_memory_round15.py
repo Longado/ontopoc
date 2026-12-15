@@ -94,20 +94,43 @@ class SharedThreadReadableTests(MemoryCase):
     def hide_ticket(self, admin):
         self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)
 
-    def test_another_persons_turn_the_proposer_cannot_read_does_not_change_the_answer(self):
+    def test_a_turn_that_carried_another_persons_turn_stays_refused_after_that_turn_is_hidden(self):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, ann, vera = team['admin'], team['ann'], team['vera']
             thread, _ = self.asked(vera, AMOUNT_QUESTION)   # vera's turn 1, public
             model.plan = CHAIN
-            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks about tickets.', 'thread': thread}))   # turn 2: reads the ticket type
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks about tickets.', 'thread': thread}))   # turn 2: reads the ticket type, which vera may read now
             model.plan = AMOUNT
-            self.ok(vera.post('/api/workspace/ask', {'question': 'Vera again.', 'thread': thread}))   # turn 3
-            self.propose(vera, thread, 409)   # control: while she can read ann's turn, it came before hers
+            self.ok(vera.post('/api/workspace/ask', {'question': 'Vera again.', 'thread': thread}))   # turn 3: asked while ann's turn was hers to read: it carried it
+            self.propose(vera, thread, 409)
             self.hide_ticket(admin)
-            made = self.propose(vera, thread)   # now ann's turn is not hers to read: as if it were not there
+            self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')   # decided on what was carried when she asked: hiding it afterwards lets nothing through
+            self.assertEqual(len(model.proposals()), 0)
+
+    def test_another_persons_turn_hidden_when_the_proposer_asked_was_not_carried_and_changes_nothing(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, ann, vera = team['admin'], team['ann'], team['vera']
+            thread, _ = self.asked(vera, AMOUNT_QUESTION)
+            self.hide_ticket(admin)   # before ann asks and before vera asks again
+            model.plan = CHAIN
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks about tickets.', 'thread': thread}))
+            model.plan = AMOUNT
+            self.ok(vera.post('/api/workspace/ask', {'question': 'Vera again.', 'thread': thread}))   # ann's turn was not hers to read: not carried
+            made = self.propose(vera, thread)
             self.assertEqual(len(made['items']), 1)
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # a turn made before the record of what it carried was kept: any other person's turn before it counts
+            for (question_id, answer_json) in conn.execute("SELECT id, answer_json FROM qa_question WHERE user_id = (SELECT id FROM user WHERE username = 'vera')").fetchall():
+                record = json.loads(answer_json)
+                record.pop('carried_turns', None)
+                conn.execute('UPDATE qa_question SET answer_json = ? WHERE id = ?', (json.dumps(record, ensure_ascii=False), question_id))
+            conn.commit()
+            conn.close()
+            self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')
+
 
     def test_the_proposers_own_turn_that_is_no_longer_hers_to_read_does_not_change_the_answer(self):
         model = MemoryModel(AMOUNT, {'items': [PLAIN]})
