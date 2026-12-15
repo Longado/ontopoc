@@ -13,6 +13,9 @@ from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION
 from tests.test_memory_items import URL, MemoryCase, MemoryModel
 from tests.test_memory_round13 import TICKET_WORDS
 from tests.test_memory_round5 import PLAIN
+from tests.test_ask_in_steps import PlanModel
+from tests.test_ask_threads import ThreadCase
+from tests.test_replan import EMPTY_FIRST, SECOND
 
 
 def lia_cannot_see_tickets():
@@ -347,3 +350,23 @@ class AuditSharesOneMemoTests(MemoryCase):
             conn.close()
             self.assertGreaterEqual(len([e for e in decided if e.startswith('memory:')]), 3)
             self.assertEqual(len(built), 1)
+
+
+class ReplannedTurnSourceTests(ThreadCase):
+    def test_the_source_of_a_replanned_turn_holds_the_text_of_the_steps_it_was_built_from_and_none_of_the_replaced_ones(self):
+        from ontology_poc_generator import accounts
+        model = PlanModel(EMPTY_FIRST, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            status, body = self.start(team['ann'], '买过电机类产品的客户有多少？')
+            self.assertEqual((status, body['status']), (200, 'answered'), body)
+            conn = open_workspace(out / 'workspace.sqlite')
+            ann = accounts.get_user(conn, self.user_id(team['admin'], 'ann'))
+            kept = json.loads(conn.execute('SELECT answer_json FROM qa_question WHERE id = ?', (body['id'],)).fetchone()[0])
+            replaced = [s['written'] for s in kept['trace'] if not s.get('replanned') and s.get('written')]
+            self.assertTrue(replaced)   # the step that found nothing was written on something
+            _, source = memory_items._source(conn, ann, body['thread']['id'])
+            conn.close()
+            held = [s['written'] for s in source['record']['trace'] if s.get('written')]
+            self.assertTrue(held)
+            self.assertFalse(set(held) & set(replaced), (held, replaced))
