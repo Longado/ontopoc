@@ -26,6 +26,8 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS ask_task (
     started_at TEXT NOT NULL, ended_at TEXT, question_id INTEGER, error TEXT, access_json TEXT NOT NULL)'''
 RUNNING: set[int] = set()   # the tasks this process is running now: read and changed only under _LOCK
 _LOCK = threading.Lock()   # the count of a person's runs and the new run's place are one step
+_FLIGHT = threading.Condition()   # how many runs have a place and have not yet landed (their thread is done, its connections closed): idle() waits for none
+_FLYING = [0]
 RUN_LIMIT = 2   # runs one person may have going at once
 TITLE_LIMIT = 200
 
@@ -81,6 +83,8 @@ def begin(conn, user: dict | None, question, sc: dict | None = None) -> int:
             task = conn.execute('INSERT INTO ask_task(user_id, who, question, phase, started_at, access_json) VALUES (?, ?, ?, ?, ?, ?)',
                                 (_who(user), (user or {}).get('display_name'), question, 'running', _now(), json.dumps(access, ensure_ascii=False))).lastrowid
         RUNNING.add(task)
+    with _FLIGHT:
+        _FLYING[0] += 1
     return task
 
 
@@ -90,6 +94,20 @@ def cancel(conn, task: int) -> None:
         RUNNING.discard(task)
     with transaction(conn):
         conn.execute('DELETE FROM ask_task WHERE id = ?', (task,))
+    landed()
+
+
+def landed() -> None:
+    """The thread of a run is done and has closed what it opened."""
+    with _FLIGHT:
+        _FLYING[0] -= 1
+        _FLIGHT.notify_all()
+
+
+def idle(timeout: float = 60) -> bool:
+    """Waits until every run that took a place has landed (tests: a service's folder is removed only when nothing still writes in it). True when none is left."""
+    with _FLIGHT:
+        return _FLIGHT.wait_for(lambda: _FLYING[0] <= 0, timeout)
 
 
 def progress(conn, task: int, done: int, current: int | None) -> None:

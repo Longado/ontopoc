@@ -2,6 +2,7 @@
 now running) is on the task and on the Tasks page; when it ends the asker gets a notice; the finished answer opens like any other. Access is read when the run
 starts and again when it ends: a reader whose rows or columns changed meanwhile is not shown what was worked out under the old access (reopening withholds it, the
 notice says so). Recorded replies only: no real model."""
+import contextlib
 import json
 import sqlite3
 import threading
@@ -29,6 +30,23 @@ class GatedModel(PlanModel):
 
 
 class BackgroundCase(StepsCase):
+    def quiet(self, *models):
+        """Lets go of what is held and waits for every run to land, before the service's folder is removed under it."""
+        for model in models:
+            if hasattr(model, 'release'):
+                model.release.set()
+        self.assertTrue(ask_tasks.idle(60))
+
+    @contextlib.contextmanager
+    def service(self, *args, **kwargs):
+        """The service as before; leaving it lets go of what the model holds and waits for every run to land first."""
+        model = kwargs.get('gateway')
+        with super().service(*args, **kwargs) as got:
+            try:
+                yield got
+            finally:
+                self.quiet(model)
+
     def background(self, client, question=QUESTION, **more):
         return client.post('/api/workspace/ask', {'question': question, 'writes': 'steps', 'background': True, 'review': 'steps', **more})
 
@@ -143,6 +161,7 @@ class TaskRecordTests(StepsCase):
         self.assertEqual(ask_tasks.status(conn, user, task)['state'], 'interrupted')
         self.assertEqual([t['state'] for t in ask_tasks.task_rows(conn, user)], ['interrupted'])
         self.assertEqual(ask_tasks.task_rows(conn, {'id': 8, 'role': 'builder'}), [])
+        ask_tasks.landed()   # nothing flies
 
 
 class HoldModel(PlanModel):
@@ -288,8 +307,10 @@ class RaceTests(BackgroundCase):
                 t.join()
             self.assertEqual(sorted(r for r in results if r == 429), [429] * 6)
             self.assertEqual(len([r for r in results if r != 429]), 2)
+            conn = open_workspace(path)
             for task in [r for r in results if r != 429]:
-                ask_tasks.RUNNING.discard(task)
+                ask_tasks.cancel(conn, task)
+            conn.close()
 
     def test_three_asks_that_arrive_together_give_two_runs_and_a_429_that_charged_nothing(self):
         model = HoldModel()

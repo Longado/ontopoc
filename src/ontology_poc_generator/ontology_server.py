@@ -2756,6 +2756,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             finally:
                 conn.close()
                 progress_conn.close()
+                ask_tasks.landed()
 
         def thread_delete_post(self):
             """POST /api/workspace/ask/threads/delete {id}: a shared thread deleted by the person who started it or an admin (ask_threads.delete)."""
