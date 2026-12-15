@@ -341,6 +341,30 @@ class EdgeTests(StepsCase):
             self.assertEqual([s['status'] for s in body['trace']], ['stopped', 'not_run'])
 
 
+    def test_a_column_kept_on_another_type_of_the_same_dataset_sends_no_closest_values(self):
+        twin = {**PRODUCT, 'english_name': 'product_again', 'name': '产品又一型'}   # a second type on the product table
+        absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
+        model = PlanModel(absent, SECOND)
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, types=(ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET, twin))
+            self.assertEqual(team['ann'].post('/api/workspace/types/privacy', {'id': 'product_again', 'column': '品类', 'hide_values': True})[0], 200)
+            self.ask(team['ann'], '买过马达类产品的客户有多少？')
+            self.assertEqual(model.requests[1]['replan']['results'][0]['absent'], [{'field': '品类', 'value': '马达'}])   # the catalog keeps that column's values from the model, on both types
+
+    def test_a_follow_up_sends_no_amount_of_a_column_kept_on_another_type_of_the_same_dataset(self):
+        twin = {'english_name': 'order_again', 'name': '订单又一型', 'dataset': '订单', 'key': ['订单号'], 'properties': [{'column': '金额'}]}
+        one = {'reasoning': '一张订单的金额', 'steps': [{'purpose': '金额', 'query': "SELECT sum(o.金额) FROM (o:订单) WHERE o.订单号 = 'DD20260001'"}]}
+        model = PlanModel(one, {'reasoning': '电机', 'steps': [{'purpose': '电机', 'query': MOTOR}]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base, types=(ORDER, CUSTOMER_ONE_KEY, PRODUCT, TICKET, twin))
+            ann = team['ann']
+            self.assertEqual(ann.post('/api/workspace/types/privacy', {'id': 'order_again', 'column': '金额', 'hide_values': True})[0], 200)
+            body = self.ask(ann, '订单 DD20260001 的金额是多少？', conversation='c1')[1]
+            self.assertEqual((body['status'], body['answer']['measure']['value']), ('answered', 2520), body)
+            self.ask(ann, '那电机呢？', conversation='c1')
+            self.assertNotIn('2520', json.dumps(model.requests[1]['earlier'], ensure_ascii=False))
+
+
 class ReplanThreadLeakTests(ThreadCase):
     def test_a_viewer_of_a_shared_thread_is_told_nothing_of_the_authors_absent_value_or_closest_values(self):
         absent = {'steps': [{'purpose': '马达', 'query': "SELECT LIST p FROM (p:产品) WHERE p.品类 = '马达'"}, {'purpose': '客户', 'query': MOTOR_CUSTOMERS}]}
