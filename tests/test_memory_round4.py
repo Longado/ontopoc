@@ -157,15 +157,29 @@ class ScopeCompareTests(MemoryCase):
             self.assertEqual(self.propose(vera, thread3, 409)['code'], 'access_changed')
             self.assertEqual(len(model.proposals()), 0)
 
-    def test_one_turn_of_several_made_under_other_rules_refuses_the_whole_thread(self):
+    def test_an_earlier_turn_under_other_rules_than_now_refuses_the_thread_though_the_later_one_matches(self):
         model = MemoryModel(CHAIN, {'items': [DESK]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, vera = team['admin'], team['vera']
-            thread, _ = self.asked(vera)
-            self.ok(vera.post('/api/workspace/ask', {'question': 'And again?', 'thread': thread}))
+            thread, _ = self.asked(vera)   # turn 1: no rule
             self.rule(admin, 'vera', '宁波')
+            self.ok(vera.post('/api/workspace/ask', {'question': 'And again?', 'thread': thread}))   # turn 2: under the rule, which is the rule now
             self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')
+            self.assertEqual(len(model.proposals()), 0)
+
+    def test_a_later_turn_under_other_rules_than_now_refuses_the_thread_though_the_first_matches(self):
+        model = MemoryModel(CHAIN, {'items': [DESK]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            admin, vera = team['admin'], team['vera']
+            self.rule(admin, 'vera', '宁波')
+            thread, _ = self.asked(vera)   # turn 1: under the first rule
+            self.rule(admin, 'vera', '苏州')
+            self.ok(vera.post('/api/workspace/ask', {'question': 'And again?', 'thread': thread}))   # turn 2: under another
+            self.rule(admin, 'vera', '宁波')   # the first again: turn 1 matches now, turn 2 does not
+            self.assertEqual(self.propose(vera, thread, 409)['code'], 'access_changed')
+            self.assertEqual(len(model.proposals()), 0)
 
 
 class GateTests(MemoryCase):

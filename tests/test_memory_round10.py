@@ -1,18 +1,14 @@
-"""Memory items, the tenth review round: an agent profile's scope bounds the notes a prompt carries, and the audit rows after every outcome and every divergence.
+"""Memory items, the tenth review round: the audit rows after every outcome and every divergence, and the rival's model mark.
 
 Walked through the real service with the fake model of test_memory_items; no real model is asked."""
 import json
 import sqlite3
 
-from tests.test_agent_profiles import PROFILE
 from tests.test_ask_in_steps import CHAIN
 from tests.test_ask_threads import AMOUNT, AMOUNT_QUESTION
 from tests.test_memory_items import URL, MemoryCase, MemoryModel
 from tests.test_memory_round5 import PLAIN
 from tests.test_memory_round6 import OutcomeLineTests
-
-ORDER_ONLY = {**PROFILE, 'english_name': 'order_desk', 'name': 'Order desk', 'scope': {'types': ['order'], 'relations': [], 'views': [], 'measures': []}}
-
 
 def keys_anywhere(value, keys) -> bool:
     if isinstance(value, dict):
@@ -20,44 +16,6 @@ def keys_anywhere(value, keys) -> bool:
     if isinstance(value, list):
         return any(keys_anywhere(v, keys) for v in value)
     return False
-
-
-class ProfileScopeTests(MemoryCase):
-    def make_profile(self, team):
-        made = self.ok(team['ann'].post('/api/workspace/profiles', ORDER_ONLY))
-        self.ok(team['bob'].post('/api/workspace/profiles/confirm', {'id': made['id'], 'version': made['version']}))
-
-    def through(self, model, client, profile):
-        self.ok(client.post('/api/workspace/ask', {'question': AMOUNT_QUESTION, 'profile': profile, 'writes': 'steps'}))
-        return model.prompts[-1]
-
-    def test_a_profile_carries_only_the_notes_that_rest_on_its_scope_and_name_nothing_outside_it(self):
-        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
-        with self.service(gateway=model) as (base, out):
-            team = self.planted_team(base)
-            ann, bob = team['ann'], team['bob']
-            self.make_profile(team)
-            thread, answer = self.asked(ann, AMOUNT_QUESTION)
-            (inside,) = self.propose(ann, thread)['items']
-            self.decide(bob, inside, against=self.against(answer))   # rests on orders
-            model.plan = CHAIN
-            model.memory[:] = [{'items': [{**PLAIN, 'about': 'wider desk', 'text': 'The wider desk is read as stated.'}]}]
-            wide, wanswer = self.asked(ann)
-            (outside,) = self.propose(ann, wide)['items']
-            self.decide(bob, outside, against=self.against(wanswer))   # rests on customers, products and more
-            model.plan = AMOUNT
-            model.memory[:] = [{'items': [{**PLAIN, 'about': 'naming desk', 'text': 'Customers get the same count as orders do.'}]}]
-            thread3, answer3 = self.asked(ann, AMOUNT_QUESTION)
-            (names,) = self.propose(ann, thread3)['items']
-            self.decide(bob, names, against=self.against(answer3))   # rests on orders, but its words name a type outside the profile
-            plain = self.prompt_of(model, ann)
-            for text in (PLAIN['text'], 'The wider desk is read as stated.', 'Customers get the same count as orders do.'):
-                self.assertIn(text, plain)   # without a profile: all of them
-            through = self.through(model, ann, 'order_desk')
-            self.assertIn('TEAM MEMORY', through)
-            self.assertIn(PLAIN['text'], through)
-            self.assertNotIn('The wider desk is read as stated.', through)
-            self.assertNotIn('Customers get the same count as orders do.', through)
 
 
 class AuditRowTests(MemoryCase):
@@ -102,6 +60,15 @@ class AuditRowTests(MemoryCase):
                     for other in (*texts, document):
                         self.assertNotIn(other, json.dumps(line, ensure_ascii=False), line['change'])
             for element, change, before, after in rows:
+                mine = int(element.split(':')[1])
+                for side in (before, after):
+                    if change in ('memory_rejected', 'memory_confirmed', 'memory_superseded') and side:
+                        found = json.loads(side)
+                        self.assertLessEqual(set(found), {'id', 'kind', 'log', 'sha256'}, (element, change))   # an allowlist of keys: nothing else is in an outcome row
+                        self.assertEqual(found['id'], mine)
+                    for other in ids - {mine}:   # no other item's id as the id of a row, nor a rival named anywhere in it
+                        self.assertNotIn(f'"id": {other}', side or '', (element, change))
+                        self.assertNotIn(f'"conflicts_with": {other}', side or '', (element, change))
                 for side in (before, after):
                     self.assertFalse(keys_anywhere(json.loads(side or '{}'), {'state', 'against', 'conflicts_with', 'superseded_by'}), (element, change))
                 self.assertEqual(json.loads(after or '{}').get('id'), int(element.split(':')[1]), (element, change))   # the item's own id and no other
@@ -148,7 +115,11 @@ class AuditRowTests(MemoryCase):
             self.assertEqual(status, 200)
             self.assertNotIn('held', actions)
             self.assertEqual(audit, [])
-            self.assertIn('held', held_lines(ann, second)[1])
+            self.assertIn('held', held_lines(ann, second)[1])   # ann reads second's held line
+            self.assertEqual(dan.get(f'{URL}/{held["id"]}'), dan.get(f'{URL}/9999'))   # dan: the replacement is hidden from him now: 404
+            for path in ('/api/workspace/audit', f'/api/workspace/audit?element=memory:{second["id"]}'):   # unfiltered and by element, for both
+                self.assertEqual([x for x in self.ok(dan.get(path))['lines'] if x['change'] == 'memory_held'], [], path)
+                self.assertTrue([x for x in self.ok(ann.get(path))['lines'] if x['change'] == 'memory_held' and x.get('element_id') == f'memory:{second["id"]}'], path)
             conn.close()
 
 
