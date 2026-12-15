@@ -593,6 +593,10 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     functions = function_asks.offered(conn, user, profile, _unsayable(conn, sc) if profile is not None and profile['content'].get('functions') else frozenset())
     if functions:   # the published functions it grants and this asker may use now, after everything else the prompt has
         system, version = system + function_asks.prompt_block(functions), f'{version}+{function_asks.PROMPT_VERSION}'
+    from ontology_poc_generator import memory_items   # confirmed memory items this asker may read, when their switch is on: a block of its own after the rest
+    remembered = memory_items.prompt_block(conn, user)
+    if remembered:
+        system, version = system + remembered, f'{version}+{memory_items.PROMPT_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     known = {v['name'] for v in parts['views'] if v['definition'] is not None}

@@ -38,7 +38,7 @@ ENABLED = _MODE in ('1', 'collect')   # collect: note leaks in LEAKS without rai
 # model's, or quote the model: the page and the agent are told. A label clears only those keys, never the rest of the dict.
 LABELS = {
     'reason_from_model': r'reason|steps\[\d+\]\.text',
-    'from_model': r'reason|text|ask|facts\[\d+\]|steps\[\d+\]\.text',
+    'from_model': r'reason|text|about|ask|facts\[\d+\]|steps\[\d+\]\.text',
     'quotes_model': r'reason|said|action|text|steps\[\d+\]\.text',
     # cases the case drafter wrote (a dataset version whose origin is case_drafter:...): a case check run or a change reach over them, or the dataset itself
     'drafted_by_model': r'(verdicts|affected|unsure)\[\d+\]\.purpose|preview\.rows\[\d+\]\[\d+\]|columns\[\d+\]\.values.*|file(\[\d+\]\[\d+\]|\..+)|drafter_cells\..+',
