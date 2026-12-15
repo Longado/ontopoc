@@ -255,3 +255,55 @@ class OwnTurnsCarriedTests(MemoryCase):
             (plain,) = self.propose(ann, clean)['items']
             plain = self.decide(bob, plain, against=self.against(answer))
             self.assertEqual([i['id'] for i in self.ok(vera.get(URL))['items']], [plain['id']])   # the control: the same reader is given a note that read orders only
+
+
+class LegacyOwnFallbackTests(MemoryCase):
+    def test_a_turn_with_no_record_counts_every_earlier_own_turn_of_the_thread_as_carried(self):
+        model = MemoryModel(CHAIN, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            thread, first = self.asked(ann, AMOUNT_QUESTION)   # turn 1 reads tickets
+            model.plan = AMOUNT
+            for n in range(2, 8):
+                self.ok(ann.post('/api/workspace/ask', {'question': f'Ann asks {n}.', 'thread': thread}))
+            conn = sqlite3.connect(out / 'workspace.sqlite')   # every turn kept before the record of what it carried was made
+            for (question_id, answer_json) in conn.execute('SELECT id, answer_json FROM qa_question').fetchall():
+                record = json.loads(answer_json)
+                record.pop('carried_own', None)
+                conn.execute('UPDATE qa_question SET answer_json = ? WHERE id = ?', (json.dumps(record, ensure_ascii=False), question_id))
+            conn.commit()
+            self.ok(ann.post('/api/workspace/ask', {'question': 'Ann asks 8.', 'thread': thread}))   # turn 8 carries turns 5 to 7, which carry back to turn 1 with no limit
+            first_id = conn.execute('SELECT id FROM qa_question WHERE question = ?', (AMOUNT_QUESTION,)).fetchone()[0]
+            carried = json.loads(conn.execute("SELECT answer_json FROM qa_question WHERE question = 'Ann asks 8.'").fetchone()[0])['carried_own']
+            conn.close()
+            self.assertIn(first_id, carried)
+
+
+class NamedKnownNeverNullTests(MemoryCase):
+    def test_the_column_is_never_null_and_an_edit_leaves_a_list(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            thread, _ = self.asked(ann, AMOUNT_QUESTION)
+            (item,) = self.propose(ann, thread)['items']
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            column = [c for c in conn.execute('PRAGMA table_info(memory_item)') if c[1] == 'named_known_json'][0]
+            self.assertEqual((column[3], column[4]), (1, "'[]'"))   # not null, defaults to an empty list
+            self.ok(ann.post(f'{URL}/edit', {'id': item['id'], 'version': self.token(ann, item), 'text': 'Reconcile the order amount each month.'}))
+            self.assertIsInstance(json.loads(conn.execute('SELECT named_known_json FROM memory_item WHERE id = ?', (item['id'],)).fetchone()[0]), list)
+            conn.close()
+
+    def test_an_edit_that_would_leave_the_item_hidden_from_its_editor_is_refused_and_says_nothing_of_rewording(self):
+        model = MemoryModel(AMOUNT, {'items': [PLAIN]})
+        with self.service(gateway=model) as (base, out):
+            team = self.planted_team(base)
+            ann = team['ann']
+            thread, _ = self.asked(ann, AMOUNT_QUESTION)
+            (item,) = self.propose(ann, thread)['items']
+            with mock.patch.object(memory_items, '_needs_rewording', lambda conn, i: 'each month' in i['text']):   # as if the words now named what some reader may not see
+                status, body = ann.post(f'{URL}/edit', {'id': item['id'], 'version': self.token(ann, item), 'text': 'Reconcile the order amount each month.'})
+            self.assertEqual(status, 409)
+            self.assertNotIn('needs_rewording', json.dumps(body))
+            self.assertEqual(self.ok(ann.get(f'{URL}/{item["id"]}'))['text'], item['text'])   # nothing was written

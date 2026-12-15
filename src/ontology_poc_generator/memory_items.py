@@ -59,7 +59,7 @@ SCHEMA = (
     'id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, about TEXT NOT NULL, text TEXT NOT NULL, by_model INTEGER NOT NULL, about_by_model INTEGER NOT NULL DEFAULT 1,'
     "state TEXT NOT NULL CHECK (state IN ('candidate', 'confirmed', 'conflict', 'rejected', 'superseded')), version INTEGER NOT NULL, "
     'proposer_id INTEGER, proposer TEXT, proposed_at TEXT NOT NULL, editors_json TEXT NOT NULL, source_json TEXT NOT NULL, '
-    'confirmed_by TEXT, confirmed_by_id INTEGER, confirmed_at TEXT, against_json TEXT, conflicts_with INTEGER, updated_at TEXT NOT NULL, named_known_json TEXT)',
+    'confirmed_by TEXT, confirmed_by_id INTEGER, confirmed_at TEXT, against_json TEXT, conflicts_with INTEGER, updated_at TEXT NOT NULL, named_known_json TEXT NOT NULL DEFAULT \'[]\')',
     'CREATE TABLE IF NOT EXISTS memory_log ('
     'id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at TEXT NOT NULL, by_name TEXT NOT NULL, by_id INTEGER, action TEXT NOT NULL, '
     'version INTEGER NOT NULL, before_json TEXT, after_json TEXT)',
@@ -182,7 +182,7 @@ def _row(raw) -> dict:
     row['editors'] = json.loads(row.pop('editors_json'))
     row['source'] = json.loads(row.pop('source_json'))
     row['against'] = json.loads(row.pop('against_json')) if row['against_json'] else None
-    row['named_known'] = json.loads(row.pop('named_known_json')) if row['named_known_json'] is not None else None   # the names its words mention that its writer could see: None for a row made before this was kept
+    row['named_known'] = json.loads(row.pop('named_known_json') or '[]')   # the names its words mention that its writer could see: always a list
     return row
 
 
@@ -276,7 +276,7 @@ def _member(conn, user: dict | None, item: dict, against: dict | None = None) ->
     if not _needs_rewording(conn, item):
         return True
     known = item.get('named_known')   # it needs rewording: an admin is given it only if they themselves may see every name in it (an admin may be limited like anyone)
-    return user.get('role') == 'admin' and not _unseen_names(conn, f'{item["text"]} {item["about"]}', [user], only=None if known is None else set(known))
+    return user.get('role') == 'admin' and not _unseen_names(conn, f'{item["text"]} {item["about"]}', [user], only=set(known))
 
 
 def _shown_to(conn, user: dict | None, item: dict) -> bool:
@@ -454,8 +454,8 @@ def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tu
     if side is None:
         return None, True
     side = dict(side)
-    named = side.pop('named', None)
-    if user is not None and ('text' in side or 'about' in side) and _unseen_names(conn, f'{side.get("text", "")} {side.get("about", "")}', [user], only=None if named is None else set(named)):   # words naming, as their writer could see, what this reader may not
+    named = side.pop('named', [])
+    if user is not None and ('text' in side or 'about' in side) and _unseen_names(conn, f'{side.get("text", "")} {side.get("about", "")}', [user], only=set(named)):   # words naming, as their writer could see, what this reader may not
         return None, False
     if isinstance(side.get('against'), dict) and _document_unseen(conn, user, side['against']):
         return None, False
@@ -526,7 +526,7 @@ def _log(conn, user: dict | None, item: dict, action: str, before: dict | None, 
 
 
 def _snapshot(item: dict) -> dict:
-    return {**_words(item), 'kind': item['kind'], **({'named': item['named_known']} if item.get('named_known') is not None else {})}
+    return {**_words(item), 'kind': item['kind'], 'named': item['named_known']}
 
 
 # --- proposing (5.1) ---------------------------------------------------------------------------------------------------------------------------------------
@@ -824,11 +824,11 @@ def _needs_rewording(conn, item: dict) -> bool:
     or a person joined who may not). Such an item is shown to no one but admins, who are told, and goes into no prompt."""
     memo = _fresh(conn)
     known = item.get('named_known')
-    key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True), None if known is None else tuple(known))
+    key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True), tuple(known))
     if key not in memo:
         memo[key] = False   # the audience is counted without this test: no loop
         audience = [p for p in _people(conn) if _member_base(conn, p, item)]
-        memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience, only=None if known is None else set(known))   # only the names its writer could see
+        memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience, only=set(known))   # only the names its writer could see
     return memo[key]
 
 
@@ -861,9 +861,11 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
         conn.execute("UPDATE memory_item SET text = ?, about = ?, kind = ?, by_model = ?, about_by_model = ?, state = 'candidate', version = version + 1, editors_json = ?, "
                      'confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, against_json = NULL, conflicts_with = NULL, updated_at = ?, named_known_json = ? WHERE id = ?',
                      (text, about, kind, 0 if text != item['text'] else item['by_model'], 0 if about != item['about'] else item['about_by_model'], json.dumps(editors), _now(),
-                      None if item['named_known'] is None else json.dumps(sorted({*(n for n in item['named_known'] if n in _squash(f'{text} {about}')), *_known_names(conn, user, f'{text} {about}')})), item['id']))   # what it was written with and is still in the words, and what the editor sees
+                      json.dumps(sorted({*(n for n in item['named_known'] if n in _squash(f'{text} {about}')), *_known_names(conn, user, f'{text} {about}')})), item['id']))   # what it was written with and is still in the words, and what the editor sees
         after = _item(conn, item['id'])
         _log(conn, user, after, 'edited', _snapshot(item), _snapshot(after))
+        if not _shown_to(conn, user, after):   # the words now put it out of the editor's own sight (a name some reader may not see): nothing is written, and nothing is said of why
+            _refuse('这些字提到了会读到这条笔记的一些人看不到的内容，换个说法', 'These words name something some of the people who would be given this note cannot see: word it otherwise', 409, 'words')
         return view(conn, user, after)   # read in the write
     return _writing(conn, write_edit)
 
@@ -948,9 +950,9 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
             for old in rivals:
                 conn.execute("UPDATE memory_item SET state = 'superseded', version = version + 1, updated_at = ? WHERE id = ?", (stamp, old['id']))
                 _log(conn, user, _item(conn, old['id']), 'superseded', None, None)   # no rival named: the line reads the same to anyone who sees only this item
-        known = None if item['named_known'] is None else sorted({*item['named_known'], *_known_names(conn, user, f'{item["text"]} {item["about"]}')})   # what the confirmer saw as well
+        known = sorted({*item['named_known'], *_known_names(conn, user, f'{item["text"]} {item["about"]}')})   # what the confirmer saw as well
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ?, "
-                     'named_known_json = ? WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, None if known is None else json.dumps(known), item['id']))
+                     'named_known_json = ? WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, json.dumps(known), item['id']))
         _log(conn, user, _item(conn, item['id']), 'confirmed', None, None)   # who and when: the document is in the item's view, for whoever may open it
         return view(conn, user, _item(conn, item['id']))
     return _writing(conn, write_decision)
