@@ -21,7 +21,8 @@ class UnseenNameTests(MemoryCase):
             team = self.planted_team(base)
             admin, ann, bob = team['admin'], team['ann'], team['bob']
             self.assertEqual(admin.post('/api/workspace/permissions', {'type': 'ticket', 'visible_to': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob')]})[0], 200)   # vera: not at all
-            column = next(p['column'] for p in self.ok(ann.get('/api/workspace/types/ticket'))['properties'] if p['column'] != 'ticket_id')
+            orders = {p['column'] for p in self.ok(ann.get('/api/workspace/types/order'))['properties']}
+            column = next(p['column'] for p in self.ok(ann.get('/api/workspace/types/ticket'))['properties'] if p['column'] not in orders)   # a column only tickets have
             self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'ticket', 'column': column, 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)   # ann: not this one
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (mine,) = self.propose(ann, thread)['items']
@@ -172,7 +173,8 @@ class FoldingTests(MemoryCase):
             conn.execute("UPDATE element_state SET content_json = ? WHERE element_id = 'objtype:ticket'", (json.dumps(content, ensure_ascii=False),))
             conn.commit()
             conn.close()
-            column = next(p['column'] for p in content['properties'] if p['column'] != 'ticket_id')
+            orders = {p['column'] for p in self.ok(admin.get('/api/workspace/types/order'))['properties']}
+            column = next(p['column'] for p in content['properties'] if p['column'] not in orders)   # a column only tickets have
             thread, _ = self.asked(ann, AMOUNT_QUESTION)
             (mine,) = self.propose(ann, thread)['items']
             for words in ('Check the tісket desk.', 'Check the ｔｉｃｋｅｔ desk.'):   # a Cyrillic і; full-width

@@ -57,14 +57,14 @@ SCHEMA = (
     'id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, about TEXT NOT NULL, text TEXT NOT NULL, by_model INTEGER NOT NULL, about_by_model INTEGER NOT NULL DEFAULT 1,'
     "state TEXT NOT NULL CHECK (state IN ('candidate', 'confirmed', 'conflict', 'rejected', 'superseded')), version INTEGER NOT NULL, "
     'proposer_id INTEGER, proposer TEXT, proposed_at TEXT NOT NULL, editors_json TEXT NOT NULL, source_json TEXT NOT NULL, '
-    'confirmed_by TEXT, confirmed_by_id INTEGER, confirmed_at TEXT, against_json TEXT, conflicts_with INTEGER, updated_at TEXT NOT NULL)',
+    'confirmed_by TEXT, confirmed_by_id INTEGER, confirmed_at TEXT, against_json TEXT, conflicts_with INTEGER, updated_at TEXT NOT NULL, named_known_json TEXT)',
     'CREATE TABLE IF NOT EXISTS memory_log ('
     'id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, at TEXT NOT NULL, by_name TEXT NOT NULL, by_id INTEGER, action TEXT NOT NULL, '
     'version INTEGER NOT NULL, before_json TEXT, after_json TEXT)',
     'CREATE TABLE IF NOT EXISTS memory_setting (user_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)',
 )
 COLUMNS = ('id, kind, about, text, by_model, about_by_model, state, version, proposer_id, proposer, proposed_at, editors_json, source_json, confirmed_by, confirmed_by_id, '
-           'confirmed_at, against_json, conflicts_with, updated_at')
+           'confirmed_at, against_json, conflicts_with, updated_at, named_known_json')
 SYSTEM_PROMPT = (
     'You propose memory items from a conversation between a person and a data assistant. Reply with JSON only: {"items": [{"kind": "knowledge" | "experience" | '
     '"fact", "about": a topic of at most 4 words, "text": one sentence of at most 300 characters}]}, at most 5 items, and {"items": []} when nothing in the '
@@ -180,6 +180,7 @@ def _row(raw) -> dict:
     row['editors'] = json.loads(row.pop('editors_json'))
     row['source'] = json.loads(row.pop('source_json'))
     row['against'] = json.loads(row.pop('against_json')) if row['against_json'] else None
+    row['named_known'] = json.loads(row.pop('named_known_json')) if row['named_known_json'] is not None else None   # the names its words mention that its writer could see: None for a row made before this was kept
     return row
 
 
@@ -415,7 +416,8 @@ def _seen_log_side(conn, user: dict | None, item: dict, side: dict | None) -> tu
     if side is None:
         return None, True
     side = dict(side)
-    if user is not None and ('text' in side or 'about' in side) and _unseen_names(conn, f'{side.get("text", "")} {side.get("about", "")}', [user]):   # words naming what this reader may not see
+    named = side.pop('named', None)
+    if user is not None and ('text' in side or 'about' in side) and _unseen_names(conn, f'{side.get("text", "")} {side.get("about", "")}', [user], only=None if named is None else set(named)):   # words naming, as their writer could see, what this reader may not
         return None, False
     if isinstance(side.get('against'), dict) and _document_unseen(conn, user, side['against']):
         return None, False
@@ -484,7 +486,7 @@ def _log(conn, user: dict | None, item: dict, action: str, before: dict | None, 
 
 
 def _snapshot(item: dict) -> dict:
-    return {**_words(item), 'kind': item['kind']}
+    return {**_words(item), 'kind': item['kind'], **({'named': item['named_known']} if item.get('named_known') is not None else {})}
 
 
 # --- proposing (5.1) ---------------------------------------------------------------------------------------------------------------------------------------
@@ -623,8 +625,9 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
                 dropped.append({'why': 'full'})
                 continue
             now = _now()
+            known = _known_names(conn, user, f'{entry["text"]} {entry["about"]}')
             fresh = {'id': 0, 'kind': entry['kind'], 'about': entry['about'], 'text': entry['text'], 'state': 'candidate', 'proposer_id': _me(user), 'source': source, 'against': None,
-                     'by_model': 1, 'about_by_model': 1, 'conflicts_with': None}
+                     'by_model': 1, 'about_by_model': 1, 'conflicts_with': None, 'named_known': known}
             twin = [r for r in conn.execute(f'SELECT {COLUMNS} FROM memory_item WHERE state NOT IN (\'rejected\', \'superseded\') AND kind = ?', (entry['kind'],))
                     if _normal(r[2]) == _normal(entry['about']) and _normal(r[3]) == _normal(entry['text']) and _shown_to(conn, user, _row(r))]   # among what they may read
             if twin:
@@ -636,9 +639,9 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
             held = _conflicts(conn, fresh)
             other = held[0] if held else None
             ident = conn.execute('INSERT INTO memory_item(kind, about, text, by_model, about_by_model, state, version, proposer_id, proposer, proposed_at, editors_json, source_json, '
-                                 'conflicts_with, updated_at) VALUES (?, ?, ?, 1, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?)',
+                                 'conflicts_with, updated_at, named_known_json) VALUES (?, ?, ?, 1, 1, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)',
                                  (entry['kind'], entry['about'], entry['text'], 'conflict' if other else 'candidate', _me(user), _name_of(user), now, '[]',
-                                  json.dumps(source, ensure_ascii=False), other['id'] if other else None, now)).lastrowid
+                                  json.dumps(source, ensure_ascii=False), other['id'] if other else None, now, json.dumps(known))).lastrowid
             live += 1
             item = _item(conn, ident)
             _log(conn, user, item, 'proposed', None, _snapshot(item))
@@ -712,24 +715,59 @@ def _may(conn, who: dict | None, thing: dict) -> bool:
     return wq._may_see(conn, who, thing['element'])
 
 
-def _unseen_names(conn, words: str, audience: list[dict], editor: dict | None = None, by_editor: bool = False) -> bool:
-    """Whether the words name a thing (by any name it has, or a column of a type) that some person of `audience` may not see. With `by_editor`, only a thing the
-    editor may see: the editor is told nothing they do not already know, and a column they cannot see themselves is no ground for refusing."""
+def _seen_names(conn, who: dict | None) -> frozenset:
+    """Every folded name, and every column, of the things `who` may see (a column not kept from them): a name a thing they cannot see shares with one they can is no
+    secret from them (订单号 is a column of orders and of tickets)."""
+    from ontology_poc_generator.type_access import hidden_columns
+    memo = _fresh(conn)
+    key = ('seen', None if who is None else who.get('id'))
+    if key not in memo:
+        out = set()
+        for thing in _things(conn):
+            if not _may(conn, who, thing):
+                continue
+            out |= set(map(_squash, thing['names']))
+            mine = hidden_columns(conn, thing['element'], who) if thing.get('element') else set()
+            out |= {_squash(c) for c in thing['columns'] if c not in mine}
+        memo[key] = frozenset(out)
+    return memo[key]
+
+
+def _unseen_names(conn, words: str, audience: list[dict], editor: dict | None = None, by_editor: bool = False, only=None) -> bool:
+    """Whether the words name a thing (by any name it has, or a column of a type) that some person of `audience` may not see, and has no other name they may see. With
+    `by_editor`, only a thing the editor may see: the editor is told nothing they do not already know, and a column they cannot see themselves is no ground for
+    refusing. `only`: the names to test (those the writer could see), or every name."""
     from ontology_poc_generator.type_access import hidden_columns
     said = _squash(words)
     for thing in _things(conn):
         if by_editor and not _may(conn, editor, thing):
             continue
-        if any(len(n) > 1 and n in said for n in map(_squash, thing['names'])) and any(not _may(conn, p, thing) for p in audience):
-            return True
-        if not thing['columns']:
-            continue
-        mine = hidden_columns(conn, thing['element'], editor) if by_editor else set()
+        names = [n for n in map(_squash, thing['names']) if len(n) > 1 and n in said and (only is None or n in only)]
+        mine = hidden_columns(conn, thing['element'], editor) if by_editor and thing.get('element') else set()
         for p in audience:
-            kept = [c for c in thing['columns'] if c not in mine] if not _may(conn, p, thing) else [c for c in hidden_columns(conn, thing['element'], p) if c not in mine]
-            if any(len(c) > 1 and c in said for c in map(_squash, kept)):
+            seen = _seen_names(conn, p)
+            if not _may(conn, p, thing):
+                kept = [*names, *(c for c in map(_squash, (c for c in thing['columns'] if c not in mine)) if len(c) > 1 and c in said and (only is None or c in only))]
+            else:
+                kept = [c for c in map(_squash, (c for c in hidden_columns(conn, thing['element'], p) if c not in mine)) if len(c) > 1 and c in said and (only is None or c in only)] if thing.get('element') else []
+            if any(k not in seen for k in kept):
                 return True
     return False
+
+
+def _known_names(conn, who: dict | None, words: str) -> list[str]:
+    """The folded names the words mention that `who` (the one writing them) may see: a type, relation, view, derived property, document or dataset by any name, and a column
+    of a type they may see and that is not kept from them. A name they cannot see is not here: it is a word to them, and the item is never put out over it."""
+    from ontology_poc_generator.type_access import hidden_columns
+    said = _squash(words)
+    out = set()
+    for thing in _things(conn):
+        if not _may(conn, who, thing):
+            continue
+        out |= {n for n in map(_squash, thing['names']) if len(n) > 1 and n in said}
+        mine = hidden_columns(conn, thing['element'], who) if thing.get('element') else set()
+        out |= {c for c in map(_squash, (c for c in thing['columns'] if c not in mine)) if len(c) > 1 and c in said}
+    return sorted(out)
 
 
 def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str, against: dict | None = None) -> bool:
@@ -745,11 +783,12 @@ def _needs_rewording(conn, item: dict) -> bool:
     """Whether the item's words, as they stand now, name something that some current member of its audience may not see (access narrowed since they were written,
     or a person joined who may not). Such an item is shown to no one but admins, who are told, and goes into no prompt."""
     memo = _fresh(conn)
-    key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True))
+    known = item.get('named_known')
+    key = ('reword', item.get('id'), item['text'], item['about'], item['state'], json.dumps(item.get('against'), sort_keys=True), None if known is None else tuple(known))
     if key not in memo:
         memo[key] = False   # the audience is counted without this test: no loop
         audience = [p for p in _people(conn) if p.get('role') != 'admin' and _member_base(conn, p, item)]
-        memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience)
+        memo[key] = _unseen_names(conn, f'{item["text"]} {item["about"]}', audience, only=None if known is None else set(known))   # only the names its writer could see
     return memo[key]
 
 
@@ -779,8 +818,9 @@ def edit(conn, user: dict | None, payload: dict) -> dict:
             _refuse('这些字提到了会读到这条笔记的一些人看不到的内容，换个说法', 'These words name something some of the people who would be given this note cannot see: word it otherwise', 409, 'words')
         editors = sorted({*item['editors'], *([_me(user)] if _me(user) is not None else [])})
         conn.execute("UPDATE memory_item SET text = ?, about = ?, kind = ?, by_model = ?, about_by_model = ?, state = 'candidate', version = version + 1, editors_json = ?, "
-                     'confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, against_json = NULL, conflicts_with = NULL, updated_at = ? WHERE id = ?',
-                     (text, about, kind, 0 if text != item['text'] else item['by_model'], 0 if about != item['about'] else item['about_by_model'], json.dumps(editors), _now(), item['id']))
+                     'confirmed_by = NULL, confirmed_by_id = NULL, confirmed_at = NULL, against_json = NULL, conflicts_with = NULL, updated_at = ?, named_known_json = ? WHERE id = ?',
+                     (text, about, kind, 0 if text != item['text'] else item['by_model'], 0 if about != item['about'] else item['about_by_model'], json.dumps(editors), _now(),
+                      json.dumps(_known_names(conn, user, f'{text} {about}')), item['id']))
         after = _item(conn, item['id'])
         _log(conn, user, after, 'edited', _snapshot(item), _snapshot(after))
         return view(conn, user, after)   # read in the write
@@ -866,8 +906,9 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
             for old in rivals:
                 conn.execute("UPDATE memory_item SET state = 'superseded', version = version + 1, updated_at = ? WHERE id = ?", (stamp, old['id']))
                 _log(conn, user, _item(conn, old['id']), 'superseded', None, None)   # no rival named: the line reads the same to anyone who sees only this item
-        conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
-                     'WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, item['id']))
+        known = None if item['named_known'] is None else sorted({*item['named_known'], *_known_names(conn, user, f'{item["text"]} {item["about"]}')})   # what the confirmer saw as well
+        conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ?, "
+                     'named_known_json = ? WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, None if known is None else json.dumps(known), item['id']))
         _log(conn, user, _item(conn, item['id']), 'confirmed', None, None)   # who and when: the document is in the item's view, for whoever may open it
         return view(conn, user, _item(conn, item['id']))
     return _writing(conn, write_decision)
