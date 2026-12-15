@@ -108,7 +108,7 @@ class AudienceTests(MemoryCase):
 
 class OneAudienceTests(MemoryCase):
     def test_a_note_is_confirmed_only_against_a_document_the_whole_audience_may_open(self):
-        model = MemoryModel(CHAIN, {'items': [DESK]})
+        model = MemoryModel(CHAIN, {'items': [ONLY_WORDS]})
         with self.service(gateway=model) as (base, out):
             team = self.planted_team(base)
             admin, bob, vera = team['admin'], team['bob'], team['vera']

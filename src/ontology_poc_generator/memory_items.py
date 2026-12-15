@@ -654,7 +654,7 @@ def _squash(text) -> str:
     return marker_text.fold(text).replace(' ', '') if isinstance(text, str) else ''
 
 
-def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str) -> bool:
+def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str, against: dict | None = None) -> bool:
     """Whether the words name a type (by its name, English name, other names or id) or a column the editor may see and some of the item's audience may not: such
     words would tell its readers something it is not for them to know. The audience is the one the item will have as a candidate (no document narrows it).
     The editor is told nothing they do not already know: what they may not see is no ground for refusing."""
@@ -662,7 +662,7 @@ def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str) -> 
     from ontology_poc_generator.type_access import hidden_columns
     said = _squash(words)
     candidate = {**item, 'state': 'candidate'}
-    audience = [p for p in _people(conn) if _member(conn, p, candidate)]
+    audience = [p for p in _people(conn) if (_member(conn, p, item, against) if against is not None else _member(conn, p, candidate))]   # as a candidate, or as the note it is being confirmed to be
     for element_id, content_json in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'").fetchall():
         if not wq._may_see(conn, editor, element_id):
             continue
@@ -672,7 +672,7 @@ def _words_kept_from_some(conn, editor: dict | None, item: dict, words: str) -> 
         mine = hidden_columns(conn, element_id, editor)
         for p in audience:
             if not wq._may_see(conn, p, element_id):   # the type is kept from them whole: every name it has and every column
-                kept = [*names, *columns]
+                kept = [*names, *(c for c in columns if c not in mine)]   # not a column the writer cannot see themselves
             else:
                 kept = [c for c in hidden_columns(conn, element_id, p) if c not in mine]
             if any(len(k) > 1 and k in said for k in map(_squash, kept)):
@@ -777,10 +777,12 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
             found = _against(conn, user, item, payload.get('against'))
             if _kept_from_audience(conn, item, found):
                 _refuse('这份文件对会读到这条笔记的一些人不开放，换一份大家都能打开的', 'That document is kept from some of the people who would be given this note: name one all of them may open', 409, 'against_audience')
+            if _words_kept_from_some(conn, user, item, f'{item["text"]} {item["about"]}', found):   # what the words name is for the confirmer to know and the audience not: not theirs to publish
+                _refuse('这些字提到了会读到这条笔记的一些人看不到的内容，换个说法', 'These words name something some of the people who would be given this note cannot see: word it otherwise', 409, 'words')
         stamp = _now()
         if decision in ('reject', 'keep'):
             conn.execute("UPDATE memory_item SET state = 'rejected', version = version + 1, conflicts_with = NULL, updated_at = ? WHERE id = ?", (stamp, item['id']))
-            _log(conn, user, _item(conn, item['id']), 'rejected', {'state': item['state']}, {'state': 'rejected'})   # keeping a note is rejecting the new one: no outcome line names a rival, so the line is the same where the rival is not seen (the held line says why)
+            _log(conn, user, _item(conn, item['id']), 'rejected', {'state': 'candidate' if item['state'] == 'conflict' else item['state']}, {'state': 'rejected'})   # keeping a note is rejecting the new one: no outcome line names a rival, so the line is the same where the rival is not seen (the held line says why)
             return item['id']
         rivals = _conflicts(conn, item, found)
         if decision == 'confirm' and rivals:   # another confirmed item of the same audience says it otherwise: held for a decision, not confirmed, and no confirmation kept
@@ -794,7 +796,7 @@ def decide(conn, user: dict | None, payload: dict) -> dict:
                 _log(conn, user, _item(conn, old['id']), 'superseded', {'state': 'confirmed'}, {'state': 'superseded'})   # no rival named: the line reads the same to anyone who sees only this item
         conn.execute("UPDATE memory_item SET state = 'confirmed', version = version + 1, conflicts_with = NULL, confirmed_by = ?, confirmed_by_id = ?, confirmed_at = ?, against_json = ?, updated_at = ? "
                      'WHERE id = ?', (_name_of(user), _me(user), stamp, json.dumps(found, ensure_ascii=False), stamp, item['id']))
-        _log(conn, user, _item(conn, item['id']), 'confirmed', {'state': item['state']}, {'state': 'confirmed', 'against': {k: found[k] for k in ('kind', 'name', 'version')}})
+        _log(conn, user, _item(conn, item['id']), 'confirmed', {'state': 'candidate' if item['state'] == 'conflict' else item['state']}, {'state': 'confirmed', 'against': {k: found[k] for k in ('kind', 'name', 'version')}})
         return item['id']
     ident = _writing(conn, write_decision)
     return view(conn, user, _item(conn, ident))
