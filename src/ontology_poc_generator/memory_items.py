@@ -548,10 +548,10 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
     with _one_moment(conn):   # every read of it in one moment of the file
         if ask_threads._row(conn, user, thread) is None:
             _refuse('没有这个对话', 'There is no such thread', 404)
-        rows = conn.execute('SELECT t.n, q.user_id, q.question, q.answer_json FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n',
+        rows = conn.execute('SELECT t.n, q.user_id, q.question, q.answer_json, q.id FROM qa_thread_turn t JOIN qa_question q ON q.id = t.question_id WHERE t.thread_id = ? ORDER BY t.n',
                             (thread,)).fetchall()
-        mine, preceded = [], []   # the numbers of the person's own turns they can still read, and of those that drew on another person's turn
-        for n, uid, question, answer_json in rows:
+        mine, preceded, readable, wanted = [], [], set(), set()   # the numbers of the person's own turns they can still read, and of those that drew on another person's turn; their ids, and the ids of own turns those carried
+        for n, uid, question, answer_json, question_id in rows:
             kept = json.loads(answer_json)
             if uid != _me(user):
                 continue
@@ -561,6 +561,11 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
                     raise MemoryRefused(why['reason'], 409, 'access_changed')
                 continue
             mine.append(n)
+            readable.add(question_id)
+            if kept.get('carried_own') is not None:   # the person's own turns it carried when asked, through the ones they carried
+                wanted.update(kept['carried_own'])
+            else:   # kept before that was recorded: each of the person's own turns before it, within the follow-up window, counts as carried
+                wanted.update([i for (m, u, _, _, i) in rows if u == _me(user) and m < n][-ask_steps.FOLLOW_UP_TURNS:])
             if kept.get('carried_turns') or (kept.get('carried_turns') is None and any(m < n for m, other, *_ in rows if other != _me(user))):   # it carried another person's turn when asked (whatever that turn's readability is now); a turn kept before that was recorded: any other person's turn before it
                 preceded.append(n)
             definitions = [d['id'] for d in kept.get('definitions', []) if isinstance(d, dict) and isinstance(d.get('id'), str)]
@@ -575,6 +580,8 @@ def _source(conn, user: dict | None, thread) -> tuple[list[dict], dict]:
             record['definitions'] += [{'id': d} for d in definitions]
             record['trace'] += [{k: s.get(k) for k in ('query', 'within', 'written')} for s in kept.get('trace', []) if isinstance(s, dict)]
             record['datasets'].update({k: v for k, v in (kept.get('datasets') or {}).items() if isinstance(k, str) and isinstance(v, int)})
+    if wanted - readable:   # a turn of the person's own that one they can read drew on is no longer theirs to read: what it read counts for this item, and cannot be counted
+        changed()
     if preceded:   # one of the person's own readable turns drew on another person's turn, as far as it was recorded
         raise MemoryRefused(tr('这个对话里有别人先答的回答，你后面的提问可能用到了它：请在自己的对话里提出', 'Another person\'s answer comes before yours in this thread, and yours may draw on it: propose from a thread of your own'), 409, 'access_changed')
     if not turns:
