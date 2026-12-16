@@ -129,18 +129,23 @@ def set_waiting_limit(conn, value, by: str) -> int:
 
 # --- a call --------------------------------------------------------------------------------------------------------------------------------------------------
 
+def _clean(text: str) -> str:
+    """Text as the log can keep it: a lone surrogate (not text) becomes a replacement mark, so keeping a refused call never fails on it."""
+    return text.encode('utf-8', 'replace').decode('utf-8')
+
+
 def _scalar(value):
     if isinstance(value, bool) or value is None:
         return value
     if isinstance(value, (int, float)):
         return value
-    return str(value)[:MAX_TEXT] if isinstance(value, str) else json.dumps(value, ensure_ascii=False)[:MAX_TEXT]
+    return _clean(str(value)[:MAX_TEXT] if isinstance(value, str) else json.dumps(value, ensure_ascii=False)[:MAX_TEXT])
 
 
 def _pairs(value):
     """A key or the values as kept: up to MAX_ITEMS entries, each name and value cut to MAX_TEXT; anything but an object as text."""
     if isinstance(value, dict):
-        return {str(k)[:MAX_TEXT]: _scalar(v) for k, v in list(value.items())[:MAX_ITEMS]}
+        return {_clean(str(k)[:MAX_TEXT]): _scalar(v) for k, v in list(value.items())[:MAX_ITEMS]}
     return None if value is None else _scalar(value)
 
 
@@ -184,7 +189,7 @@ def _refuse(conn, fields: dict, code: str, status: int, message: str, also=None)
 
 def _fields(op: str, payload: dict, who: str | None, user: dict | None, action=None, inputs=None) -> dict:
     return {'op': op, 'token_id': (user or {}).get('token_id'), 'token_label': (user or {}).get('token_label'), 'user_id': (user or {}).get('id'), 'who': who,
-            'action': action[:MAX_TEXT] if isinstance(action, str) else None, 'inputs': inputs if inputs is not None else _inputs(payload)}
+            'action': _clean(action[:MAX_TEXT]) if isinstance(action, str) else None, 'inputs': inputs if inputs is not None else _inputs(payload)}
 
 
 def _caller(conn, fields: dict, payload: dict, user: dict | None, what: str):
@@ -261,6 +266,29 @@ def _set_in_scope(conn, fields: dict, profile: dict | None, query, user: dict | 
                                                          f'The object set reads a type, a view, a relation or a derived property that is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
+def _told(conn, notify, record: int, fields: dict) -> None:
+    """The notice at receipt, in a savepoint of the request's write: a notice that fails never loses the report. What it wrote is taken back, and the failure is a run
+    of its own that could not be worked out (no detail of it: the reason is the service's words), as a notice that cannot be worked out is recorded."""
+    from ontology_poc_generator import notices
+    conn.execute('SAVEPOINT receipt_notice')
+    try:
+        notify(conn, record)
+        conn.execute('RELEASE receipt_notice')
+    except Exception:
+        conn.execute('ROLLBACK TO receipt_notice')
+        conn.execute('RELEASE receipt_notice')
+        conn.execute('SAVEPOINT receipt_failed')
+        try:
+            run = notices.open_run(conn, 'action', fields['action_id'], record, 'received')
+            why = tr('收到时的通知出了错，没有发出；请求本身已经收下', 'The notice at receipt failed and was not sent; the request itself was received')
+            notices.close_run(conn, run, 'not_evaluated', why)
+            notices._log_run(conn, fields['action_id'], record, run, 'not_evaluated', why)
+            conn.execute('RELEASE receipt_failed')
+        except Exception:   # even the record of it: the report still lands
+            conn.execute('ROLLBACK TO receipt_failed')
+            conn.execute('RELEASE receipt_failed')
+
+
 class _Held(Exception):
     """Inside a request's write: its key is already held by a waiting line this reader reads (`line`); `same`: the same request, else a conflict."""
 
@@ -293,7 +321,7 @@ def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None,
         record = object_actions.insert_record(conn, planned['record'], who, user, planned['log'])
         request = _keep(conn, fields, 'waiting', record=record, idem=idem)
         if notify is not None:
-            notify(conn, record)
+            _told(conn, notify, record, fields)
         conn.execute('COMMIT')
     except (RequestRefused, _Held):
         raise
@@ -315,7 +343,7 @@ def _request_hash(action_id: str, key, params, reason) -> str:
     """What a request asked, for telling a replay from another request: the action, the object key as an object lookup reads it (D-4: 3 and 3.00 are one object),
     the values and the reason. Not the action's version: the receipt of a request is the receipt, whatever became of its action."""
     plain = {str(c): _canonical(v) for c, v in key.items()} if isinstance(key, dict) else key
-    return hashlib.sha256(json.dumps({'action': action_id, 'key': plain, 'params': params, 'reason': reason or ''}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({'action': action_id, 'key': plain, 'params': params, 'reason': reason or ''}, sort_keys=True, ensure_ascii=True, default=str).encode()).hexdigest()   # ASCII: text that is not valid UTF-8 (a lone surrogate) still hashes
 
 
 def _held(conn, fields: dict, key: str) -> dict | None:
@@ -336,10 +364,28 @@ def _readable_hold(conn, fields: dict, key: str, user: dict | None) -> dict | No
     return line
 
 
+def _is_text(value: str) -> bool:
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:   # a lone surrogate: not text the log can keep
+        return False
+    return True
+
+
+def _all_text(value) -> bool:
+    if isinstance(value, str):
+        return _is_text(value)
+    if isinstance(value, dict):
+        return all(_all_text(k) and _all_text(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_all_text(v) for v in value)
+    return True
+
+
 def _idempotency_key(conn, fields: dict, payload: dict) -> str | None:
     from ontology_poc_generator.action_batches import MAX_KEY   # action_batches reads this module
     key = payload.get('idempotency_key')
-    if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY or '\n' in key):
+    if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY or '\n' in key or not _is_text(key)):
         _refuse(conn, fields, 'idempotency_key', 400, tr(f'idempotency_key 要写 1 到 {MAX_KEY} 个字，不能换行', f'idempotency_key must be 1 to {MAX_KEY} characters, on one line'))
     return key
 
@@ -358,8 +404,8 @@ def _receipt_notice(conn, fields: dict, row: dict, planned: dict, who: str | Non
         reported = {**(found or {}), **rec['after']} if op == 'edit' else {**rec['after'], **rec['key']} if op == 'create' else dict(found or {})
         what = lambda: object_actions.approved_what(conn, op, content, t, planned['log']['object'], rec['before'], rec['after'], found, reported)   # in the language being spoken
         label = fields.get('token_label') or ''
-        text = lambda: tr(f'“{content["name"]}”：令牌“{label}”（{who}）报告了：{what()}。还没批准，等建设者处理（请求 #{record}）',
-                          f'"{content["name"]}": reported by token "{label}" of {who}, not approved yet: {what()}. Waiting for a builder (request #{record})')
+        text = lambda: tr(f'“{content["name"]}”：令牌“{label}”（{who}）报告了，报告时还没批准：{what()}（请求 #{record}，现在的状态看通知旁边的状态）',
+                          f'"{content["name"]}": reported by token "{label}" of {who}, not approved when reported: {what()} (request #{record}; the state shown with this notice is the current one)')
         notices.deliver(conn, row, record, reported, text, None, columns=object_actions._named_columns(content, t, reported), trigger='received', requester=user)
     return tell
 
@@ -395,6 +441,8 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
     refuse = lambda code, status, message, also=None: _refuse(conn, fields, code, status, message, also)
     profile = _caller(conn, fields, payload, user, ('提交行为请求', 'submits', 'request an action'))
     key = _idempotency_key(conn, fields, payload)
+    if not all(_all_text(payload.get(part)) for part in ('action', 'key', 'params', 'reason')):   # a lone surrogate is not text: a clean refusal, not a codec message
+        refuse('value', 400, tr('请求里有不是文字的内容（不成对的代理字符）', 'The request holds something that is not text (an unpaired surrogate character)'))
     object_actions.expire_old(conn)   # a request nobody decided in time is not waiting any more
     row = element_row(conn, object_actions.action_id(name)) if isinstance(name, str) and name.strip() else None
     if row is None or not row['element_id'].startswith('objaction:') or not object_actions.action_visible(conn, row, user):

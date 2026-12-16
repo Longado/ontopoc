@@ -481,9 +481,10 @@ class ReviewNotesTests(ResultsCase):
             self.notice_setup(team, when='both', recipients=('vera',), template=template)
             first = self.request(team, ask())[1]
             en = team['vera'].get('/api/workspace/notices', headers={'Accept-Language': 'en'})[1]['notices'][0]['text']
-            zh = team['vera'].get('/api/workspace/notices')[1]['notices'][0]['text']
             self.assertIn('Reported, not approved when it was reported', en)
-            self.assertIn('已报告，报告时还没批准', zh)
+            again = team['agent'].post(REQUESTS, ask(SECOND), **bearer(team['tokens']['ann'], english=False))   # a template is written in the language of the call that made it
+            self.assertEqual(again[0], 200, again)
+            self.assertIn('已报告，报告时还没批准', team['vera'].get('/api/workspace/notices')[1]['notices'][0]['text'])
             self.assertLess(en.index('Reported, not approved when it was reported'), en.index('Approved: the delivery'))   # first, before what the template says
             self.decide(team, first['record'])
             texts = [n['text'] for n in self.told(team['vera'])]

@@ -596,8 +596,8 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
             made = render(t, template, row, hidden_columns(conn, type_row['element_id'], person), person['display_name'], (approver or {}).get('display_name') or (approver or {}).get('username') or '')
             link = _link_line(link_of(template, content['type'], t, row))
             mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')
-            if trigger == 'received':   # the subject says it too: reported, not approved
-                made = {**made, 'subject': _received_prefix() + made['subject']}
+            if trigger == 'received':   # a fixed line first in the body and the subject, whatever the template says: reported, not approved when it was reported
+                made = {**made, 'subject': _received_prefix() + made['subject'], 'body': _received_line() + ('\n\n' + made['body'] if made['body'].strip() else '')}
             if model_text.ENABLED:
                 model_text.check('record', f'notice/{trigger}', {'text': _in_app_text(made)})
             told += send(conn, run_id, person, spec['channel'], content['name'], record_id, _in_app_text(made), made['subject'], email_text=mail,
@@ -612,11 +612,16 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
 
 
 def _received_prefix() -> str:
-    return tr('已报告，未批准：', 'Reported, not approved: ')
+    return tr('已报告，发出时未批准：', 'Reported, not approved when sent: ')
 
 
 def _received_subject() -> str:
-    return tr('（已报告，未批准）', ' (reported, not approved)')
+    return tr('（已报告，发出时未批准）', ' (reported, not approved when sent)')
+
+
+def _received_line() -> str:
+    """The line a notice at receipt always opens with, which a template cannot take out: what it says was true when it was sent; the state now is shown with the notice."""
+    return tr('已报告，报告时还没批准（这条通知旁边显示的状态才是现在的状态）。', 'Reported, not approved when it was reported (the state shown with this notice is the current one).')
 
 
 def _aggregates_readable(conn, english: str, conditions: list[dict], person: dict) -> bool:
