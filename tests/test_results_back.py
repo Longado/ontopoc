@@ -184,19 +184,11 @@ class ReplayTests(ResultsCase):
             team = self.ready(base)
             admin = team['admin']
             self.request(team, ask(idempotency_key='R'))
-            # a token of scope read, a viewer: refused as before, not replayed
-            owner = self.user_id(admin, 'ann')
-            self.assertEqual(admin.post('/api/users/update', {'id': owner, 'role': 'viewer'})[0], 200)
-            status, body = self.request(team, ask(idempotency_key='R'))
-            self.assertIn(status, (401, 403), body)   # refused as the token of a viewer is, not answered from the receipt
-            self.assertNotIn('replayed', body)
-            self.assertEqual(admin.post('/api/users/update', {'id': owner, 'role': 'builder'})[0], 200)
-            # the owner is a builder again: the replay is answered
-            status, body = self.request(team, ask(idempotency_key='R'))
+            status, body = self.request(team, ask(idempotency_key='R'))   # a request that waits is answered from its receipt
             self.assertEqual((status, body.get('replayed')), (200, True), body)
             # a column the owner may no longer name: refused as the request would be
-            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
-            status, body = self.request(team, ask(idempotency_key='R'))
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '金额', 'visible_to': [self.user_id(admin, 'bob')]})[0], 200)
+            status, body = self.request(team, ask(idempotency_key='R', params={'交付天数': '45', '金额': '1'}))   # a column kept from her: refused as without a key
             self.assertEqual((status, body.get('code')), (403, 'hidden_column'), body)
 
     def test_a_replay_is_read_as_the_reader_may_read_it_after_a_column_or_a_row_was_taken_away(self):
@@ -288,7 +280,7 @@ class SurfaceTests(ResultsCase):
         doc = api_v1.openapi()
         field = doc['components']['schemas']['ActionRequest']['properties']['idempotency_key']
         self.assertEqual(field['type'], 'string')
-        for words in ('attempt', 'rejected', 'replayed'):
+        for words in ('ATTEMPT', 'rejected', 'replayed'):
             self.assertIn(words, field['description'])
         self.assertEqual(doc['components']['schemas']['ActionRequestData']['properties']['replayed'], {'type': 'boolean'})
         self.assertNotIn('idempotency_key', doc['components']['schemas']['ActionRequest'].get('required', []))

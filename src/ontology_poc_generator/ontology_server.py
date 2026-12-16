@@ -1740,7 +1740,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             return
                         if route == '/submit' and self.user.get('token_id') is not None:   # a token's submit is an agent's request: kept, limited, never its owner's to approve
                             made = agent_requests.submit(conn, payload, who, self.user)
-                            body = {'record': made['record'], 'state': 'pending', 'request': made['request']}
+                            body = {'record': made['record'], 'state': 'pending', 'request': made['request']} if not made.get('replayed') else {'record': made['record'], 'state': made['state'], 'request': made['request'], 'replayed': True}
                         elif route == '/undo' and self.user.get('token_id') is not None:   # so is its undo: the only other route a token makes a pending record by
                             body = agent_requests.undo(conn, payload, who, self.user)
                         elif route in ('/batch', '/batch/undo') and self.user.get('token_id') is not None:   # a token's batch is an agent's request too (agent_requests.submit_batch); it undoes none
@@ -2136,7 +2136,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
         def agent_requests_route(self, method: str):
             """GET /api/workspace/agent-requests (the log of agents' action requests this person may read), GET /api/workspace/agent-requests/<id> (one); POST
-            /api/workspace/agent-requests {action, key, params, reason?, profile?} (a token's request: a pending record for a person to approve). See
+            /api/workspace/agent-requests {action, key, params, reason?, idempotency_key?, profile?} (a token's request: a pending record for a person to approve). See
             agent_requests.py. A refusal is {error, code, request}; the request is kept either way. The POST holds runs_lock, as a submit does."""
             url = urlsplit(self.path)
             parts = [unquote(p) for p in url.path[len(AGENT_REQUESTS):].split('/') if p]

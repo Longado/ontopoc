@@ -14,6 +14,13 @@ What limits a request, each refusal with a reason code (CODES):
     check's own name (object_actions.check_submit: confirmed, submitter, key, value, object, condition, nothing_to_change ...);
   - at most waiting_limit() requests of one token wait at once (rate_limit): an admin's setting, WAITING_DEFAULT unless changed.
 
+An optional idempotency_key (one line, 1 to action_batches.MAX_KEY characters) names one ATTEMPT of the caller's own, never the object: it is scoped by (person, token,
+action, key). The same key with the same request (the action, the key canonical as an object key is, the values, the reason) is a replay: the first request's own
+answer as _view reads it for this reader, replayed: true, no second record, nothing charged to the waiting limit, a line of its own (outcome replayed). The same key
+with another request is idempotency_conflict (409). Only a waiting line holds a key, so a refused call never does, and a request that was rejected, withdrawn or
+expired still answers its own state for ever: a rerun is a new key. The lookup comes after the checks of who asks, the action and the hidden columns (never before
+them), and a first request whose object this reader may not read now is not found: they are answered as if the key had never been used.
+
 Every call is a line of agent_request, refused or not: when, who, which token, through which profile, the action, the inputs, the outcome and its reason code,
 and the record it made. The table takes no update and no delete (triggers), and the action's id and name are copied into the line, so it outlives the
 action; what happened to the record after (approved, rejected, withdrawn, expired, needs another look, and by whom) is read from the record, which is never
@@ -22,11 +29,13 @@ the reader: none of them when the reader may not read the object (its type, or a
 them (and then no free text that might quote one)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.workspace_store import _canonical
 
 WAITING_DEFAULT = 5
 WAITING_MOST = 100
@@ -72,8 +81,13 @@ def _tables(conn) -> None:
         _allow_replayed(conn, found[0])
     for statement in STATEMENTS:
         conn.execute(statement)
-    if 'batch_id' not in {r[1] for r in conn.execute('PRAGMA table_info(agent_request)')}:   # the batch a request made (action_batches), on a line kept before batches too
+    have = {r[1] for r in conn.execute('PRAGMA table_info(agent_request)')}
+    if 'batch_id' not in have:   # the batch a request made (action_batches), on a line kept before batches too
         conn.execute('ALTER TABLE agent_request ADD COLUMN batch_id INTEGER')
+    for column in ('idempotency_key', 'request_hash'):   # the key of one attempt and the hash of what it asked, on a waiting line only
+        if column not in have:
+            conn.execute(f'ALTER TABLE agent_request ADD COLUMN {column} TEXT')
+    conn.execute('CREATE INDEX IF NOT EXISTS agent_request_idem ON agent_request(token_id, action_id, idempotency_key) WHERE idempotency_key IS NOT NULL')
 
 
 def _allow_replayed(conn, sql: str) -> None:
@@ -135,15 +149,16 @@ def _inputs(payload: dict) -> dict:
     return {'key': _pairs(payload.get('key')), 'params': _pairs(payload.get('params')), 'reason': _scalar(reason) if reason is not None else None}
 
 
-def _keep(conn, fields: dict, outcome: str, code: str | None = None, reason: str | None = None, status: int | None = None, record: int | None = None, batch: int | None = None) -> int:
-    """One line of the log, inside the caller's write."""
+def _keep(conn, fields: dict, outcome: str, code: str | None = None, reason: str | None = None, status: int | None = None, record: int | None = None, batch: int | None = None,
+          idem: tuple | None = None) -> int:
+    """One line of the log, inside the caller's write. `idem`: (key, request hash) of a waiting line, the only kind that holds a key."""
     from ontology_poc_generator.workspace_store import now_text
     _tables(conn)
     return conn.execute('INSERT INTO agent_request(at, op, token_id, token_label, user_id, who, profile, profile_name, profile_version, action, action_id, type_id, inputs_json,'
-                        ' outcome, code, reason, status, record_id, batch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        ' outcome, code, reason, status, record_id, batch_id, idempotency_key, request_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (now_text(), fields['op'], fields.get('token_id'), fields.get('token_label'), fields.get('user_id'), fields.get('who'), fields.get('profile'), fields.get('profile_name'),
                          fields.get('profile_version'), fields.get('action'), fields.get('action_id'), fields.get('type_id'), json.dumps(fields['inputs'], ensure_ascii=False),
-                         outcome, code, reason, status, record, batch)).lastrowid
+                         outcome, code, reason, status, record, batch, *(idem or (None, None)))).lastrowid
 
 
 def _waiting(conn, token_id) -> int:
@@ -246,14 +261,29 @@ def _set_in_scope(conn, fields: dict, profile: dict | None, query, user: dict | 
                                                          f'The object set reads a type, a view, a relation or a derived property that is not in the scope of the agent profile "{profile["said"]["name"]}", so it cannot be requested through it'))
 
 
-def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None) -> tuple[int, int]:
+class _Held(Exception):
+    """Inside a request's write: its key is already held by a waiting line this reader reads (`line`); `same`: the same request, else a conflict."""
+
+    def __init__(self, line: dict, same: bool):
+        super().__init__('held')
+        self.line, self.same = line, same
+
+
+def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None, idem: tuple | None = None, notify=None) -> tuple[int, int]:
     """The pending record and its line, (request, record), when this token has fewer than waiting_limit() requests waiting; else the refusal (rate_limit),
-    kept. The count and the write are one BEGIN IMMEDIATE: requests sent at once, by either route, cannot both pass the limit."""
+    kept. The count and the write are one BEGIN IMMEDIATE: requests sent at once, by either route, cannot both pass the limit. `idem`: (key, hash): looked
+    for again inside the write, so twelve sends at once under one key make one record (_Held for the others, before the limit is looked at). `notify`: run in
+    the write once the record is in it (the notice at receipt)."""
     from ontology_poc_generator import object_actions
     limit = waiting_limit(conn)
     conn.execute('BEGIN IMMEDIATE')
     try:
         _tables(conn)
+        if idem is not None:
+            held = _readable_hold(conn, fields, idem[0], user)
+            if held is not None:
+                conn.execute('ROLLBACK')
+                raise _Held(held, held['request_hash'] == idem[1])
         waiting = _waiting(conn, fields['token_id'])
         if waiting >= limit:
             message = tr(f'这个令牌已经有 {waiting} 个请求在等批准，最多 {limit} 个：等人处理了再提交', f'This token already has {waiting} requests waiting for approval, and at most {limit} may wait: submit again once a person has dealt with some')
@@ -261,9 +291,11 @@ def _wait(conn, fields: dict, planned: dict, who: str | None, user: dict | None)
             conn.execute('COMMIT')
             raise RequestRefused(message, 429, 'rate_limit', request)
         record = object_actions.insert_record(conn, planned['record'], who, user, planned['log'])
-        request = _keep(conn, fields, 'waiting', record=record)
+        request = _keep(conn, fields, 'waiting', record=record, idem=idem)
+        if notify is not None:
+            notify(conn, record)
         conn.execute('COMMIT')
-    except RequestRefused:
+    except (RequestRefused, _Held):
         raise
     except BaseException:
         conn.execute('ROLLBACK')
@@ -279,9 +311,61 @@ def _refused_too(conn, who, action_id: str, message: str, attempt: dict):
                             after={'record': attempt.get('record'), 'text': tr(f'{who} 的{verb}被拒：{message}', f'{who}: {verb} refused: {message}'), 'reason': message, 'attempt': attempt})
 
 
+def _request_hash(action_id: str, key, params, reason) -> str:
+    """What a request asked, for telling a replay from another request: the action, the object key as an object lookup reads it (D-4: 3 and 3.00 are one object),
+    the values and the reason. Not the action's version: the receipt of a request is the receipt, whatever became of its action."""
+    plain = {str(c): _canonical(v) for c, v in key.items()} if isinstance(key, dict) else key
+    return hashlib.sha256(json.dumps({'action': action_id, 'key': plain, 'params': params, 'reason': reason or ''}, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def _held(conn, fields: dict, key: str) -> dict | None:
+    """The waiting line this caller made under this key for this action (the first), or None. Only the caller's own: (person, token, action, key)."""
+    if not _made(conn) or 'idempotency_key' not in {r[1] for r in conn.execute('PRAGMA table_info(agent_request)')}:
+        return None
+    found = _lines(conn, "token_id IS ? AND user_id IS ? AND action_id = ? AND op = 'submit' AND outcome = 'waiting' AND idempotency_key = ?",
+                   (fields.get('token_id'), fields.get('user_id'), fields.get('action_id'), key), order='id ASC', limit=1)
+    return found[0] if found else None
+
+
+def _readable_hold(conn, fields: dict, key: str, user: dict | None) -> dict | None:
+    """_held, unless this reader may no longer read the object the first request named (its type, a row rule): to them the key was never used, as the same call
+    would be answered without that row."""
+    line = _held(conn, fields, key)
+    if line is None or (line['type_id'] is not None and _cut(conn, line, user)[0]):
+        return None
+    return line
+
+
+def _idempotency_key(conn, fields: dict, payload: dict) -> str | None:
+    from ontology_poc_generator.action_batches import MAX_KEY   # action_batches reads this module
+    key = payload.get('idempotency_key')
+    if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY or '\n' in key):
+        _refuse(conn, fields, 'idempotency_key', 400, tr(f'idempotency_key 要写 1 到 {MAX_KEY} 个字，不能换行', f'idempotency_key must be 1 to {MAX_KEY} characters, on one line'))
+    return key
+
+
+def _conflict(conn, fields: dict):
+    _refuse(conn, fields, 'idempotency_conflict', 409, tr('这个 idempotency_key 已经用在另一个请求上：同一个键只能重放同一个请求，新的一次尝试要用新的键',
+                                                          'This idempotency_key was already used for another request: a key replays only the same request, and a new attempt needs a new key'))
+
+
+def _replayed(conn, fields: dict, line: dict, user: dict | None) -> dict:
+    """A replay: a line that says it was asked again, and the first request as this reader reads it (_view, never an answer made by hand), with replayed: true."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        _keep(conn, fields, 'replayed', record=line['record_id'])
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+    view = _view(conn, line, user)
+    return {**view, 'request': view['id'], 'replayed': True}
+
+
 def submit(conn, payload, who: str | None, user: dict | None) -> dict:
-    """POST /api/workspace/agent-requests {action, key, params, reason?, profile?} (and POST /api/workspace/actions/submit with a token): a pending record of the
-    action for a person to approve, {request, record, state: 'waiting'}; else RequestRefused with its reason code. Either way the call is kept."""
+    """POST /api/workspace/agent-requests {action, key, params, reason?, idempotency_key?, profile?} (and POST /api/workspace/actions/submit with a token): a pending
+    record of the action for a person to approve, {request, record, state: 'waiting'}; the same key and request again is that request as it stands, with replayed:
+    true; else RequestRefused with its reason code. Either way the call is kept."""
     from ontology_poc_generator import object_actions
     from ontology_poc_generator.object_types import TypeRefused, _content, element_row, type_id
     from ontology_poc_generator.type_access import hidden_columns
@@ -290,6 +374,7 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
     fields = _fields('submit', payload, who, user, action=name)
     refuse = lambda code, status, message, also=None: _refuse(conn, fields, code, status, message, also)
     profile = _caller(conn, fields, payload, user, ('提交行为请求', 'submits', 'request an action'))
+    key = _idempotency_key(conn, fields, payload)
     object_actions.expire_old(conn)   # a request nobody decided in time is not waiting any more
     row = element_row(conn, object_actions.action_id(name)) if isinstance(name, str) and name.strip() else None
     if row is None or not row['element_id'].startswith('objaction:') or not object_actions.action_visible(conn, row, user):
@@ -303,13 +388,26 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
     named = {c for part in ('key', 'params') if isinstance(payload.get(part), dict) for c in payload[part]}
     if named & hidden:
         refuse('hidden_column', 403, tr('请求里写了你看不到的列：不能引用你没有权限读的列', 'The request names a column you may not read: a column kept from you cannot be referenced'))
+    idem = None
+    if key is not None:   # after who asks, the action and the hidden columns: a caller who may not see them is refused as without a key
+        idem = (key, _request_hash(row['element_id'], payload.get('key'), payload.get('params'), payload.get('reason')))
+        held = _readable_hold(conn, fields, key, user)
+        if held is not None:
+            if held['request_hash'] != idem[1]:
+                _conflict(conn, fields)
+            return _replayed(conn, fields, held, user)
     try:
         planned = object_actions.check_submit(conn, row, payload, who, user)
     except object_actions.SubmitRefused as no:
         refuse(no.check or 'refused', no.status, str(no), _refused_too(conn, who, row['element_id'], str(no), {'op': 'submit', 'key': payload.get('key'), 'params': payload.get('params')}))
     except TypeRefused as exc:   # more than one row holds the key
         refuse('ambiguous_key', exc.status, str(exc))
-    request, record = _wait(conn, fields, planned, who, user)
+    try:
+        request, record = _wait(conn, fields, planned, who, user, idem)
+    except _Held as raced:   # another send of the same key made the record while this one was checked
+        if not raced.same:
+            _conflict(conn, fields)
+        return _replayed(conn, fields, raced.line, user)
     return {'request': request, 'record': record, 'state': 'waiting'}
 
 
@@ -438,10 +536,10 @@ def agent_of(conn, record_id: int) -> dict | None:
 
 # --- the log as a reader reads it ---------------------------------------------------------------------------------------------------------------------------
 
-def _lines(conn, where: str, args: tuple) -> list[dict]:
+def _lines(conn, where: str, args: tuple, order: str = 'id DESC', limit: int = LISTED) -> list[dict]:
     if not _made(conn):
         return []
-    cursor = conn.execute(f'SELECT * FROM agent_request WHERE {where} ORDER BY id DESC LIMIT {LISTED}', args)
+    cursor = conn.execute(f'SELECT * FROM agent_request WHERE {where} ORDER BY {order} LIMIT {int(limit)}', args)
     names = [c[0] for c in cursor.description]
     return [dict(zip(names, r)) for r in cursor]
 

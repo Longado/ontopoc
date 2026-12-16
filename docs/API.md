@@ -63,6 +63,16 @@ definition edited or sent back, a row rule, a hidden column), the next page is r
 `ONTOPOC_API_RATE` and `ONTOPOC_API_BURST`. Aggregates, pages of more than 50 objects, and any other read of a whole table, also wait for the service's heavy-work slots; when all are taken, 503 `busy`
 with `Retry-After`.
 
+## Action requests and retries
+
+`POST /api/v1/actions/request` takes `{action, key, params, reason?, profile?, idempotency_key?}` and answers `{request, record, state: "waiting"}`: a pending record a person approves. It writes nothing before that.
+
+`idempotency_key` is optional, one line of 1 to 64 characters, and it names one **attempt**, not the object and not a run id. Send the same key with the same request again (after a timeout, say) and you get the first request as it stands, with `replayed: true`: no second pending record, nothing counted against your waiting limit, and `state` is the first record's state now (`waiting`, `approved`, `rejected`, `withdrawn`, `expired`, `needs_look`). The same key with another request is 409 `idempotency_conflict`. A key belongs to the caller: it is scoped by token and action, so another token or another action may use the same text, and nobody can read another caller's request through it. A call that is refused does not hold its key, so you may correct it and send it again under the same key.
+
+Because a rejected request answers `rejected` under its key for ever, a rerun of the same object is a new attempt with a new key, for example `CUBE-0412#2`; do not send the object's own id as the key. A replay is looked up after the checks of who asks, the action and the columns you may name: a caller who may not see the action, or may no longer read the object, is answered exactly as if the key had never been used.
+
+An action that takes a result from an outside tool should write only the measured values: leave its stage (reported, reviewed) to a derived property or to the person who approves, so the tool cannot choose its own stage.
+
 ## The Python client
 
 `sdk/python` holds a small client with no dependencies (Python 3.11 or later): `pip install ./sdk/python`. See

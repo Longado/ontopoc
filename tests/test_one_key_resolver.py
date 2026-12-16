@@ -542,6 +542,7 @@ RESOLVER_SITES: dict[str, str] = {
     'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
     'notices._aggregate': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
+    'agent_requests._request_hash': 'the key of a request in the plain form (_canonical), for telling a replay from another request under one idempotency_key; no object row is reached',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES, 'object_actions._changed': VALUES + " (whether a chain step's new values differ from the objects' current ones)",
     'object_actions.chain_readable': 'NOT COVERED: finds the objects a kept chain record names again, by the keys kept on its steps (rows_with_key, as an action '

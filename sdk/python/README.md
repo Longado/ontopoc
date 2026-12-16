@@ -19,7 +19,7 @@ for order in orders.iterate(page_size=1000):   # follows the page tokens; SetMov
 total = orders.aggregate("sum", measure="amount", group_by="region")   # .value or .groups, .standing, .datasets
 customers = orders.linked("order_customer")   # one hop
 run = c.functions.call("order_totals", profile="analyst")   # .table, .record
-request = c.actions.request("quarantine", key={"cell_id": "C1"}, reason="...")   # waits for a person's approval
+request = c.actions.request("quarantine", key={"cell_id": "C1"}, reason="...", idempotency_key="C1#1")   # waits for a person's approval; the same key again is a replay
 ```
 
 A refusal raises `Refused` (`.code`, `.status`, `.standing`); `Unconfirmed`, `SetMoved` and `RateLimited` are its kinds. A busy or rate-limited answer is
