@@ -649,6 +649,25 @@ class ScheduledFailure(rights_cases.DatasetRightsCase):
             self.ok(team['bob'].post('/api/workspace/datasets/upload', {'files': [twice]}))
             self.run_and_look(out, team, 'order_sync')
 
+    def test_a_scheduled_runs_stored_data_error_is_read_in_full_only_by_who_may_see_the_output(self):
+        from ontology_poc_generator import type_access
+        with self.service() as (base, out):
+            team = self.scheduled(base, 'append', 'order_log')
+            ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
+            self.ok(team['ann'].post('/api/workspace/types', {'english_name': 'order_log', 'name': 'Order log', 'dataset': 'order_log', 'key': ['订单号'], 'properties': [{'column': '订单号'}]}))
+            run = self.run_and_look(out, team, 'order_log')   # the maker (Ann) reads the failure of the run she can see the output of
+            conn = rights_cases.open_workspace(out / 'workspace.sqlite')
+            try:
+                type_access.set_access(conn, 'order_log', [ids['ann'], ids['bob']], 'Admin')   # Carl is kept from the type, so from its dataset
+            finally:
+                conn.close()
+            seen = lambda who: json.dumps([team[who].get('/api/workspace/schedules')[1]['schedules'][0]['latest_run'],
+                                           *team[who].get(f'/api/workspace/schedules/{run["schedule_id"]}/runs')[1]['runs']], ensure_ascii=False) \
+                if run.get('schedule_id') else json.dumps(team[who].get('/api/workspace/schedules')[1]['schedules'][0]['latest_run'], ensure_ascii=False)
+            for who in ('ann', 'bob', 'admin'):
+                self.assertIn('A000', seen(who), who)
+            self.assertNotIn('A000', seen('carl'))
+
 
 if __name__ == '__main__':
     unittest.main()
