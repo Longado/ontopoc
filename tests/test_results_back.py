@@ -17,7 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from ontology_poc_generator import agent_requests, api_v1, mcp_server
+from unittest import mock
+
+from ontology_poc_generator import agent_requests, api_v1, mcp_server, notices
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_access import Client
 from tests.test_agent_action_requests import ACTION, FIRST, REQUESTS, SECOND, AgentRequestCase, ask, bearer
@@ -461,3 +463,93 @@ class ReceivedNoticeTests(ResultsCase):
             self.assertEqual(self.request(team, ask(SECOND))[0], 429)
             self.assertEqual(len(notified(out)), 1)
             self.assertEqual(len(self.told(team['vera'])), 1)
+
+
+class ReviewNotesTests(ResultsCase):
+    """The reviewers' notes on the first build: a fixed line a template cannot remove, wording that stays true after a decision, a clean 400 for a key that is not
+    text, a notice that fails never loses the report, and the e-mail counts of the two runs."""
+
+    def notice_setup(self, team, **more):
+        return ReceivedNoticeTests.setup_notice(self, team, **more)
+
+    told = ReceivedNoticeTests.told
+
+    def test_a_template_cannot_hide_that_a_notice_at_receipt_is_reported_and_not_approved(self):
+        template = {'subject': 'Order {{订单号}}', 'body': 'Approved: the delivery is now 45 days.'}
+        with self.service() as (base, out):
+            team = self.ready(base)
+            self.notice_setup(team, when='both', recipients=('vera',), template=template)
+            first = self.request(team, ask())[1]
+            en = team['vera'].get('/api/workspace/notices', headers={'Accept-Language': 'en'})[1]['notices'][0]['text']
+            zh = team['vera'].get('/api/workspace/notices')[1]['notices'][0]['text']
+            self.assertIn('Reported, not approved when it was reported', en)
+            self.assertIn('已报告，报告时还没批准', zh)
+            self.assertLess(en.index('Reported, not approved when it was reported'), en.index('Approved: the delivery'))   # first, before what the template says
+            self.decide(team, first['record'])
+            texts = [n['text'] for n in self.told(team['vera'])]
+            self.assertEqual(sum('Reported, not approved when it was reported' in t for t in texts), 1)   # the approval's notice carries no such line
+
+    def test_the_wording_at_receipt_stays_true_after_a_decision(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            self.notice_setup(team, when='received', recipients=('vera',))
+            first = self.request(team, ask())[1]
+            self.decide(team, first['record'])
+            [note] = self.told(team['vera'])
+            self.assertEqual(note['state'], 'approved')
+            self.assertNotIn('not approved yet', note['text'])
+            self.assertIn('not approved when reported', note['text'])
+
+    def test_a_key_that_is_not_text_is_a_clean_400_and_the_call_is_kept(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            status, body = self.request(team, ask(idempotency_key='a\ud800b'))
+            self.assertEqual((status, body.get('code')), (400, 'idempotency_key'), body)
+            self.assertNotIn('codec', body['error'])
+            self.assertEqual(self.lines(team)[0]['code'], 'idempotency_key')
+            status, body = self.request(team, ask(SECOND, reason='x\ud800', idempotency_key='ok'))   # the other fields of the route: never a codec message either
+            self.assertNotIn('codec', json.dumps(body))
+
+    def test_a_notice_that_fails_at_receipt_does_not_lose_the_report_and_is_recorded(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            self.notice_setup(team, when='received', recipients=('vera',))
+            real = notices.send
+
+            def broken(*args, **kwargs):
+                real(*args, **kwargs)
+                raise RuntimeError('mail layer down')
+            with mock.patch.object(notices, 'send', broken):
+                status, body = self.request(team, ask(idempotency_key='F1'))
+            self.assertEqual((status, body['state']), (200, 'waiting'), body)
+            self.assertEqual(self.pending(out), 1)
+            self.assertEqual(self.told(team['vera']), [])   # what the failed run wrote is gone
+            self.assertEqual([(t, o) for t, o, _ in notified(out)], [('received', 'not_evaluated')])   # and the failure is a run of its own, as a notice that could not be worked out is
+            conn = self.sqlite(out)
+            try:
+                self.assertNotIn('mail layer down', conn.execute('SELECT COALESCE(reason, "") FROM notify_run').fetchone()[0])   # no internals in the record
+            finally:
+                conn.close()
+            self.assertEqual(self.request(team, ask(idempotency_key='F1'))[1]['record'], body['record'])   # and the retry is the replay it should be
+
+    def test_the_email_counts_of_a_record_are_those_of_each_run(self):
+        from tests.test_notify_more import SECRET, Sink
+        for when, at_receipt, at_approval in (('received', 1, 0), ('both', 1, 1), ('approved', 0, 1)):
+            with Sink() as sink, self.service() as (base, out):
+                team = self.ready(base)
+                admin = team['admin']
+                self.assertEqual(admin.post('/api/users/update', {'id': self.user_id(admin, 'vera'), 'attrs': {'email': 'vera@example.test'}})[0], 200)
+                self.assertEqual(admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': sink.port, 'from_address': 'ontopoc@example.test', 'tls': 'none',
+                                                                       'username': 'mailer', 'password': SECRET}})[0], 200)
+                self.notice_setup(team, when=when, recipients=('vera',), channel='email')
+                first = self.request(team, ask())[1]
+                conn = self.sqlite(out)
+                try:
+                    made = lambda: conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'notify_delivery'").fetchone() is not None
+                    count = lambda trigger: conn.execute("SELECT COUNT(*) FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.channel = 'email' AND r.trigger = ?", (trigger,)).fetchone()[0] if made() else 0
+                    self.assertEqual(count('received'), at_receipt, when)
+                    answer = self.decide(team, first['record'])[1]
+                    self.assertEqual(answer.get('email_queued'), at_approval, (when, answer))   # the approval says what its own run queued, not the receipt's
+                    self.assertEqual(count('approved'), at_approval, when)
+                finally:
+                    conn.close()
