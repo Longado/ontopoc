@@ -209,7 +209,7 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             said = lines(conn, clean, content['type'])
             how = _how_text(channel, condition_lines(conn, content['type'], conditions))
             if when != before['when']:
-                how += tr('；通知时机：' + WHEN_WORDS_ZH[when], '; when: ' + WHEN_WORDS_EN[when])
+                how += tr('；通知时机：', '; when: ') + _when_words(when)
             if template != before['template']:   # said without a placeholder: the log goes to everyone who may see the action
                 how += tr('；通知文字已设置' if template else '；通知文字已清除', '; notice text set' if template else '; notice text cleared')
             log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_changed', before={'lines': lines(conn, before['recipients'], content['type'])},
@@ -223,8 +223,9 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
             'condition_lines': condition_lines(conn, content['type'], conditions), 'template': template, 'when': when}
 
 
-WHEN_WORDS_ZH = {'approved': '批准后', 'received': '收到请求时（还没批准）', 'both': '收到请求时和批准后'}
-WHEN_WORDS_EN = {'approved': 'after approval', 'received': 'when the request is received (not approved yet)', 'both': 'when received and after approval'}
+def _when_words(when: str) -> str:
+    return {'approved': tr('批准后', 'after approval'), 'received': tr('收到请求时（还没批准）', 'when the request is received (not approved yet)'),
+            'both': tr('收到请求时和批准后', 'when received and after approval')}[when]
 
 
 # --- templates ---------------------------------------------------------------------------------------------------------------------------------------
