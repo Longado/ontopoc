@@ -10,7 +10,7 @@ import { PipelineBar } from "./PipelineBar.jsx";
 import { PipelineGraph } from "./PipelineGraph.jsx";
 import { KindChip, PIcon } from "./PipelineIcons.jsx";
 import { PipelinePanel } from "./PipelinePanel.jsx";
-import { KIND_LABEL, addStep, allIssues, dataInput, findSteps, unlinkSteps, updateStep, applyDraft, cardFlags, durationText, friendlyError, kindLine, newStep, orphans, removeStep, rowsText, runBlockReason, runResults, sameSpec, stepTitle, withBranchNodes } from "./pipelineModel.js";
+import { KIND_LABEL, addStep, allIssues, dataInput, findSteps, unlinkSteps, updateStep, applyDraft, cardFlags, durationText, friendlyError, kindLine, newStep, orphans, removeStep, rowsText, runBlockReason, runResults, runStart, sameSpec, stepTitle, withBranchNodes } from "./pipelineModel.js";
 import { CHANGED_BY_OTHER } from "./pipelineServerText.js";
 import { hrefFor } from "./routeModel.js";
 import { addStepGroups, ready } from "./readinessModel.js";
@@ -236,6 +236,11 @@ export function PipelineEditor({ detail, reload }) {
     }
     setSaving(false);
   };
+  const startRun = (replaceOnce) => {   // the model's cost is shown first, for Replace once as for Run
+    const start = runStart({ hasAi, replaceOnce });
+    if (start.dialog) setConfirmRun(start);
+    else run(start.replaceOnce);
+  };
   const run = async (replaceOnce = false) => {
     setAttempted(true);
     setRunning(true);
@@ -333,7 +338,7 @@ export function PipelineEditor({ detail, reload }) {
             <button type="button" className="secondary pl-btn" onClick={() => setAsking(true)} disabled={!options?.model_ready} title={options && !options.model_ready ? t("pipeline.editor.aiNoModel") : t("pipeline.editor.aiHint")}><PIcon name="sparkle" /> {t("pipeline.editor.ai")}</button>
             <button type="button" className="secondary pl-btn" onClick={save} disabled={!dirty || saving}>{saving ? t("pipeline.editor.saving") : t("pipeline.editor.save")}</button>
             <span className="run-wrap" title={reason || t("pipeline.editor.runHint")}>
-              <button type="button" className="primary pl-btn" onClick={() => (hasAi ? setConfirmRun(true) : run(false))} disabled={Boolean(reason)}><PIcon name="play" size={14} /> {running ? t("pipeline.editor.running") : t("pipeline.editor.run")}</button>
+              <button type="button" className="primary pl-btn" onClick={() => startRun(false)} disabled={Boolean(reason)}><PIcon name="play" size={14} /> {running ? t("pipeline.editor.running") : t("pipeline.editor.run")}</button>
             </span>
           </>
         )}
@@ -419,12 +424,12 @@ export function PipelineEditor({ detail, reload }) {
           </aside>
         )}
       </div>
-      {toast && <RunToast name={name} run={toast} onClose={() => setToast(null)} onReplaceOnce={reason ? null : () => { setToast(null); run(true); }} />}
+      {toast && <RunToast name={name} run={toast} onClose={() => setToast(null)} onReplaceOnce={reason ? null : () => { setToast(null); startRun(true); }} />}
       {asking && (
         <AiDraftPanel name={name} spec={draft} selected={selected} onClose={() => setAsking(false)}
           onApply={(steps) => { setDraft(applyDraft(draft, steps)); setSelected(steps[0].id); setUpto(null); }} />
       )}
-      {confirmRun && <RunDialog name={name} spec={draft} onClose={() => setConfirmRun(false)} onGo={run} />}
+      {confirmRun && <RunDialog name={name} spec={draft} onClose={() => setConfirmRun(false)} onGo={() => run(confirmRun.replaceOnce)} />}
     </div>
   );
 }

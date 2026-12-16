@@ -277,6 +277,12 @@ export function suggestJoinKeys(left = [], right = []) {
   return { best: same[0] ?? null, others: same.slice(1) };
 }
 
+/** What a request to run does first: a pipeline with a model step goes through the cost dialog, whichever button asked (Run, or Replace once on a held run); the dialog
+ * carries whether the run is the one-time replace. */
+export function runStart({ hasAi, replaceOnce = false }) {
+  return hasAi ? { dialog: true, replaceOnce } : { dialog: false, replaceOnce };
+}
+
 /** Why the run button is grey ("" when it is not). */
 export function runBlockReason({ dirty, hasOutput, todo = 0, running = false }) {
   if (running) return t("pipeline.m.block.running");

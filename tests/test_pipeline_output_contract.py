@@ -733,6 +733,27 @@ class ScheduledFailure(rights_cases.DatasetRightsCase):
                 self.assertIn('A000', seen(who), who)
             self.assertNotIn('A000', seen('carl'))
 
+    def test_a_scheduled_held_run_is_read_in_the_general_words_by_a_reader_kept_from_the_output(self):
+        from ontology_poc_generator import type_access
+        with self.service() as (base, out):
+            team = self.scheduled(base, 'upsert', 'order_sync')
+            ids = {u['username']: u['id'] for u in team['admin'].get('/api/users')[1]['users']}
+            self.ok(team['ann'].post('/api/workspace/types', {'english_name': 'order_sync', 'name': 'Order sync', 'dataset': 'order_sync', 'key': ['订单号'], 'properties': [{'column': '订单号'}]}))
+            conn = rights_cases.open_workspace(out / 'workspace.sqlite')
+            try:
+                type_access.set_access(conn, 'order_sync', [ids['ann'], ids['bob']], 'Admin')
+            finally:
+                conn.close()
+            kept = [{c: f'{c}{i}' for c in COLUMNS[:2]} for i in range(2)]   # the source loses columns: the output would no longer write them
+            self.ok(team['bob'].post('/api/workspace/datasets/upload', {'files': [rights_cases.csv_part('订单', kept, target='订单', mode='overwrite')]}))
+            runs = self.server.run_schedules()
+            self.assertEqual([(r['status'], r['kind']) for r in runs], [('failed', 'pipeline')], runs)
+            latest = lambda who: team[who].get('/api/workspace/schedules')[1]['schedules'][0]['latest_run']
+            self.assertIn('order_sync', latest('ann')['error'])
+            self.assertTrue(latest('carl')['hidden'])
+            self.assertNotIn('order_sync', latest('carl')['error'])   # (the pipeline's own name is its target)
+            self.assertIsNone(latest('carl')['detail'])
+
 
 if __name__ == '__main__':
     unittest.main()
