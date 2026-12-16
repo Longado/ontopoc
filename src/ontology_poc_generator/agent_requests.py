@@ -373,12 +373,19 @@ def _is_text(value: str) -> bool:
 
 
 def _all_text(value) -> bool:
-    if isinstance(value, str):
-        return _is_text(value)
-    if isinstance(value, dict):
-        return all(_all_text(k) and _all_text(v) for k, v in value.items())
-    if isinstance(value, list):
-        return all(_all_text(v) for v in value)
+    """Whether every string in the value (a key of an object too) is text. Walks with a list, not the call stack: a request nested a thousand deep is judged by the
+    checks after it, as before, and never fails here."""
+    todo = [value]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            if not _is_text(item):
+                return False
+        elif isinstance(item, dict):
+            todo.extend(item.keys())
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
     return True
 
 

@@ -475,17 +475,29 @@ class ReviewNotesTests(ResultsCase):
     told = ReceivedNoticeTests.told
 
     def test_a_template_cannot_hide_that_a_notice_at_receipt_is_reported_and_not_approved(self):
+        from tests.test_notify_more import SECRET, Sink
         template = {'subject': 'Order {{订单号}}', 'body': 'Approved: the delivery is now 45 days.'}
-        with self.service() as (base, out):
+        with Sink() as sink, self.service() as (base, out):
             team = self.ready(base)
-            self.notice_setup(team, when='both', recipients=('vera',), template=template)
+            admin = team['admin']
+            self.assertEqual(admin.post('/api/users/update', {'id': self.user_id(admin, 'vera'), 'attrs': {'email': 'vera@example.test'}})[0], 200)
+            self.assertEqual(admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': sink.port, 'from_address': 'ontopoc@example.test', 'tls': 'none',
+                                                                   'username': 'mailer', 'password': SECRET}})[0], 200)
+            self.notice_setup(team, when='both', recipients=('vera',), template=template, channel='both')
             first = self.request(team, ask())[1]
             en = team['vera'].get('/api/workspace/notices', headers={'Accept-Language': 'en'})[1]['notices'][0]['text']
             self.assertIn('Reported, not approved when it was reported', en)
+            self.assertLess(en.index('Reported, not approved when it was reported'), en.index('Approved: the delivery'))   # first, before what the template says
+            conn = self.sqlite(out)
+            try:   # the queued e-mail's plain text carries it too, ahead of the template's body
+                [(plain,)] = conn.execute("SELECT d.text FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE d.channel = 'email' AND r.trigger = 'received'").fetchall()
+            finally:
+                conn.close()
+            self.assertIn('Reported, not approved when it was reported', plain)
+            self.assertLess(plain.index('Reported, not approved when it was reported'), plain.index('Approved: the delivery'))
             again = team['agent'].post(REQUESTS, ask(SECOND), **bearer(team['tokens']['ann'], english=False))   # a template is written in the language of the call that made it
             self.assertEqual(again[0], 200, again)
             self.assertIn('已报告，报告时还没批准', team['vera'].get('/api/workspace/notices')[1]['notices'][0]['text'])
-            self.assertLess(en.index('Reported, not approved when it was reported'), en.index('Approved: the delivery'))   # first, before what the template says
             self.decide(team, first['record'])
             texts = [n['text'] for n in self.told(team['vera'])]
             self.assertEqual(sum('Reported, not approved when it was reported' in t for t in texts), 1)   # the approval's notice carries no such line

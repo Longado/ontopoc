@@ -595,9 +595,9 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         if template:   # this person's own text: what they may not read is blank in it
             made = render(t, template, row, hidden_columns(conn, type_row['element_id'], person), person['display_name'], (approver or {}).get('display_name') or (approver or {}).get('username') or '')
             link = _link_line(link_of(template, content['type'], t, row))
-            mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')
             if trigger == 'received':   # a fixed line first in the body and the subject, whatever the template says: reported, not approved when it was reported
                 made = {**made, 'subject': _received_prefix() + made['subject'], 'body': _received_line() + ('\n\n' + made['body'] if made['body'].strip() else '')}
+            mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')   # after the line: the plain text, the HTML and the in-app text all carry it
             if model_text.ENABLED:
                 model_text.check('record', f'notice/{trigger}', {'text': _in_app_text(made)})
             told += send(conn, run_id, person, spec['channel'], content['name'], record_id, _in_app_text(made), made['subject'], email_text=mail,
