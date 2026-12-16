@@ -387,15 +387,16 @@ class Append(ContractCase):
         self.go()
         self.assertEqual(self.state()['rows'], 20)
 
-    def test_append_over_a_large_stored_dataset_with_a_people_edit_is_not_held(self):
+    def test_append_over_a_stored_dataset_above_the_per_run_cap_with_a_people_edit_is_not_held(self):
         self.make(spec_of('append'))
-        self.go()
+        self.go()   # 10 rows stored
         self.person('out', [{'id': 'k00001', 'name': 'edited'}])
-        self.source(rows_of(5, 10))
-        with mock.patch.object(wp, 'OUTPUT_CAP', 3):   # the stored version is above the per-run cap
-            pass
-        self.assertEqual(self.go()['status'], 'success')
-        self.assertEqual(self.state()['rows'], 15)
+        self.source(rows_of(2, 10))
+        with mock.patch.object(wp, 'OUTPUT_CAP', 3):   # the stored version is above what one run may hold; the run is not
+            run = self.go()
+        self.assertEqual(run['status'], 'success', run)
+        self.assertEqual(self.state()['rows'], 12)
+        self.assertEqual([r['name'] for r in self.stored() if r['id'] == 'k00001'], ['edited'])   # nothing was rewritten of the edit
 
 
 class KeyAndSchemaChanges(ContractCase):
@@ -449,6 +450,47 @@ class KeyAndSchemaChanges(ContractCase):
                 done = self.go(f'p_{mode}', replace_once=True)
                 self.assertEqual(done['status'], 'success', done)
                 self.assertEqual(list(self.stored(name)[0]), ['id', 'name'])
+
+
+class KeylessToKeyed(ContractCase):
+    def keyless(self, mode):
+        self.make(spec_of('append', key=None), name='p')
+        self.go()
+        self.source(rows_of(5, 10))
+        self.go()   # 15 rows, every id different
+        self.change(spec_of(mode))
+
+    def test_a_keyless_append_that_gets_a_key_goes_on_when_the_stored_values_are_unique_and_filled(self):
+        for mode in ('upsert', 'append'):
+            with self.subTest(mode):
+                self.tearDown()
+                self.setUp()
+                self.keyless(mode)
+                self.source(rows_of(5, 20))
+                run = self.go()
+                self.assertEqual(run['status'], 'success', run)
+                self.assertEqual(self.state()['rows'], 20)
+
+    def test_a_keyless_append_that_gets_a_key_is_held_when_the_stored_values_repeat(self):
+        self.make(spec_of('append', key=None), name='p')
+        self.go()
+        self.go()   # the same ten rows twice
+        self.change(spec_of('upsert'))
+        before = self.state()
+        run = self.go()
+        self.assertEqual(run['status'], 'failed')
+        self.assertIn('replace_once', run['error'])
+        self.assertEqual(self.state(), before)
+        self.assertEqual(run['hold'], [{'dataset': 'out', 'reason': 'key'}])
+
+    def test_a_held_run_says_what_it_is_held_for_and_a_run_that_was_not_says_nothing(self):
+        self.make(spec_of('append'), name='p')
+        ok = self.go()
+        self.assertNotIn('hold', ok)
+        self.change(spec_of('append', columns=['id', 'name']))
+        run = self.go()
+        self.assertEqual(run['hold'], [{'dataset': 'out', 'reason': 'columns'}])
+        self.assertNotIn('hold', run_detail(self.conn, 'p', ok['id'], None))
 
 
 class PageLines(ContractCase):
