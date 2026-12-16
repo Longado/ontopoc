@@ -614,6 +614,29 @@ class RedactedForReadersKeptFromTheOutput(KeptForReaders):
                     said.setdefault((mode, patch), set()).add(cy)
         self.assertTrue(all(len(v) == 1 for v in said.values()), said)   # the same words whatever the stored data was
 
+    def test_a_held_runs_words_do_not_name_the_output_or_its_columns_to_a_reader_kept_from_it(self):
+        said = set()
+        for column in ('qty', 'amount'):
+            for mode_change in ('columns', 'key'):
+                with self.subTest(column=column, held=mode_change):
+                    w = self.world()
+                    w.source([{'id': f'k{i}', 'name': f'n{i}', column: str(i)} for i in range(5)])
+                    w.make(spec_of('append'), name='p')
+                    w.go()
+                    w.change(spec_of('append', columns=['id', 'name']) if mode_change == 'columns' else spec_of('append', key=('name',)))
+                    run = w.go()
+                    self.assertEqual(run['status'], 'failed', run)
+                    self.assertTrue(run['hold'])
+                    w.type_on('out')
+                    admin = run_detail(w.conn, 'p', run['id'], self.ADMIN)
+                    self.assertTrue(admin['hold'] and ('out' in admin['error']))   # whoever may see the output reads the detail
+                    cy = run_detail(w.conn, 'p', run['id'], self.BUILDER)
+                    self.assertNotIn('hold', cy)
+                    for word in ('out', column, 'name', 'replace_once'):
+                        self.assertNotIn(word, cy['error'])
+                    said.add(cy['error'])
+        self.assertEqual(len(said), 1, said)
+
     def test_a_successful_runs_outputs_leave_out_a_dataset_kept_from_the_reader(self):
         self.make(spec_of(), name='p')
         run = self.go()
