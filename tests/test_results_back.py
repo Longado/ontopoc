@@ -554,3 +554,55 @@ class ReviewNotesTests(ResultsCase):
                     self.assertEqual(count('approved'), at_approval, when)
                 finally:
                     conn.close()
+
+    def test_the_fixed_line_is_in_the_plain_text_the_html_and_the_in_app_text_of_an_e_mail_notice(self):
+        from tests.test_notify_more import SECRET, Sink
+        template = {'subject': 'S {{订单号}}', 'body': 'B {{交付天数}}'}
+        with Sink() as sink, self.service() as (base, out):
+            team = self.ready(base)
+            admin = team['admin']
+            self.assertEqual(admin.post('/api/users/update', {'id': self.user_id(admin, 'vera'), 'attrs': {'email': 'vera@example.test'}})[0], 200)
+            self.assertEqual(admin.post('/api/settings', {'smtp': {'host': '127.0.0.1', 'port': sink.port, 'from_address': 'ontopoc@example.test', 'tls': 'none',
+                                                                   'username': 'mailer', 'password': SECRET}})[0], 200)
+            self.notice_setup(team, when='received', recipients=('vera',), channel='both', template=template)
+            self.assertEqual(self.request(team, ask(days='45'))[0], 200)
+            conn = self.sqlite(out)
+            try:
+                text, html = conn.execute("SELECT text, html FROM notify_delivery WHERE channel = 'email'").fetchone()
+                in_app = conn.execute("SELECT text FROM notice").fetchone()[0]
+            finally:
+                conn.close()
+            line = 'Reported, not approved when it was reported'
+            for where, body in (('plain text', text), ('html', html), ('in-app', in_app)):
+                self.assertIn(line, body, where)
+                self.assertIn('B 45', body, where)
+
+    def test_a_deeply_nested_request_is_never_a_500_and_a_reason_is_taken_as_before(self):
+        import urllib.error
+        import urllib.request
+        with self.service() as (base, out):
+            team = self.ready(base)
+
+            def raw(depth, **part):   # too deep for the test client to encode or read back: sent as text, the log read from the file
+                nest = '[' * depth + ']' * depth
+                head = json.dumps({'action': ACTION['name'], 'key': {'订单号': FIRST['订单号']}})[:-1]
+                body = head + ', ' + ', '.join(f'"{k}": {v.replace("NEST", nest)}' for k, v in part.items()) + '}'
+                call = urllib.request.Request(base + REQUESTS, data=body.encode(), method='POST',
+                                              headers={'Authorization': f'Bearer {team["tokens"]["ann"]}', 'Content-Type': 'application/json', 'Accept-Language': 'en'})
+                try:
+                    with urllib.request.urlopen(call) as got:
+                        return got.status
+                except urllib.error.HTTPError as exc:
+                    return exc.code
+            conn = self.sqlite(out)
+            try:
+                kept = lambda: conn.execute("SELECT COUNT(*) FROM agent_request WHERE outcome = 'refused'").fetchone()[0] if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'agent_request'").fetchone() else 0
+                for depth in (300, 900):   # what the route read before: a value that is not a number or text is refused and kept; a reason is taken
+                    before = kept()
+                    self.assertEqual(raw(depth, params='{"交付天数": NEST}'), 400, depth)
+                    self.assertEqual(kept(), before + 1, depth)
+                    self.assertEqual(raw(depth, params='{"交付天数": "4%d"}' % (depth % 10), reason='NEST'), 200, depth)
+                self.assertIn(raw(1000, params='{"交付天数": NEST}'), (400,))   # deeper than the reader takes: still an answer, never a dropped connection
+                self.assertIn(raw(1000, params='{"交付天数": "46"}', reason='NEST'), (200, 400))
+            finally:
+                conn.close()
