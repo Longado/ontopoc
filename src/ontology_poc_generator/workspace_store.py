@@ -1537,7 +1537,7 @@ def _place(sheet: str | None, rows: list[int], column: str | None = None) -> str
 
 
 def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[str], places: list[int] | None = None,
-                 sheet: str | None = None) -> tuple[list[dict], dict]:
+                 sheet: str | None = None, blanks_write: bool = False) -> tuple[list[dict], dict]:
     """The rows of a dataset after an update by key, and what the update did: {'changed', 'added', 'unchanged'}.
     A row of the new file whose key is already there replaces the values it carries; a key that is not there is appended after
     the existing rows; a row of the current data that the file does not mention stays, because an update never deletes. Keys are
@@ -1545,7 +1545,8 @@ def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[st
     ('blank_kept' counts the cells that kept a value; 'changed_keys' and 'added_keys' name the first KEY_LIST_LIMIT rows of each); columns the file does not carry keep their values; columns only the file
     carries are added (empty for rows it does not touch).
     Raises ValueError, with the reason in plain Chinese, when a key cannot be matched without guessing; with places (the file's row of each incoming record)
-    and the sheet, the refusal names where in the file."""
+    and the sheet, the refusal names where in the file. blanks_write (a pipeline's update by key: a blank from the source says "unknown now") writes a blank cell too, as
+    a change, where an upload leaves the stored cell."""
     row_of = (lambda i: places[i]) if places is not None and len(places) == len(incoming) else (lambda i: None)
     if not key_columns:
         raise ValueError(tr('按主键更新要先选出主键列', 'Updating by key needs the key columns chosen first'))
@@ -1590,8 +1591,8 @@ def merge_by_key(current: list[dict], incoming: list[dict], key_columns: list[st
             added_keys.append(_shown(tuple(r.get(c) for c in key_columns)))
             continue
         stored = rows[found[0]]
-        given = {c: r[c] for c in there if c not in key_columns and r.get(c) not in (None, '')}   # a key is what matched: its stored spelling stays
-        blank_kept += sum(1 for c in there if c not in key_columns and r.get(c) in (None, '') and stored.get(c) is not None)
+        given = {c: r[c] for c in there if c not in key_columns and (blanks_write or r.get(c) not in (None, ''))}   # a key is what matched: its stored spelling stays
+        blank_kept += 0 if blanks_write else sum(1 for c in there if c not in key_columns and r.get(c) in (None, '') and stored.get(c) is not None)
         taken = {**stored, **given}
         if taken != stored:
             rows[found[0]] = taken
@@ -1608,7 +1609,8 @@ NO_CHANGE = 'no change'   # the log line of an upload that changed nothing and w
 
 
 def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None, key_columns: list[str] | None = None,
-                rows_in: int | None = None, dropped: dict | None = None, diff: bool = False, places: list[int] | None = None, sheet: str | None = None) -> dict:
+                rows_in: int | None = None, dropped: dict | None = None, diff: bool = False, places: list[int] | None = None, sheet: str | None = None,
+                blanks_write: bool = False) -> dict:
     """What saving this file under `name` would do, decided without writing: the records the new version holds, its mode and the
     counts. No mode means a new dataset: refused when the name is taken, because which one is meant is the person's to say.
     With diff, a new version of a dataset that exists also says, row by row, what it adds, changes and removes against the current one
@@ -1639,7 +1641,7 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     as_stored = stored_names([k for r in records for k in r], stored)   # the file's headers as its upload stored them: oid as oid_2, a case repeat as name_2
     records = [{as_stored[k]: v for k, v in r.items()} for r in records]
     key_columns = [as_stored.get(c) or stored_names([c], stored)[c] for c in key_columns]   # a key may be named as the file writes it
-    merged, counts = merge_by_key(before, records, key_columns, places, sheet)
+    merged, counts = merge_by_key(before, records, key_columns, places, sheet, blanks_write)
     file_rows = len(records) + sum((dropped or {}).values())
     return {'name': name, 'mode': mode, 'records': merged, 'rows_in': None, 'dropped': None, 'key_columns': list(key_columns),
             'unchanged': not (counts['changed'] or counts['added']), 'current': current,

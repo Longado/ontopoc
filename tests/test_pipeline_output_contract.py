@@ -216,7 +216,7 @@ class WriteField(ContractCase):
                 self.assertEqual(self.state(f'out_{mode}')['rows'], 10)
 
     def test_upsert_needs_a_key_and_a_known_write_value_in_both_languages(self):
-        for bad, key, zh, en in ((None, None, None, None), ('upsert', None, '按主键更新', 'update by key'), ('merge', ('id',), '只能是', 'must be')):
+        for bad, key, zh, en in ((None, None, None, None), ('upsert', None, '按主键更新', 'needs a key'), ('merge', ('id',), '只能是', 'must be')):
             if bad is None:
                 continue
             with self.subTest(bad):
@@ -249,7 +249,7 @@ class WriteField(ContractCase):
         self.english()
         with self.assertRaises(TypeRefused) as caught:
             self.change(spec_of('append', key=('name',)), 'first')
-        self.assertIn('declared key', str(caught.exception))
+        self.assertIn('declare the key', str(caught.exception))
 
     def declare(self, dataset, key):
         content = json.dumps({'name': 't', 'dataset': dataset, 'key': key, 'properties': []})
@@ -411,7 +411,7 @@ class KeyAndSchemaChanges(ContractCase):
         self.assertEqual(self.state(), before)
         self.english()
         run = self.go()
-        self.assertIn('key changed', run['error'])
+        self.assertIn('key of the output "out" changed', run['error'])
         again = self.go(replace_once=True)
         self.assertEqual(again['status'], 'success', again)
         self.assertEqual(sorted(r['name'] for r in self.stored()), sorted(r['name'] for r in rows_of(10)))   # written as a replace, once

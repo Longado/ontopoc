@@ -35,11 +35,11 @@ from ontology_poc_generator.pipeline_llm import LlmRun, LlmService, cache_counts
 from ontology_poc_generator.pipeline_llm_review import review_rows, review_state
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, CATALOG, UPSTREAM, aggregation_options, lpad_notices, new_context, shift_notices, visible
 from ontology_poc_generator.pipelines import (
-    HOWS, OUTPUT_CAP, ROW_CAP, RUN_SECONDS, PipelineRunError, check_pipeline, compile_pipeline, dataset_key, deadline, needed_steps, run_pipeline, workspace_datasets)
+    HOWS, OUTPUT_CAP, OUTPUT_STORED_CAP, ROW_CAP, RUN_SECONDS, PipelineRunError, check_pipeline, compile_pipeline, dataset_key, deadline, needed_steps, run_pipeline, workspace_datasets)
 from ontology_poc_generator.row_rules import has_rules
 from ontology_poc_generator.type_access import dataset_hidden, view_input_hidden
 from ontology_poc_generator.workspace_store import (
-    DRAFTED_BY_MODEL, DRAFTED_MODEL_COLUMNS, SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
+    DRAFTED_BY_MODEL, DRAFTED_MODEL_COLUMNS, SelfConfirmation, StaleElement, _key_of, _whole, apply_upload, carry_model_marks, current_dataset, dataset_records, declared_key, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
 
@@ -235,9 +235,37 @@ def _check_outputs(conn, spec: dict, own: str, user: dict | None) -> None:
             raise TypeRefused(tr(f'数据集“{name}”已经是管道“{_content(element_row(conn, producer))["name"]}”的输出，一个数据集只能有一条管道写', f'The dataset "{name}" is already an output of the pipeline "{_content(element_row(conn, producer))["name"]}", and a dataset can only be written by one pipeline'), 409)
         if current_dataset(conn, name) is not None and producer is None and mode != 'new_version':
             raise TypeRefused(tr(f'已经有叫“{name}”的数据集，不是管道写的。要让这条管道接管它、以后写它的新版本，输出里写 "mode": "new_version"；要新建，请换一个名字', f'A dataset called "{name}" already exists and was not written by a pipeline. To let this pipeline take it over and write its new versions from now on, write "mode": "new_version" in the output; to create a new one, use another name'), 409)
+        if (step.get('write') or 'replace') != 'replace' and (declared := declared_key(conn, name)) is not None and _key_names(step) != declared:
+            raise TypeRefused(tr(f'输出“{name}”上的对象类型声明的主键是 {"、".join(declared)}，这个输出的主键要和它一样才能按主键更新或追加：换一个主键会改变对象的身份', f'The object types on the output "{name}" declare the key {", ".join(declared)}; an output that updates by key or appends must use the same key, because another key changes what an object is'), 409)
         upstream = reads | {n for r in reads for n in _upstream(conn, r, set())}
         if name in upstream:
             raise TypeRefused(tr(f'输出“{name}”也是这条管道（或它上游的管道）要读的数据，会绕成一圈', f'The output "{name}" is also data this pipeline (or a pipeline upstream of it) reads, which would go in a circle'), 409)
+
+
+def _key_names(step: dict) -> list[str]:
+    """The columns that make the key of an output step as written (pipelines._output): its one column, or the column built from several."""
+    key = step.get('key')
+    cols = key.get('columns') if isinstance(key, dict) else None
+    if not cols:
+        return []
+    return list(cols) if len(cols) == 1 and not key.get('as') else [key.get('as') or tr('键', 'key')]
+
+
+def _last_written(conn, pipeline: str | None, dataset_name: str) -> dict | None:
+    """The latest version of this dataset this pipeline wrote: {'id', 'write', 'key'} (what the pipeline recorded in the version's changes), or None."""
+    if pipeline is None:
+        return None
+    for dataset_id, changes in conn.execute('SELECT id, changes_json FROM dataset WHERE name = ? ORDER BY version DESC', (dataset_name,)):
+        made = (json.loads(changes) if changes else {}).get('pipeline') or {}
+        if made.get('id') == pipeline:
+            return {'id': dataset_id, 'write': made.get('write'), 'key': made.get('key')}
+    return None
+
+
+def _key_changed(conn, pipeline: str | None, step: dict, key: list[str]) -> bool:
+    """An output that updates by key or appends, whose last version this pipeline wrote that way on another key: the rows stored were merged on the old one."""
+    last = _last_written(conn, pipeline, step['name'])
+    return bool(last and last['write'] in ('upsert', 'append') and last['key'] is not None and list(last['key']) != list(key))
 
 
 def _outputs(spec: dict) -> list[str]:
@@ -491,7 +519,7 @@ def preview(conn, engine, payload: dict, user: dict | None, llm: LlmService | No
         drop_temporary(engine, found['resolved'])
     report = next(n for n in result['nodes'] if n['id'] == node)
     if report['type'] == 'output':
-        report['output']['status'] = output_status(conn, report['output'], _output_step(found['content']['spec'], node))
+        report['output']['status'] = output_status(conn, report['output'], _output_step(found['content']['spec'], node), name)
     return {'node': {k: v for k, v in report.items() if k not in ('sql', 'column_types')}, 'columns': captured['columns'], 'rows': captured['rows'], 'stats': captured['stats'],
             'basis': 'full', 'inputs': found['versions'], 'limit': PREVIEW_ROWS}
 
@@ -522,7 +550,7 @@ def summary(conn, engine, payload: dict, user: dict | None, llm: LlmService | No
     nodes = [{k: v for k, v in n.items() if k != 'sql'} for n in result['nodes']]
     for n in nodes:
         if n['type'] == 'output':
-            n['output']['status'] = output_status(conn, n['output'], _output_step(found['content']['spec'], n['id']))
+            n['output']['status'] = output_status(conn, n['output'], _output_step(found['content']['spec'], n['id']), name)
     first_error = str(first_error) if first_error else None
     return {'nodes': nodes, 'inputs': found['versions'], 'error': first_error, 'checked_steps': len(found['content']['spec']['steps'])}
 
@@ -553,13 +581,18 @@ def _spec_of(conn, payload: dict, user: dict | None) -> tuple[dict, str | None]:
     return _content(saved)['spec'], _content(saved)['name']
 
 
-def output_status(conn, report: dict, step: dict) -> dict:
+def output_status(conn, report: dict, step: dict, pipeline: str | None = None) -> dict:
     """The status line of an output: 匹配 (the columns it must have are all there), 丢列 (and some columns of the step it reads are left out), 错误 (a column the dataset
     it writes to already has is missing, so writing would break what reads it). The columns required are those of the dataset's current version when it exists, else the
-    columns chosen. A column is matched by its name."""
+    columns chosen. A column is matched by its name. An output that updates by key or appends keeps what people added, so its required columns are those of the version this
+    pipeline last wrote (none when it has written none)."""
     shown = [c['name'] for c in report['columns']]
     existing = current_dataset(conn, step['name'])
-    required = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (existing['id'],))] if existing else shown
+    base = existing
+    if existing and (step.get('write') or 'replace') != 'replace':
+        last = _last_written(conn, pipeline, step['name'])
+        base = {'id': last['id']} if last else None
+    required = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (base['id'],))] if base else shown
     matched = sum(1 for r in required if r in shown)
     dropped = len(report['dropped'])
     if matched < len(required):
@@ -635,7 +668,7 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
         result = _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, None,   # the whole data, as a run reads it
                           lambda c, report, compiled: stats.__setitem__(report['id'], node_stats(c, compiled['table'], compiled['columns'])),
                           llm_run(conn, llm, pipeline_id(content['name']), 'cache'))
-        problems = _output_problems(conn, result['nodes'], content['spec'])
+        problems = _output_problems(conn, result['nodes'], content['spec'], content['name'])
         if problems:
             raise TypeRefused(tr('；', '; ').join(problems), 409)
     except TypeRefused:
@@ -648,16 +681,23 @@ def _dry_run(conn, engine, row: dict, user: dict | None, llm: LlmService | None 
             'failures': {n['id']: n['failures'] for n in result['nodes'] if n.get('failures')}}
 
 
-def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
+def _output_problems(conn, nodes: list[dict], spec: dict, pipeline: str | None = None, once: bool = False) -> list[str]:
     """What stops each output being written: a column the dataset already has is missing, a key that repeats (the keys listed) or is empty, no rows."""
     problems, guest = [], _python_steps(spec)   # with a Python step, key values may be the guest's text: counts only, never the values
     for n in nodes:
         if n['type'] != 'output' or n.get('skipped'):
             continue
-        out, name = n['output'], _output_step(spec, n['id'])['name']
-        status = output_status(conn, out, _output_step(spec, n['id']))
-        if status['state'] == 'error':
-            problems.append(tr(f'输出“{name}”{status["text"]}', f'Output "{name}" {status["text"]}'))
+        step = _output_step(spec, n['id'])
+        out, name, mode = n['output'], step['name'], step.get('write') or 'replace'
+        status = output_status(conn, out, step, pipeline)
+        if mode != 'replace' and once and current_dataset(conn, name) and (status['state'] == 'error' or _key_changed(conn, pipeline, step, out['key'] or [])):
+            pass   # asked to be written once as a replace: the key or the columns changed, and the rows stored are rewritten
+        elif status['state'] == 'error':
+            problems.append(tr(f'输出“{name}”{status["text"]}', f'Output "{name}" {status["text"]}')
+                            + (tr('。按主键更新或追加不会丢掉别人加的列，但这条管道不再写这一列；要改定义后整表写一次，运行时写上 replace_once: true', '. An output that updates by key or appends keeps the columns people added, but this pipeline no longer writes this one; to change the definition and write the whole dataset once, run with replace_once: true') if mode != 'replace' else ''))
+        elif mode != 'replace' and _key_changed(conn, pipeline, step, out['key'] or []):
+            problems.append(tr(f'输出“{name}”的主键改了：已有的行是按旧主键合并的，没有写入。要按新主键整表写一次，运行时写上 replace_once: true；这会丢掉别人加的行和列',
+                               f'The key of the output "{name}" changed: the rows stored were merged on the old key, so nothing was written. To write the whole dataset once on the new key, run with replace_once: true; this drops the rows and columns people added'))
         if out['duplicate_keys'] and guest:
             problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复，多出 {out["duplicate_keys"]["extra_rows"]} 行；管道里有 Python 步骤，所以这里不列出重复的值，在预览里看',
                                f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats, {out["duplicate_keys"]["extra_rows"]} extra rows; the pipeline has a Python step, so the repeated values are not listed here: see them in the preview'))
@@ -666,7 +706,7 @@ def _output_problems(conn, nodes: list[dict], spec: dict) -> list[str]:
             problems.append(tr(f'输出“{name}”的主键有 {out["duplicate_keys"]["count"]} 个重复：{shown}', f'The key of the output "{name}" has {out["duplicate_keys"]["count"]} repeats: {shown}') + (tr('等', 'etc.') if out['duplicate_keys']['count'] > 10 else ''))
         if out['empty_keys']:
             problems.append(tr(f'输出“{name}”有 {out["empty_keys"]} 行的主键是空的', f'The output "{name}" has {out["empty_keys"]} rows with an empty key'))
-        if not n['rows_out']:
+        if not n['rows_out'] and not (mode != 'replace' and current_dataset(conn, name)):   # an empty run is nothing new for an output that updates or appends
             problems.append(tr(f'输出“{name}”没有一行，没有写数据集', f'The output "{name}" has no rows, so no dataset was written'))
     return problems
 
@@ -745,6 +785,7 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     node, the versions read, what was written. Returns the run (see run_detail)."""
     engine = engine or conn
     python_drift(conn)
+    replace_once = payload.get('replace_once') is True   # an output whose key or columns changed is written once as a replace
     row = _pipeline_row(conn, payload.get('id'), user, scheduled_version=scheduled_version)
     content, element_id = _content(row), row['element_id']
     _may_write_outputs(conn, content['spec'], user)   # before the run is kept: refused, as an upload to the same dataset would be
@@ -777,18 +818,18 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
             result = _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, feeds, take, llm_run(conn, llm, element_id, 'cache', known=filled))
         if any((n.get('llm') or {}).get('pending') for n in result['nodes']):   # rows that arrived after the model was asked have no answer
             raise PipelineRunError(tr('数据在问模型的这段时间里变了，有的行还没有答案，没有写数据集。请再运行一次', 'The data changed while the model was being asked, and some rows have no answer yet, so no dataset was written. Run it again'))
-        problems = _output_problems(conn, result['nodes'], content['spec'])
+        problems = _output_problems(conn, result['nodes'], content['spec'], content['name'], replace_once)
         problems += _keys_made_one_problems(content['spec'], made_one)
         if problems:
             raise PipelineRunError('；'.join(problems))
-        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {}, user)
+        written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {}, user, replace_once)
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
-        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000),
+        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec'])},   # a failed run wrote nothing: what it keeps stands where its writes would
                 **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
         log_line(conn, who or '未署名', element_id, 'run_failed', after={'run': run_id, 'error': str(exc)})
         return run_detail(conn, content['name'], run_id, user)
     except BaseException as exc:   # something not ours (the database): the run is not left "running"
-        _record(conn, run_id, status='failed', error=tr(f'运行出错：{exc}', f'Run failed: {exc}'), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000))
+        _record(conn, run_id, status='failed', error=tr(f'运行出错：{exc}', f'Run failed: {exc}'), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec'])})
         raise
     finally:
         if resolved:
@@ -800,8 +841,41 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
     return run_detail(conn, content['name'], run_id, user)
 
 
+def _kept(conn, spec: dict) -> list[dict]:
+    """What each output still holds after a run that wrote nothing: the version current and its rows."""
+    kept = []
+    for step in spec['steps']:
+        current = current_dataset(conn, step['name']) if step['type'] == 'output' else None
+        if current:
+            kept.append({'dataset': step['name'], 'version': current['version'], 'rows': current['rows_stored']})
+    return kept
+
+
+def _merge_plan(conn, name: str, existing: dict, records: list[dict], write: str, key: list[str]) -> dict:
+    """The plan for an output that updates by key or appends onto the dataset it already has. ValueError (in words) for a key that cannot be matched without guessing, or a
+    repeated key an append would add."""
+    if write == 'upsert':
+        if existing['rows_stored'] > OUTPUT_STORED_CAP:
+            raise PipelineRunError(tr(f'输出“{name}”里已经存了 {existing["rows_stored"]:,} 行，超过按主键更新最多 {OUTPUT_STORED_CAP:,} 行（合并在内存里做）；没有写入', f'The output "{name}" already holds {existing["rows_stored"]:,} rows, more than the {OUTPUT_STORED_CAP:,} an update by key merges (it merges in memory); nothing was written'))
+        try:
+            return plan_upload(conn, name, records, mode='update_by_key', key_columns=key, rows_in=len(records), blanks_write=True)
+        except ValueError as exc:
+            raise PipelineRunError(tr(f'输出“{name}”现有的数据按主键合并不了：{exc}', f'The data the output "{name}" already holds cannot be merged by key: {exc}')) from None
+    stored = dataset_records(conn, existing, _whole(existing, 'write'))
+    if key:
+        have = {_key_of(r, key) for r in stored}
+        again = [r for r in records if _key_of(r, key) in have]
+        if again:
+            first = tr('、', ', ').join(' | '.join(str(r.get(c)) for c in key) for r in again[:3])
+            raise PipelineRunError(tr(f'输出“{name}”有 {len(again)} 行的主键已经在数据里（最先的几个：{first}），追加会让主键重复，没有写入', f'The output "{name}" has {len(again)} rows whose key is already in the data (the first few: {first}); appending would repeat the key, so nothing was written'))
+    columns = list(dict.fromkeys([*(k for r in stored for k in r), *(k for r in records for k in r)]))
+    plan = plan_upload(conn, name, [{c: r.get(c) for c in columns} for r in [*stored, *records]], mode='overwrite', rows_in=len(stored) + len(records))
+    plan['changes'] = {'appended_rows': len(records), 'rows_before': existing['rows_stored']}
+    return plan
+
+
 def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, nodes: list[dict], outputs: dict, who: str | None, marks: dict | None = None,
-                   copies: dict | None = None, user: dict | None = None) -> list[dict]:
+                   copies: dict | None = None, user: dict | None = None, replace_once: bool = False) -> list[dict]:
     """Every output as a new dataset or a new version, carrying the run, the definition version and the input versions: all of them in one transaction, so a second
     output that cannot be written takes the first back. When the pipeline is not confirmed, what is confirmed on its outputs goes to needs_look (_flag_takeover). After
     the write, what reads each output is checked again. What the run sends back is told once for the whole run (one_telling)."""
@@ -815,13 +889,21 @@ def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, 
             for step in content['spec']['steps']:
                 if step['type'] != 'output' or step['id'] not in outputs:
                     continue
-                columns = next(n for n in nodes if n['id'] == step['id'])['output']['columns']
+                report = next(n for n in nodes if n['id'] == step['id'])['output']
+                columns, key, write = report['columns'], report['key'] or [], step.get('write') or 'replace'
                 repeated = (marks or {}).get(step['id']) or {}   # {column: None (this pipeline's join copied it) or the pipeline upstream that did}
                 records = [dict(zip([c['name'] for c in columns], r)) for r in outputs[step['id']]]
                 existing = current_dataset(conn, step['name'])
-                plan = plan_upload(conn, step['name'], records, mode='overwrite' if existing else None, rows_in=len(records))
-                plan['changes'] = {**plan['changes'], 'pipeline': {'id': content['name'], 'run': run_id, 'definition_version': content['definition_version'], 'inputs': versions}}
+                merging = write != 'replace' and existing is not None and not (replace_once and (output_status(conn, report, step, content['name'])['state'] == 'error' or _key_changed(conn, content['name'], step, key)))
+                if merging and not records:   # nothing new: the dataset stays as it is, and no version is written
+                    written.append({'dataset': step['name'], 'version': existing['version'], 'rows': 0, 'created_version': False, 'mode': write, 'write': write, 'recheck_error': None})
+                    continue
+                plan = _merge_plan(conn, step['name'], existing, records, write, key) if merging else plan_upload(conn, step['name'], records, mode='overwrite' if existing else None, rows_in=len(records))
+                plan['changes'] = {**plan['changes'], 'pipeline': {'id': content['name'], 'run': run_id, 'definition_version': content['definition_version'], 'inputs': versions,
+                                                                   **({'write': write, 'key': key} if write != 'replace' else {})}}
                 done = apply_upload(conn, plan, signer, origin=f'pipeline:{content["name"]}@run{run_id}')
+                if merging and done['created']:
+                    carry_model_marks(conn, done['dataset'], [existing], signer)   # a column that held what a model wrote still does, by its content
                 conn.executemany('INSERT OR IGNORE INTO column_mark(dataset_id, column_name, mark) VALUES (?, ?, ?)',
                                  [(done['dataset']['id'], c['name'], mark) for c in columns for mark in ('unsent', 'ai') if c.get(mark)])
                 conn.executemany('INSERT OR IGNORE INTO column_fan(dataset_id, column_name, origin) VALUES (?, ?, ?)',
@@ -836,7 +918,7 @@ def _write_outputs(conn, content: dict, row: dict, run_id: int, versions: dict, 
                 if done['created'] and row['state'] != 'confirmed':
                     _flag_takeover(conn, content['name'], [step['name']])
                 written.append({'dataset': step['name'], 'version': done['dataset']['version'], 'rows': len(records), 'created_version': done['created'], 'mode': plan['mode'],
-                                'recheck_error': None})
+                                **({'write': write} if write != 'replace' else {}), 'recheck_error': None})
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
@@ -1040,8 +1122,20 @@ def output_states(conn, row: dict) -> list[dict]:
             elif any(now.get(k) != v for k, v in was.items() if '@v' not in k):
                 moved = next(k for k, v in was.items() if '@v' not in k and now.get(k) != v)
                 state |= {'stale': True, 'cause': 'data', 'word': tr('数据变了', 'Data changed'), 'reason': tr(f'{moved} 从第 {was[moved]} 版变成了第 {now.get(moved)} 版，这份数据还是旧数据算的', f'{moved} changed from version {was[moved]} to version {now.get(moved)}, and this data was still worked out from the old data')}
+        if (step.get('write') or 'replace') != 'replace':   # only an output that does not replace says so: the page of a replace is what it was
+            state |= {'write': step['write'], 'write_text': _write_text(step)}
         out.append(state)
     return out
+
+
+def _write_text(step: dict) -> str:
+    """What an output that updates by key or appends does, in words, and that a person's changes to it are not yet checked against a later run."""
+    key = ', '.join(_key_names(step))
+    if step['write'] == 'upsert':
+        return tr(f'按主键更新（{key}）。主键相同的行，只更新这条管道写出的列，源数据里的空值也会写入。其他行和列都保留，包括别人加的。源数据里没有了的行不会被删除；别人删掉的行下一次运行会回来：要让某行一直排除，请用这条管道不写的列。别人改过的、这条管道写的单元格，现在还没有保护：下一次运行会照样覆盖。',
+                  f'Update by key ({key}). Rows with a matching key are updated in the columns this pipeline writes, an empty value from the source included. Other rows and columns stay, including ones people added. A row the source no longer has is not removed, and a row a person deletes comes back at the next run: to keep a row out, use a column this pipeline does not write. Cells in the columns this pipeline writes that people changed are not yet protected: the next run overwrites them.')
+    return tr(f'追加（{"主键 " + key if key else "没有主键：运行两次会把行加两次"}）。每次运行加入自己的行；主键已经在这里的运行会停下，不改任何东西。别人对这份数据的修改，现在还没有保护。',
+              f'Append ({"key " + key if key else "no key: running twice adds the rows twice"}). Each run adds its rows. A run whose key is already here stops and changes nothing. Changes people make to this data are not yet protected against a later run.')
 
 
 def list_pipelines(conn, user: dict | None) -> list[dict]:
@@ -1098,7 +1192,18 @@ def run_detail(conn, name: str, run_id: int, user: dict | None) -> dict:
     if found is None:
         raise TypeRefused(tr('没有这次运行', 'No such run'), 404)
     loads = lambda text: json.loads(text) if text else None
-    return {**_run_line(found), 'input_versions': loads(found[7]), 'nodes': loads(found[8]) or [], 'failures': loads(found[9]) or {}, 'outputs': loads(found[10]) or [], 'error': found[11]}
+    outputs = loads(found[10]) or []
+    kept = []
+    if isinstance(outputs, dict):   # a failed run: what each output still holds, not what was written
+        outputs, shown = [], outputs.get('kept') or []
+        for k in shown:
+            if dataset_hidden(conn, k['dataset'], user):   # a dataset this person may not see is not named to them
+                continue
+            rows = None if user is not None and _row_ruled(conn, k['dataset']) else k['rows']   # nor the size of rows a rule keeps from them
+            kept.append({'dataset': k['dataset'], 'version': k['version'], 'rows': rows})
+    return {**_run_line(found), 'input_versions': loads(found[7]), 'nodes': loads(found[8]) or [], 'failures': loads(found[9]) or {}, 'outputs': outputs, 'error': found[11],
+            **({'kept': kept, 'kept_text': [(tr(f'失败。“{k["dataset"]}”第 {k["version"]} 版仍是当前版本，{k["rows"]:,} 行，没有变化。', f'Failed. "{k["dataset"]}": Version {k["version"]} is still current, {k["rows"]:,} rows, unchanged.') if k['rows'] is not None else
+                                            tr(f'失败。“{k["dataset"]}”第 {k["version"]} 版仍是当前版本，没有变化。', f'Failed. "{k["dataset"]}": Version {k["version"]} is still current, unchanged.')) for k in kept]} if kept else {})}
 
 
 def pipeline_log(conn, name: str, user: dict | None) -> list[dict]:
