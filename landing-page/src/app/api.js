@@ -282,8 +282,9 @@ export const getNotices = () => request("/api/workspace/notices");
 export const readNotices = (fields) => send("/api/workspace/notices/read", fields);
 /** The route replaces all four, so every save sends them all: `channel` "in_app" | "email" | "both", `conditions` the notice conditions (all must hold). */
 /** `template` (the notice's own text, or null to take it away) is sent only when given: a save without it keeps the text on file. */
-export const setActionNotify = (action, recipients, channel, conditions, template) =>
-  send("/api/workspace/actions/notify", { action, recipients, channel, conditions, ...(template === undefined ? {} : { template }) });
+/** `when` ("approved" | "received" | "both") likewise: a save without it keeps the one on file. */
+export const setActionNotify = (action, recipients, channel, conditions, template, when) =>
+  send("/api/workspace/actions/notify", { action, recipients, channel, conditions, ...(template === undefined ? {} : { template }), ...(when === undefined ? {} : { when }) });
 /** The notice text filled for one object (`key`: its key columns), as this person may read it; `template` is a draft, else the saved one. */
 export const previewNotice = (action, key, template) => send("/api/workspace/actions/notify/preview", { action, key, ...(template === undefined ? {} : { template }) });
 /** The saved notice text, e-mailed to the person themself for one object. */

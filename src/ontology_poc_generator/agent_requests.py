@@ -344,6 +344,26 @@ def _idempotency_key(conn, fields: dict, payload: dict) -> str | None:
     return key
 
 
+def _receipt_notice(conn, fields: dict, row: dict, planned: dict, who: str | None, user: dict | None):
+    """What `_wait` runs in its write once the pending record is in it: the action's notice at receipt (notices.deliver, trigger received), when its `when` says so.
+    The conditions read the object as the request would leave it; the text says reported and not approved yet, and names the token and its person."""
+    from ontology_poc_generator import notices, object_actions
+    from ontology_poc_generator.object_types import _content
+
+    def tell(conn, record: int) -> None:
+        if notices.spec_of(conn, row['element_id'])['when'] == 'approved':
+            return
+        content, rec, t, found = _content(row), planned['record'], planned['type'], planned['found']
+        op = rec['op']
+        reported = {**(found or {}), **rec['after']} if op == 'edit' else {**rec['after'], **rec['key']} if op == 'create' else dict(found or {})
+        what = lambda: object_actions.approved_what(conn, op, content, t, planned['log']['object'], rec['before'], rec['after'], found, reported)   # in the language being spoken
+        label = fields.get('token_label') or ''
+        text = lambda: tr(f'“{content["name"]}”：令牌“{label}”（{who}）报告了：{what()}。还没批准，等建设者处理（请求 #{record}）',
+                          f'"{content["name"]}": reported by token "{label}" of {who}, not approved yet: {what()}. Waiting for a builder (request #{record})')
+        notices.deliver(conn, row, record, reported, text, None, columns=object_actions._named_columns(content, t, reported), trigger='received', requester=user)
+    return tell
+
+
 def _conflict(conn, fields: dict):
     _refuse(conn, fields, 'idempotency_conflict', 409, tr('这个 idempotency_key 已经用在另一个请求上：同一个键只能重放同一个请求，新的一次尝试要用新的键',
                                                           'This idempotency_key was already used for another request: a key replays only the same request, and a new attempt needs a new key'))
@@ -403,11 +423,14 @@ def submit(conn, payload, who: str | None, user: dict | None) -> dict:
     except TypeRefused as exc:   # more than one row holds the key
         refuse('ambiguous_key', exc.status, str(exc))
     try:
-        request, record = _wait(conn, fields, planned, who, user, idem)
+        request, record = _wait(conn, fields, planned, who, user, idem, _receipt_notice(conn, fields, row, planned, who, user))
     except _Held as raced:   # another send of the same key made the record while this one was checked
         if not raced.same:
             _conflict(conn, fields)
         return _replayed(conn, fields, raced.line, user)
+    from ontology_poc_generator import notice_email, notices
+    if notices.email_queued(conn, record, 'received'):   # sent by the service's sender, after the commit and outside the lock
+        notice_email.wake(conn)
     return {'request': request, 'record': record, 'state': 'waiting'}
 
 

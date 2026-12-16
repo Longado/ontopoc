@@ -196,6 +196,11 @@ test("the notice says when it goes: after approval unless the action says otherw
 
 test("a run told at receipt says so in its line, one told at approval reads as before", () => {
   const run = { outcome: "sent", counts: { in_app_sent: 1 } };
-  assert.equal(noticeRunText({ ...run, trigger: "approved" }), noticeRunText(run));
-  assert.match(noticeRunText({ ...run, trigger: "received" }), /^Received: /);
+  setLocale("en");
+  try {
+    assert.equal(noticeRunText({ ...run, trigger: "approved" }), noticeRunText(run));
+    assert.match(noticeRunText({ ...run, trigger: "received" }), /^Received: Sent: /);
+  } finally {
+    setLocale("zh");
+  }
 });

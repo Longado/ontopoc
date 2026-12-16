@@ -314,7 +314,7 @@ class ReceivedNoticeTests(ResultsCase):
         return body
 
     def told(self, client):
-        return client.get('/api/workspace/notices')[1]['notices']
+        return client.get('/api/workspace/notices', headers={'Accept-Language': 'en'})[1]['notices']
 
     def test_without_when_nobody_is_told_at_receipt_and_the_setting_reads_back_as_approved(self):
         with self.service() as (base, out):
@@ -341,11 +341,12 @@ class ReceivedNoticeTests(ResultsCase):
                 status, body = team['ann'].post(NOTIFY, {'action': ACTION['name'], 'recipients': [], 'when': bad})
                 self.assertEqual(status, 400, (bad, body))
             self.setup_notice(team, when='received')
-            status, body = team['ann'].post(NOTIFY, {'action': ACTION['name'], 'recipients': [{'kind': 'people', 'user_ids': [self.user_id(team['admin'], 'vera')]}], 'channel': 'in_app'})
+            both = [self.user_id(team['admin'], n) for n in ('vera', 'root')]
+            status, body = team['ann'].post(NOTIFY, {'action': ACTION['name'], 'recipients': [{'kind': 'people', 'user_ids': both}], 'channel': 'in_app'})
             self.assertEqual((status, body['when']), (200, 'received'), body)   # the page before `when` saves the rest and leaves it
             log = [e for e in team['ann'].get(ACTION_URL)[1]['log'] if e['change'] == 'notify_changed']
             self.assertEqual(len(log), 1)
-            self.assertIn('received', json.dumps(log[0], ensure_ascii=False))   # a change of when is in the action's log like the other notice changes
+            self.assertIn('收到请求时', json.dumps(log[0], ensure_ascii=False))   # a change of when is in the action's log like the other notice changes
 
     def test_received_tells_at_receipt_in_words_that_say_reported_and_not_approved_and_the_approval_tells_nobody_again(self):
         with self.service() as (base, out):
@@ -395,29 +396,42 @@ class ReceivedNoticeTests(ResultsCase):
             self.assertEqual([(t, o) for t, o, _ in notified(out)], [('received', 'sent'), ('received', 'condition_false')])
             self.assertEqual(len(self.told(team['vera'])), 1)
 
-    def test_a_recipient_who_may_not_read_the_row_or_a_column_it_quotes_is_skipped_at_receipt_and_learns_nothing(self):
+    def test_a_recipient_who_may_not_read_the_row_is_skipped_at_receipt_and_the_run_is_not_there_for_a_reader_limited_the_same_way(self):
         with self.service() as (base, out):
             team = self.ready(base)
             admin = team['admin']
             self.setup_notice(team, when='received', recipients=('vera', 'bob', 'root'))
-            vera = self.user_id(admin, 'vera')
-            # a row rule keeps FIRST's order from Vera; a column kept from Bob is one the notice quotes
-            rule = [{'column': '客户编号', 'value': SECOND['客户编号'], 'user_ids': [vera]}, {'user_ids': [self.user_id(admin, 'ann'), self.user_id(admin, 'bob'), self.user_id(admin, 'root')]}]
+            vera, bob = self.user_id(admin, 'vera'), self.user_id(admin, 'bob')
+            rule = [{'column': '客户编号', 'value': SECOND['客户编号'], 'user_ids': [vera, bob]}, {'user_ids': [self.user_id(admin, 'ann'), self.user_id(admin, 'root')]}]
             self.assertEqual(admin.post('/api/workspace/row-rules', {'type': 'order', 'rules': rule})[0], 200)
-            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [self.user_id(admin, 'root'), self.user_id(admin, 'ann')]})[0], 200)
-            first = self.request(team, ask(days='45'))
-            self.assertEqual(first[0], 200, first)
-            self.assertEqual(self.told(team['vera']), [])
-            self.assertEqual(self.told(team['bob']), [])
+            self.assertEqual(self.request(team, ask(days='45'))[0], 200)   # FIRST's customer is not the one they may read
+            self.assertEqual((self.told(team['vera']), self.told(team['bob'])), ([], []))
             self.assertEqual(len(self.told(admin)), 1)
             conn = self.sqlite(out)
             try:
                 reasons = dict(conn.execute("SELECT user_id, reason FROM notify_delivery WHERE outcome = 'skipped'").fetchall())
             finally:
                 conn.close()
-            self.assertEqual(reasons, {vera: 'no_access', self.user_id(admin, 'bob'): 'no_access'})
-            # what the limited reader sees of the action's runs is what they would see without the row: none
-            self.assertEqual(team['vera'].get(ACTION_URL)[1]['notify']['runs'], [])
+            self.assertEqual(reasons, {vera: 'no_access', bob: 'no_access'})
+            # what the limited builder reads of the action's runs is what they would read if the row did not exist: none; the admin reads the run
+            self.assertEqual(team['bob'].get(ACTION_URL)[1]['notify']['runs'], [])
+            self.assertEqual([r['trigger'] for r in admin.get(ACTION_URL)[1]['notify']['runs']], ['received'])
+
+    def test_a_recipient_kept_from_a_column_the_notice_quotes_is_skipped_at_receipt(self):
+        with self.service() as (base, out):
+            team = self.ready(base)
+            admin = team['admin']
+            self.setup_notice(team, when='received', recipients=('vera', 'root'))
+            vera = self.user_id(admin, 'vera')
+            self.assertEqual(admin.post('/api/workspace/column-access', {'type': 'order', 'column': '交付天数', 'visible_to': [self.user_id(admin, n) for n in ('root', 'ann', 'bob')]})[0], 200)
+            self.assertEqual(self.request(team, ask(days='45'))[0], 200)
+            self.assertEqual(self.told(team['vera']), [])
+            self.assertEqual(len(self.told(admin)), 1)
+            conn = self.sqlite(out)
+            try:
+                self.assertEqual(conn.execute("SELECT user_id, reason FROM notify_delivery WHERE outcome = 'skipped'").fetchall(), [(vera, 'no_access')])
+            finally:
+                conn.close()
 
     def test_a_notice_of_one_run_is_read_by_its_own_columns_not_the_other_runs(self):
         template = {'subject': 'Order {{订单号}}', 'body': 'Amount: [{{金额}}]'}
