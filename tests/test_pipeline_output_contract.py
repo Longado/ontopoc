@@ -521,6 +521,89 @@ class KeptForReaders(ContractCase):
         self.assertEqual(run_detail(self.conn, 'p', run, {'id': 9, 'role': 'builder', 'username': 'x', 'display_name': 'x'})['kept'][0]['rows'], 10)
 
 
+class RedactedForReadersKeptFromTheOutput(KeptForReaders):
+    """Security review of 84aa9e4e: a failed run's error, a successful run's outputs, and what a one-time replace leaves behind."""
+    BUILDER = {'id': 5, 'role': 'builder', 'username': 'cy', 'display_name': 'Cy'}
+    ADMIN = {'id': 1, 'role': 'admin', 'username': 'ann', 'display_name': 'Ann'}
+
+    def stored_failure(self, mode, keys):
+        """A run of `mode` on 'out' that fails on the data the output already holds; the stored keys are the ones given."""
+        self.source([{'id': k, 'name': 'x', 'qty': '1'} for k in keys])
+        self.make(spec_of(mode), name='p')
+        self.go()
+        if mode == 'upsert':   # a person gave the stored rows a repeated key
+            rows = self.stored()
+            plan = plan_upload(self.conn, 'out', [*rows, {**rows[0]}], mode='overwrite')
+            apply_upload(self.conn, plan, 'bob')
+            self.conn.commit()
+        return self.go()
+
+    def world(self):
+        """A fresh workspace for one case."""
+        other = type(self)('test_append_over_the_stored_cap_is_refused_with_the_number')
+        other.setUp()
+        self.addCleanup(other.close)
+        self.addCleanup(other.dir.cleanup)
+        return other
+
+    def test_a_stored_data_error_does_not_tell_a_reader_kept_from_the_output_what_it_holds(self):
+        said = {}
+        for mode, patch in (('append', None), ('upsert', None), ('append', 'cap'), ('upsert', 'cap')):
+            for keys in (['k00000', 'k00001', 'k00002'], ['z9', 'z8', 'z7']):
+                with self.subTest(mode=mode, patch=patch, keys=keys[0]):
+                    w = self.world()
+                    w.source([{'id': k, 'name': 'x', 'qty': '1'} for k in keys])
+                    w.make(spec_of(mode), name='p')
+                    w.go()
+                    if patch is None and mode == 'upsert':   # a person gave the stored rows a repeated key
+                        rows = w.stored()
+                        apply_upload(w.conn, plan_upload(w.conn, 'out', [*rows, {**rows[0]}], mode='overwrite'), 'bob')
+                        w.conn.commit()
+                    with mock.patch.object(wp, 'OUTPUT_STORED_CAP', 2 if patch else 1_000_000):
+                        run = w.go()
+                    self.assertEqual(run['status'], 'failed', run)
+                    w.type_on('out')
+                    full = run_detail(w.conn, 'p', run['id'], self.ADMIN)['error']
+                    self.assertTrue(any(k in full for k in keys) or '3' in full, full)   # an admin reads the detail
+                    cy = run_detail(w.conn, 'p', run['id'], self.BUILDER)['error']
+                    for k in keys:
+                        self.assertNotIn(k, cy)
+                    self.assertNotRegex(cy, r'\d')   # no count, no row number
+                    said.setdefault((mode, patch), set()).add(cy)
+        self.assertTrue(all(len(v) == 1 for v in said.values()), said)   # the same words whatever the stored data was
+
+    def test_a_successful_runs_outputs_leave_out_a_dataset_kept_from_the_reader(self):
+        self.make(spec_of(), name='p')
+        run = self.go()
+        self.assertEqual([o['dataset'] for o in run_detail(self.conn, 'p', run['id'], self.BUILDER)['outputs']], ['out'])
+        self.type_on('out')
+        self.assertEqual(run_detail(self.conn, 'p', run['id'], self.BUILDER)['outputs'], [])
+        self.assertNotIn('"out"', json.dumps(run_detail(self.conn, 'p', run['id'], self.BUILDER)))
+        self.assertEqual([o['dataset'] for o in run_detail(self.conn, 'p', run['id'], self.ADMIN)['outputs']], ['out'])
+
+    def test_a_one_time_replace_is_noted_in_the_run_the_version_and_the_audit_with_who_sent_it(self):
+        self.make(spec_of('upsert'))
+        self.go()
+        self.change(spec_of('upsert', key=('name',)))
+        run = self.go(replace_once=True)
+        self.assertEqual(run['status'], 'success', run)
+        self.assertEqual([o.get('replace_once') for o in run['outputs']], [True])
+        changes = json.loads(self.conn.execute('SELECT changes_json FROM dataset WHERE id = ?', (current_dataset(self.conn, 'out')['id'],)).fetchone()[0])
+        self.assertEqual(changes['pipeline']['replace_once'], 'ann')
+        lines = [json.loads(a) for (a,) in self.conn.execute("SELECT after_json FROM log WHERE change = 'run' AND element_id = 'pipeline:p'")]
+        self.assertEqual([l.get('replace_once') for l in lines if l.get('run') == run['id']], ['ann'])
+
+    def test_append_over_the_stored_cap_is_refused_with_the_number(self):
+        self.make(spec_of('append'))
+        self.go()
+        with mock.patch.object(wp, 'OUTPUT_STORED_CAP', 5):
+            self.source(rows_of(5, 10))
+            run = self.go()
+        self.assertEqual(run['status'], 'failed')
+        self.assertIn('5', run['error'])
+        self.assertEqual(self.state()['rows'], 10)
+
+
 from tests import test_dataset_rights as rights_cases   # the module, so its test classes are not collected a second time here
 from tests.test_sources import COLUMNS
 
