@@ -265,7 +265,14 @@ def _last_written(conn, pipeline: str | None, dataset_name: str) -> dict | None:
 def _key_changed(conn, pipeline: str | None, step: dict, key: list[str]) -> bool:
     """An output that updates by key or appends, whose last version this pipeline wrote that way on another key: the rows stored were merged on the old one."""
     last = _last_written(conn, pipeline, step['name'])
-    return bool(last and last['write'] in ('upsert', 'append') and last['key'] is not None and list(last['key']) != list(key))
+    if not (last and last['write'] in ('upsert', 'append') and last['key'] is not None and list(last['key']) != list(key)):
+        return False
+    existing = current_dataset(conn, step['name'])
+    if not last['key'] and key and existing and existing['rows_stored'] <= OUTPUT_STORED_CAP:   # from no key to a key: nothing is rewritten when the rows stored already tell themselves apart by it
+        rows = dataset_records(conn, existing, _whole(existing, 'write'))
+        filled = all(r.get(c) not in (None, '') for r in rows for c in key)
+        return not (filled and len({_key_of(r, key) for r in rows}) == len(rows))
+    return True
 
 
 def _outputs(spec: dict) -> list[str]:
@@ -711,6 +718,22 @@ def _output_problems(conn, nodes: list[dict], spec: dict, pipeline: str | None =
     return problems
 
 
+def _holds(conn, nodes: list[dict], spec: dict, pipeline: str | None) -> list[dict]:
+    """The outputs a run is held for until it is run once as a replace (replace_once): [{'dataset', 'reason': 'key' (the key changed) | 'columns' (a column it kept is no longer written)}]."""
+    held = []
+    for n in nodes:
+        if n['type'] != 'output' or n.get('skipped'):
+            continue
+        step = _output_step(spec, n['id'])
+        if (step.get('write') or 'replace') == 'replace' or current_dataset(conn, step['name']) is None:
+            continue
+        if output_status(conn, n['output'], step, pipeline)['state'] == 'error':
+            held.append({'dataset': step['name'], 'reason': 'columns'})
+        elif _key_changed(conn, pipeline, step, n['output']['key'] or []):
+            held.append({'dataset': step['name'], 'reason': 'key'})
+    return held
+
+
 def _keys_made_one_problems(spec: dict, made_one: dict) -> list[str]:
     """An output whose distinct keys would be stored as one key (keys_made_one): refused, naming the keys, rather than written with a key that repeats under a run
     that said it does not."""
@@ -821,10 +844,12 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
         problems = _output_problems(conn, result['nodes'], content['spec'], content['name'], replace_once)
         problems += _keys_made_one_problems(content['spec'], made_one)
         if problems:
-            raise PipelineRunError('；'.join(problems))
+            stopped = PipelineRunError('；'.join(problems))
+            stopped.holds = _holds(conn, result['nodes'], content['spec'], content['name'])   # what a person may release by running it once as a replace
+            raise stopped
         written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {}, user, replace_once)
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
-        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec']), **({'stored': True} if isinstance(exc, StoredDataError) else {})},   # a failed run wrote nothing: what it keeps stands where its writes would
+        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec']), **({'stored': True} if isinstance(exc, StoredDataError) else {}), **({'holds': exc.holds} if getattr(exc, 'holds', None) else {})},   # a failed run wrote nothing: what it keeps stands where its writes would
                 **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
         log_line(conn, who or '未署名', element_id, 'run_failed', after={'run': run_id, 'error': STORED_REFUSED() if isinstance(exc, StoredDataError) else str(exc)})   # the audit is read by people who may not see the output
         return run_detail(conn, content['name'], run_id, user)
@@ -1208,14 +1233,18 @@ def run_detail(conn, name: str, run_id: int, user: dict | None) -> dict:
         outputs, shown, stored = [], outputs.get('kept') or [], outputs.get('stored')
         if stored and any(unseen(k['dataset']) for k in shown):   # the words of a refusal made of the output's own rows (keys, counts) go only to a reader who may see them
             error = STORED_REFUSED()
+        holds = [h for h in (loads(found[10]) or {}).get('holds') or [] if not unseen(h['dataset'])]
         for k in shown:
             if dataset_hidden(conn, k['dataset'], user):   # a dataset this person may not see is not named to them
                 continue
             rows = None if user is not None and user['role'] != 'admin' and _row_ruled(conn, k['dataset']) else k['rows']   # nor the size of rows a rule keeps from them (an admin holds every row)
             kept.append({'dataset': k['dataset'], 'version': k['version'], 'rows': rows})
-    else:   # a run that wrote: a dataset kept from this reader is not named to them, nor its version or size
+    else:
+        holds = []
+        # a run that wrote: a dataset kept from this reader is not named to them, nor its version or size
         outputs = [o for o in outputs if not unseen(o['dataset'])]
     return {**_run_line(found), 'input_versions': loads(found[7]), 'nodes': loads(found[8]) or [], 'failures': loads(found[9]) or {}, 'outputs': outputs, 'error': error,
+            **({'hold': holds} if holds else {}),
             **({'kept': kept, 'kept_text': [(tr(f'失败。“{k["dataset"]}”第 {k["version"]} 版仍是当前版本，{k["rows"]:,} 行，没有变化。', f'Failed. "{k["dataset"]}": Version {k["version"]} is still current, {k["rows"]:,} rows, unchanged.') if k['rows'] is not None else
                                             tr(f'失败。“{k["dataset"]}”第 {k["version"]} 版仍是当前版本，没有变化。', f'Failed. "{k["dataset"]}": Version {k["version"]} is still current, unchanged.')) for k in kept]} if kept else {})}
 

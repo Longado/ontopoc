@@ -123,7 +123,7 @@ function StepSearch({ steps, onPick }) {
 }
 
 /** The result of a run, as a toast at the bottom of the page: one sentence, a link to the record, a close button. A success goes away by itself; a failure stays until closed. */
-function RunToast({ name, run, onClose }) {
+function RunToast({ name, run, onClose, onReplaceOnce }) {
   const failed = run.status === "failed";
   useEffect(() => {
     if (failed) return undefined;
@@ -137,6 +137,8 @@ function RunToast({ name, run, onClose }) {
         <strong>{t(failed ? "pipeline.editor.toast.failed" : "pipeline.editor.toast.ok", { id: run.id })}</strong>
         <span>{t("pipeline.editor.toast.took", { time: durationText(run.duration_ms) })}</span>
         {run.outputs.map((o) => <span key={o.dataset}>{t("pipeline.editor.toast.wrote", { rows: rowsText(o.rows), version: o.version })} <a href={hrefFor({ page: "dataset", name: o.dataset, tab: "fields" })}>{o.dataset}</a></span>)}
+        {(run.hold ?? []).map((h) => <span key={h.dataset}>{t(`pipeline.editor.hold.${h.reason}`, { dataset: h.dataset })} {t("pipeline.editor.hold.warn", { dataset: h.dataset })}</span>)}
+        {onReplaceOnce && (run.hold ?? []).length > 0 && <button type="button" className="pl-btn" onClick={onReplaceOnce}>{t("pipeline.editor.hold.action")}</button>}
       </div>
       <a className="pl-toast-link" href={hrefFor({ page: "pipeline", name, view: "run", run: run.id })}>{t("pipeline.editor.toast.view")}</a>
       <button type="button" className="icon-btn" onClick={onClose} aria-label={t("pipeline.editor.toast.close")}><PIcon name="close" /></button>
@@ -234,12 +236,12 @@ export function PipelineEditor({ detail, reload }) {
     }
     setSaving(false);
   };
-  const run = async () => {
+  const run = async (replaceOnce = false) => {
     setAttempted(true);
     setRunning(true);
     setError("");
     try {
-      const made = await runPipeline(name);
+      const made = await runPipeline(name, replaceOnce === true);
       const record = await getPipelineRun(name, made.id);   // stay on the graph: the run's rows are drawn on its cards
       setRan(record);
       setToast(record);
@@ -331,7 +333,7 @@ export function PipelineEditor({ detail, reload }) {
             <button type="button" className="secondary pl-btn" onClick={() => setAsking(true)} disabled={!options?.model_ready} title={options && !options.model_ready ? t("pipeline.editor.aiNoModel") : t("pipeline.editor.aiHint")}><PIcon name="sparkle" /> {t("pipeline.editor.ai")}</button>
             <button type="button" className="secondary pl-btn" onClick={save} disabled={!dirty || saving}>{saving ? t("pipeline.editor.saving") : t("pipeline.editor.save")}</button>
             <span className="run-wrap" title={reason || t("pipeline.editor.runHint")}>
-              <button type="button" className="primary pl-btn" onClick={() => (hasAi ? setConfirmRun(true) : run())} disabled={Boolean(reason)}><PIcon name="play" size={14} /> {running ? t("pipeline.editor.running") : t("pipeline.editor.run")}</button>
+              <button type="button" className="primary pl-btn" onClick={() => (hasAi ? setConfirmRun(true) : run(false))} disabled={Boolean(reason)}><PIcon name="play" size={14} /> {running ? t("pipeline.editor.running") : t("pipeline.editor.run")}</button>
             </span>
           </>
         )}
@@ -380,6 +382,7 @@ export function PipelineEditor({ detail, reload }) {
               <StepSearch steps={draft.steps} onPick={select} />
             </div>
             <div className="pl-notices">
+              {(detail.outputs ?? []).filter((o) => o.write_text).map((o) => <p key={o.dataset} className="pl-note neutral"><PIcon name="info" size={14} /><span>{t("pipeline.editor.writeNote", { dataset: o.dataset, text: o.write_text })}</span></p>)}
               {maybeStale && <p className="pl-note neutral"><PIcon name="clock" size={14} /><span>{maybeStale}</span></p>}
               {error && <p className="pl-note bad" role="alert"><PIcon name="alert" size={14} /><span>{friendlyError(error, draft.steps)} {error.includes(CHANGED_BY_OTHER) && <button type="button" className="plain" onClick={reload}>{t("pipeline.editor.reload")}</button>}</span></p>}
               {problem && (quiet
@@ -416,7 +419,7 @@ export function PipelineEditor({ detail, reload }) {
           </aside>
         )}
       </div>
-      {toast && <RunToast name={name} run={toast} onClose={() => setToast(null)} />}
+      {toast && <RunToast name={name} run={toast} onClose={() => setToast(null)} onReplaceOnce={reason ? null : () => { setToast(null); run(true); }} />}
       {asking && (
         <AiDraftPanel name={name} spec={draft} selected={selected} onClose={() => setAsking(false)}
           onApply={(steps) => { setDraft(applyDraft(draft, steps)); setSelected(steps[0].id); setUpto(null); }} />
