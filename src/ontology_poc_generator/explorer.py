@@ -766,7 +766,7 @@ def _relations_of(conn, user: dict | None, english: str) -> list[dict]:
                 relations.append({'id': rc['english_name'], 'name': name_from(rc, side), **({'relation_name': rc['name']} if name_from(rc, side) != rc['name'] else {}),
                                   'side': side, 'other': other, 'other_name': _content(element_row(conn, type_id(other)))['name'],
                                   'state': rel['state'], 'confirmed': rel['state'] == 'confirmed', 'cardinality': rc['cardinality'], 'who_can_confirm': who,
-                                  **({'link': rc['link']['dataset']} if rc.get('link') else {})})
+                                  **({'link': rc['link']['dataset']} if rc.get('link') else {}), **({'link_default': rc['link_default']} if rc.get('link_default') and rel['state'] == 'confirmed' else {})})   # said only once confirmed
     return relations
 
 
@@ -1068,7 +1068,10 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
         return {**out, 'standing': _standing(conn, used, _fan_notes(conn, table, [group, measure], user), user), **_histogram(texts, chart['bins'])}
     finish = lambda body, drawn=None: _flagged(conn, {**out, **body}, used, _fan_notes(conn, table, [group, measure], user), measure, doubled, by_group, drawn, user)
     other = None   # the rows a group through a relation does not place
-    links = chart.get('links')
+    links, by_default = chart.get('links'), False
+    if links is None and reached is not None:   # nothing chosen: the relation's default, when it has one
+        links = next((r['link_default'] for r in _relations_of(conn, user, query['type']) if r['id'] == chart['group'].split(':', 2)[1] and r.get('link_default') and r['confirmed']), None)   # only a confirmed default: one that waits changes nothing
+        by_default = links is not None
     if rows is not None:
         db, source = _memory(_pairs(rows, group, measure)), ('SELECT g, m FROM t', [])
         if unplaced is not None:
@@ -1082,10 +1085,10 @@ def explore_chart(conn, user: dict | None, raw_query, raw_chart, used_out: list 
         no_link = None
         if reached is not None and links is None:
             out = {**out, **_unplaced(other, left_out, reached, measure, chart)}
-        elif reached is not None:   # the choice was made: the objects with no linked object are left out (inner) or are a group of their own (kept), counted either way
+        elif reached is not None:   # (a default of the relation is a choice nobody made: said as coming from the relation)   # the choice was made: the objects with no linked object are left out (inner) or are a group of their own (kept), counted either way
             no_link = _no_link(other, left_out, measure, chart)
             n = no_link['rows'] if no_link else 0
-            out = {**out, 'rows': total - n if links == 'inner' else total, 'links': {'mode': links, 'kept_without_link': n if links == 'kept' else 0, 'left_out': n if links == 'inner' else 0, 'through': reached['other_name']}}
+            out = {**out, 'rows': total - n if links == 'inner' else total, 'links': {'mode': links, 'kept_without_link': n if links == 'kept' else 0, 'left_out': n if links == 'inner' else 0, 'through': reached['other_name'], **({'from': 'relation'} if by_default else {})}}
             if links == 'kept' and kind == 'number':   # one value over every object
                 if db is not conn:
                     db.close()
@@ -1149,7 +1152,8 @@ def reach_options(conn, user: dict | None, english: str) -> list[dict]:
         other = _content(element_row(conn, type_id(rel['other'])))
         link = as_list(_content(element_row(conn, relation_id(rel['id'])))[f'{"to" if rel["side"] == "from" else "from"}_column'])
         kept = hidden_columns(conn, type_id(rel['other']), user)
-        out += [{'key': f'{VIA}{rel["id"]}:{p["column"]}', 'name': tr(f'{rel["other_name"]}的{p["name"]}', f'{rel["other_name"]}: {p["name"]}'), 'relation': rel['id'], 'relation_name': rel['name'], 'other': rel['other'], 'column': p['column']}
+        out += [{'key': f'{VIA}{rel["id"]}:{p["column"]}', 'name': tr(f'{rel["other_name"]}的{p["name"]}', f'{rel["other_name"]}: {p["name"]}'), 'relation': rel['id'], 'relation_name': rel['name'], 'other': rel['other'], 'column': p['column'],
+                 **({'link_default': rel['link_default']} if rel.get('link_default') else {})}
                 for p in other['properties'] if p['column'] not in link and p['column'] not in kept]
     return out
 

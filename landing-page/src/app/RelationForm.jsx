@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRelation, getRelation, getRelationForm, previewRelation, updateRelation } from "./api.js";
 import { typeLabel } from "./format.js";
 import { t } from "./i18n/index.js";
-import { CARDINALITY_LABEL, previewPayload, previewText, relationPayload, relationProblem, sentenceParts, sideLines, suggestedColumns } from "./relationModel.js";
+import { CARDINALITY_LABEL, linkDefaultOptions, previewPayload, previewText, relationPayload, relationProblem, sentenceParts, sideLines, suggestedColumns } from "./relationModel.js";
 import { RelationPage, RelationsPage } from "./RelationsPage.jsx";
 import { hrefFor } from "./routeModel.js";
 import { Select } from "./Select.jsx";
@@ -78,9 +78,9 @@ export function RelationForm({ id }) {
     if (!ready || form) return;
     const r = saved.data;
     setForm(r
-      ? { english: r.id, name: r.name, reverseName: r.reverse_name ?? "", description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: asList(r.from_column), toColumn: asList(r.to_column),
+      ? { english: r.id, name: r.name, reverseName: r.reverse_name ?? "", linkDefault: r.link_default ?? "", description: r.description, from: r.from, to: r.to, cardinality: r.cardinality, fromColumn: asList(r.from_column), toColumn: asList(r.to_column),
           link: r.link ? { dataset: r.link.dataset, fromColumn: asList(r.link.from_column), toColumn: asList(r.link.to_column) } : null }
-      : { english: "", name: "", reverseName: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: [""], toColumn: [""], link: null });
+      : { english: "", name: "", reverseName: "", linkDefault: "", description: "", from: "", to: "", cardinality: "many_to_one", fromColumn: [""], toColumn: [""], link: null });
   }, [ready]);
 
   const byId = Object.fromEntries((types.data ?? []).map((ty) => [ty.id, ty]));
@@ -211,6 +211,13 @@ export function RelationForm({ id }) {
               <label className="field">
                 <span className="caption">{t("relations.form.reverseName")}</span>
                 <input type="text" value={form.reverseName} maxLength={40} placeholder={t("relations.form.reverseNameHint")} onChange={(e) => setForm({ ...form, reverseName: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="caption">{t("relations.form.linkDefault")}</span>
+                <span className="muted small">{t("relations.form.linkDefaultHelp")}</span>
+                <select value={form.linkDefault ?? ""} onChange={(e) => setForm({ ...form, linkDefault: e.target.value })}>
+                  {linkDefaultOptions().map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                </select>
               </label>
               <label className="field">
                 <span className="caption">{t("relations.form.english", { fixed: editing ? t("relations.form.fixedEdit") : t("relations.form.fixedNew") })}</span>

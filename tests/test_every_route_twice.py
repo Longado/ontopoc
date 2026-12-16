@@ -436,6 +436,7 @@ POST_CLASSES = {
     '/api/workspace/rule-items/draft': TRACE + '; ' + WRITES + '; asks the model at most 3 times, started by a person at the page (rule_drafter)',
     '/api/workspace/profiles(/(update|confirm))?': TRACE + '; ' + WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
     '/api/workspace/profile-links(/revoke)?': TRACE + '; ' + WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
+    '/api/workspace/model/choose': WRITES + ' (an admin at the page chooses the active model of a place from the configured list; no credential is touched: model_choice)',
     '/api/workspace/mcp-servers(/(update|delete|test))?': WRITES + '; test reaches an outside MCP server (an admin at the page: outside_mcp)',
     '/api/workspace/profiles/skills(/delete)?': TRACE + '; ' + WRITES + ' (a skill folder imported onto an agent profile, replaced or deleted by a person at the page, which puts the profile forward again: skill_import)',
     '/api/workspace/change-walk': TRACE + '; ' + 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,

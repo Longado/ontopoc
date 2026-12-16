@@ -16,7 +16,8 @@ export function answerView(record) {
   const view = answerBody(record);
   const l = record.answer?.links;
   if (!view || !l) return view;
-  const said = l.mode === "inner" ? t("ask.links.inner", { count: l.left_out }) : t("ask.links.kept", { count: l.kept_without_link });   // which treatment ran, and how many had no link
+  const said = (l.mode === "inner" ? t("ask.links.inner", { count: l.left_out }) : l.mode === "mixed" ? t("ask.links.mixed", { left: l.left_out, kept: l.kept_without_link }) : t("ask.links.kept", { count: l.kept_without_link }))
+    + (l.from === "relation" ? t("ask.links.fromRelation") : "");   // which treatment ran, how many had no link, and that a relation's default chose it
   return { ...view, note: view.note ? `${view.note}. ${said}` : said };
 }
 

@@ -691,7 +691,7 @@ def _inputs_read(conn, sc: dict, asked: str) -> dict:
         if _walk_problem(sc, c):
             unusable.append(k)
             continue
-        said = {'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or ''}
+        said = {'key': k, 'from': c['from'], 'to': c['to'], 'label': c['name'], 'meaning': c.get('description') or '', **({'link_default': c['link_default']} if c.get('link_default') else {})}
         if c['cardinality'] == 'many_to_many' and r.get('link'):   # each row of the link table names one object at each end
             name = r['link']['name']
             alias.setdefault(name, name.replace('.', '_') if name.replace('.', '_') not in alias.values() else f'{name.replace(".", "_")}_{len(alias)}')

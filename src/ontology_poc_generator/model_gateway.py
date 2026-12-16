@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
 from http.client import HTTPException
 from typing import Callable
@@ -44,6 +45,14 @@ class OpenAICompatibleGateway:
     @property
     def model(self) -> str:
         return self._model
+
+    def with_model(self, name: str) -> "OpenAICompatibleGateway":
+        """The same endpoint and key asking another model (an admin's choice for one place): a copy, so this gateway is not changed."""
+        if not isinstance(name, str) or not name.strip():
+            raise RecognitionError("model is required")
+        other = copy.copy(self)
+        other._model = name.strip()
+        return other
 
     @property
     def provider(self) -> str | None:

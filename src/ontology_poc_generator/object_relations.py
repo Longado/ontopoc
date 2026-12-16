@@ -60,6 +60,7 @@ from ontology_poc_generator.workspace_store import SAMPLE_LIMIT, _quote, current
 
 CARDINALITY = TrMap({'many_to_one': ('多对一', 'many to one'), 'one_to_many': ('一对多', 'one to many'), 'one_to_one': ('一对一', 'one to one'),
                      'many_to_many': ('多对多', 'many to many')})
+LINK_DEFAULTS = ('inner', 'kept')   # what a question that walks this relation does with a start object that has no linked object, when it chooses nothing (ontology_questions.LINK_CHOICES)
 MAX_PAIRS = 4   # key pairs one relation joins on at most
 MAX_PAIRING = 200_000   # object pairs (and objects) the recheck compares at most: past it, a new version sends the relation back
 ROW_SAMPLE = 10   # rows shown for the keys that miss and for the keys that repeat
@@ -614,6 +615,11 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     reverse = _reverse_name(payload.get('reverse_name'))
     if reverse:   # stored only when there is one: a relation without it reads as it always did
         content['reverse_name'] = reverse
+    default = payload.get('link_default')
+    if default not in (None, ''):   # stored only when there is one: a relation without it behaves as it always did
+        if default not in LINK_DEFAULTS:   # a list or a number is no member of the tuple either
+            raise TypeRefused(tr('没有关联对象时的默认处理只有 inner（只留有关联的）和 kept（都留下并数出）', 'The default for objects with no linked object is inner (keep only those with one) or kept (keep all and count them)'))
+        content['link_default'] = default
     link = payload.get('link')
     if link is not None:
         if payload['cardinality'] != 'many_to_many':
@@ -757,18 +763,24 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
     said = _keep_unsaid_definition(keep_unsaid(payload, old), old)
     content = check_definition(conn, said, user, old['english_name'])
     check_names_free(conn, content)
-    reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']))
+    reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description'], old.get('link_default')) != (content['name'], content['description'], content.get('link_default')))   # a default changes what answers say: a confirmed relation is put forward again for another person to confirm
     if reset or row['state'] in ('proposed', 'rejected'):
         result = check_relation(conn, content)
         after = (lambda c: _flag_readers(c, row['element_id'], tr(f'它用的“{old["name"]}”关系改了{tr("、", ", ").join(reset)}，要重新确认', f'The relation "{old["name"]}" it uses changed ({", ".join(reset)}) and needs confirming again'), [])) if reset and row['state'] == 'confirmed' else None
         write_elements(conn, [_change(content, result, who)], {row['element_id']: _reads(content, result)}, {row['element_id']: row['version']}, after)
         warnings = _as_read(conn, content, result, user).get('warnings', [])
+        if old.get('link_default') != content.get('link_default'):   # the log says what was set, beside the line of the relation put forward again
+            conn.execute('BEGIN IMMEDIATE')
+            log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'link_default_set', before={'link_default': old.get('link_default')}, after={'link_default': content.get('link_default'), 'state': element_row(conn, row['element_id'])['state']})
+            conn.execute('COMMIT')
     else:
         warnings = []
         if (old['name'], old['description']) != (content['name'], content['description']):
             _edit_names(conn, row, content, who)
         if old.get('reverse_name') != content.get('reverse_name'):
             _edit_reverse(conn, row['element_id'], content.get('reverse_name'), who)
+        if old.get('link_default') != content.get('link_default'):
+            _edit_default(conn, row['element_id'], content.get('link_default'), who)
     return {'id': old['english_name'], 'state': element_row(conn, row['element_id'])['state'], 'reset': reset, 'warnings': warnings}
 
 
@@ -781,6 +793,8 @@ def _keep_unsaid_definition(payload: dict, old: dict) -> dict:
     out = {**{k: old[k] for k in ('name', *SHAPE) if k in old and k not in payload}, **payload}
     if 'reverse_name' not in payload:
         out['reverse_name'] = old.get('reverse_name')
+    if 'link_default' not in payload:
+        out['link_default'] = old.get('link_default')
     if 'link' not in payload and old.get('link') and not any(k in payload for k in SHAPE):
         out['link'] = old['link']
     return out
@@ -804,6 +818,25 @@ def _edit_reverse(conn, element_id: str, reverse: str | None, who: str | None) -
             changed = json.dumps({**record, 'of': fingerprint(new)}, ensure_ascii=False, sort_keys=True)
         conn.execute('UPDATE element_state SET content_json = ?, changed_json = ?, version = version + 1 WHERE element_id = ?', (new, changed, element_id))
         log_line(conn, who or tr('未署名', 'unsigned'), element_id, 'reverse_named', before={'reverse_name': before}, after={'reverse_name': reverse, 'state': state})
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+
+
+def _edit_default(conn, element_id: str, default: str | None, who: str | None) -> None:
+    """A new default for objects with no linked object (None takes it away) on a relation that waits to be confirmed: the state stays and the log says who and what.
+    (On a confirmed one the edit puts it forward again instead: update_relation.)"""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        state, text = conn.execute('SELECT state, content_json FROM element_state WHERE element_id = ?', (element_id,)).fetchone()
+        content = json.loads(text)
+        before = content.get('link_default')
+        content.pop('link_default', None)
+        if default:
+            content['link_default'] = default
+        conn.execute('UPDATE element_state SET content_json = ?, version = version + 1 WHERE element_id = ?', (json.dumps(content, ensure_ascii=False, sort_keys=True), element_id))
+        log_line(conn, who or tr('未署名', 'unsigned'), element_id, 'link_default_set', before={'link_default': before}, after={'link_default': default, 'state': state})
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')
@@ -878,7 +911,7 @@ def list_relations(conn, user: dict | None) -> list[dict]:
         names = _type_names(conn, content)
         out.append({'id': content['english_name'], 'name': content['name'], **({'reverse_name': content['reverse_name']} if content.get('reverse_name') else {}),
                     'from': content['from'], 'to': content['to'], 'from_name': names.get('from'), 'to_name': names.get('to'),
-                    'cardinality': content['cardinality'], **({'link': content['link']} if content.get('link') else {}),
+                    'cardinality': content['cardinality'], **({'link': content['link']} if content.get('link') else {}), **({'link_default': content['link_default']} if content.get('link_default') else {}),
                     'numbers': result.get('numbers'), 'problems': result['problems'], **relation_view(conn, row, user)})
     return out
 
@@ -901,7 +934,7 @@ def relation_detail(conn, english_name: str, user: dict | None) -> dict:
     return {'id': content['english_name'], 'name': content['name'], **({'reverse_name': content['reverse_name']} if content.get('reverse_name') else {}),
             'description': content['description'], 'from': content['from'], 'to': content['to'],
             'from_name': names.get('from'), 'to_name': names.get('to'), 'cardinality': content['cardinality'], 'from_column': content['from_column'], 'to_column': content['to_column'],
-            **({'link': content['link']} if content.get('link') else {}), 'check': result, 'lines': evidence_lines(result), 'anchored': anchors, **relation_view(conn, row, user)}
+            **({'link': content['link']} if content.get('link') else {}), **({'link_default': content['link_default']} if content.get('link_default') else {}), 'check': result, 'lines': evidence_lines(result), 'anchored': anchors, **relation_view(conn, row, user)}
 
 
 def relation_columns(conn, user: dict | None) -> list[dict]:

@@ -43,16 +43,34 @@ def walked_paths(query: dict) -> list[tuple]:
     return list(dict.fromkeys(p for p in paths if p))
 
 
-def link_note(chosen: str, without: int) -> dict:
-    """What an answer says of `links`: which treatment, how many start objects were kept with no linked object, how many were left out for it."""
-    return {'mode': chosen, 'kept_without_link': without if chosen == 'kept' else 0, 'left_out': without if chosen == 'inner' else 0}
+def link_plan(query: dict, relations: dict) -> tuple[list[tuple], list[dict]]:
+    """([(walk, treatment)], [{'relation', 'mode'}]): how each walk of the query treats the start objects with no linked object. A choice in the query (`links`)
+    is every walk's. Else each walk takes the default of the relations on it (`link_default`); when they disagree on one walk, the stricter, inner, wins; a walk
+    on no relation with a default is not in the plan. The second list names the relations a default came from ([] for a choice made in the query)."""
+    walks = walked_paths(query)
+    if query.get('links'):
+        return [(w, query['links']) for w in walks], []
+    plan, by = [], []
+    for w in walks:
+        given = [(k, relations[k]['link_default']) for k in w if (relations.get(k) or {}).get('link_default') in LINK_CHOICES]
+        if given:
+            plan.append((w, 'inner' if any(m == 'inner' for _, m in given) else 'kept'))
+            by += [{'relation': k, 'mode': m} for k, m in given if {'relation': k, 'mode': m} not in by]
+    return plan, by
+
+
+def link_note(plan: list[tuple], by: list[dict], left_out: int, kept_without: int) -> dict:
+    """What an answer says of `links`: the treatment (inner, kept, or mixed when the walks differ), how many start objects were kept with no linked object, how
+    many were left out for it, and, when it came from the relations' defaults, `from` and the relations (`by`)."""
+    modes = {m for _, m in plan}
+    return {'mode': modes.pop() if len(modes) == 1 else 'mixed', 'kept_without_link': kept_without, 'left_out': left_out, **({'from': 'relation', 'by': by} if by else {})}
 
 
 def link_path(path: str, note: dict) -> str:
     """The path an answer shows, said with the treatment of start objects that have no linked object."""
-    if note['mode'] == 'inner':
-        return path + tr('；只算有关联对象的', '; only start objects with a linked object')
-    return path + tr('；没有关联对象的也算进来，并单独数出', '; start objects with no linked object are kept, and counted apart')
+    said = {'inner': tr('只算有关联对象的', 'only start objects with a linked object'), 'kept': tr('没有关联对象的也算进来，并单独数出', 'start objects with no linked object are kept, and counted apart'),
+            'mixed': tr('有的关系只算有关联对象的，有的把没有的也算进来并单独数出', 'on some relations only start objects with a linked object, on others those with none are kept and counted apart')}[note['mode']]
+    return path + tr('；', '; ') + said + (tr('（按关系的默认设置）', ' (the relation\'s default)') if note.get('from') else '')
 
 
 def link_no_data(path: str, note: dict) -> dict:
@@ -797,7 +815,8 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
 
     from_card = card_evidence(card, bundle, types[start], measure, where)
 
-    chosen, linked_note = query.get('links'), None   # how the start objects with no linked object are treated (set below, once the walks are known)
+    plan, by = link_plan(query, relations)   # how each walk treats the start objects with no linked object: the query's choice, or the relations' defaults
+    linked_note = None   # said in the answer (set below, once the walks are known)
 
     def proved(result, merged=(), merged_total=0, elsewhere=(), overlap=None):
         """The check pack rides beside the answer, never inside it: acceptance compares `answer` between runs. A treatment of links the question chose is said in the answer."""
@@ -820,16 +839,16 @@ def run_query(ontology: dict, bundle: dict, query: dict, graph: dict | None = No
             frontier = {n for f in frontier for n in neighbours[key].get(f, ())}
         return frontier
 
-    if chosen:   # the start objects the walks reach nothing from: kept and counted, or left out
-        walks = walked_paths(query)
-        without = [i for i in starts if not all(reach(i, w) for w in walks)]
-        linked_note = link_note(chosen, len(without))
+    if plan:   # the start objects the walks reach nothing from: left out on an inner walk, kept and counted on a kept one
+        inner = [w for w, m in plan if m == 'inner']
+        outer = [w for w, m in plan if m == 'kept']
+        gone = {i for i in starts if not all(reach(i, w) for w in inner)}
+        after = [i for i in starts if i not in gone]
+        linked_note = link_note(plan, by, len(gone), sum(not all(reach(i, w) for w in outer) for i in after))
         path = link_path(path, linked_note)
-        if chosen == 'inner':
-            left = set(without)
-            starts = [i for i in starts if i not in left]
-            if not starts:
-                return proved(link_no_data(path, linked_note))
+        starts = after
+        if not starts:
+            return proved(link_no_data(path, linked_note))
 
     def measured(objects):
         read, skipped = [], 0

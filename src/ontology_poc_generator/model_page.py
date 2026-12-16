@@ -55,14 +55,15 @@ def snapshot(gateway) -> dict:
     for agent, label in AGENTS.items():
         mine = [r for r in records if r.get('agent') == agent]
         last = mine[-1] if mine else None
-        places.append({'agent': agent, 'label': label, 'model': model, 'last_model': _name(last.get('model')) if last else None, 'calls': len(mine),
+        chosen = gateway.chosen(agent) if gateway is not None else None
+        places.append({'agent': agent, 'label': label, 'model': chosen or model, 'choice': chosen, 'last_model': _name(last.get('model')) if last else None, 'calls': len(mine),
                        'last_at': last.get('at') if last else None, 'last_outcome': last.get('outcome') if last else None})
     ok = next((r for r in reversed(records) if r.get('outcome') == 'ok'), None)
     costs = [c['cost'] for c in calls if c['cost'] is not None]
     service = {'configured': gateway is not None, 'model': model, 'provider': getattr(gateway, 'provider', None), 'reads_images': bool(getattr(gateway, 'reads_images', False)),
                'prices_set': gateway is not None and gateway.price_in is not None and gateway.price_out is not None,
                'last_call': _last(records[-1] if records else None), 'last_ok': {'at': ok.get('at')} if ok else None}
-    return {'service': service, 'places': places, 'limits': limits(),
+    return {'service': service, 'models': list(gateway.models) if gateway is not None else [], 'places': places, 'limits': limits(),
             'recent': sorted(calls, key=lambda c: c['at'] or '', reverse=True)[:RECENT],
             'totals': {'calls': len(calls), 'failed': sum(1 for c in calls if c['outcome'] != 'ok'), 'tokens_in': sum(c['tokens_in'] or 0 for c in calls),
                        'tokens_out': sum(c['tokens_out'] or 0 for c in calls), 'cost': round(sum(costs), 6) if costs else None, 'costed': len(costs)}}
