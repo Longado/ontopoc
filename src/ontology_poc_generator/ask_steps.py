@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
+import threading
 import time
 import unicodedata
 
@@ -51,6 +53,7 @@ from ontology_poc_generator.public_ontology import normalize_proposal
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator import workspace_questions as wq
 
+PROGRESS = threading.local()   # .hook(done, current): set by ask_tasks around a question run in the background
 STEPS_PROMPT_VERSION = 'workspace_query_text.v3'
 FOLLOW_UP_TURNS = 3
 LINKS_VERSION = 'link_choice.v1'
@@ -62,7 +65,9 @@ asks only for objects that have one ("only customers with orders", "leave out or
 object counted, those with no link included, and the number of those told ("including customers who never ordered", "how many have none"). Write neither
 when the question says nothing about it: nothing changes. The answer says which treatment ran and how many objects had no link. Never write LINKS in a step
 that walks no relation.'''
-MAX_CALLS = 3   # model calls one question may make in all (docs/AGENTS.md): the plan, one repair, the re-plan
+MAX_CALLS = 3   # model calls one question may make in all (docs/AGENTS.md) unless the setting below says more: the plan, one repair, the re-plan or the looks
+REVIEW_VERSION = 'review.v1'
+WHY_LIMIT = 400   # characters of the model's reason for a revision kept on the answer
 REPLAN_VERSION = 'replan.v1'
 REPLANNABLE = ('empty_step', 'not_in_data')   # the stops a re-plan is asked for: a step that found nothing, a filter value that is not in the data
 CARRIED_GROUPS = 10   # group values of one earlier answer carried into a follow-up, the first ones as the answer listed them
@@ -130,6 +135,25 @@ Rules:
 - When the question cannot be written, set "steps" to [], say why in reasoning and set "missing": "ontology" when the objects, relations or
   properties are not listed, "query_language" when they are but the grammar cannot say it.
 - When the request has `problem`, your previous reply could not be used for that reason: write the whole plan again.
+'''
+
+
+def ask_calls() -> int:
+    """The model calls one question in steps may make in all: ONTOPOC_ASK_CALLS, MAX_CALLS (3) when it is not set or not a whole number of 1 or more. Raising it lets the
+    question writer look at more steps (docs/AGENTS.md says three; a higher number is the operator's decision)."""
+    try:
+        value = int(os.environ.get('ONTOPOC_ASK_CALLS', ''))
+    except ValueError:
+        return MAX_CALLS
+    return value if value >= 1 else MAX_CALLS
+
+
+REVIEW_NOTE = '''
+Looking at a step: you may mark a step of your plan with "review": true when what it finds could change what the later steps should be. When that step has
+run, you are shown, in `replan`, the steps so far (`results`: each one's query as you wrote it and how many objects it found), `remaining` (the steps you planned
+for the rest) and `steps_left`. Answer {"keep": true, "reasoning": "<why>"} to leave the plan as it is, or {"steps": [...], "reasoning": "<why, in Chinese>"}
+with the steps you now want for the rest, numbered after the steps already run (the first is the number of the last result plus 1); IN (STEP k) may name a step
+that has run or a step of your new list. Each look is a model call out of a small budget: mark a step only when its result may change the plan.
 '''
 
 REPLAN_NOTE = '''
@@ -305,10 +329,11 @@ def _object_type(query: dict, catalog: dict) -> str:
     return here
 
 
-def _plan(conn, user, sc: dict, reply, known_views: set, offset: int = 0) -> tuple[list[dict], str | None]:
+def _plan(conn, user, sc: dict, reply, known_views: set, offset: int = 0, prior: list[dict] | tuple = ()) -> tuple[list[dict], str | None]:
     """(the steps, each {'n', 'purpose', 'written', 'views', 'query'}, None) for a plan code can run, or ([], why) when it cannot be read (one repair is
     asked for). StepsRefused when it holds more than MAX_STEPS steps or a step names a definition that is not confirmed: those are not repaired.
-    `offset`: the steps of a re-plan are numbered after the `offset` steps already run, and IN (STEP k) may name only one of them."""
+    `offset`: the steps of a re-plan are numbered after the `offset` steps already run, and IN (STEP k) may name only a step of the new plan, or one of `prior` (the
+    steps of the chain that ran before a look at it: their objects are kept)."""
     if not isinstance(reply, dict):
         return [], tr('回答不是一个 JSON 对象', 'The reply is not a JSON object')
     steps = reply.get('steps')
@@ -348,21 +373,23 @@ def _plan(conn, user, sc: dict, reply, known_views: set, offset: int = 0) -> tup
             return [], tr(f'第 {n} 步读不了', f'Step {n} cannot be read')
         for w in query.get('within') or []:
             k = w['step']
-            if k >= n or k <= offset:
+            ref = {p_['n']: p_ for p_ in [*prior, *out]}.get(k)
+            if k >= n or ref is None:
                 return [], tr(f'第 {n} 步用了 STEP {k}：只能用前面的步', f'Step {n} uses STEP {k}: only an earlier step can be used')
-            if not _gives_objects(out[k - offset - 1]['query']):
+            if not _gives_objects(ref['query']):
                 return [], tr(f'第 {k} 步算的是数，不是对象，第 {n} 步不能用 IN (STEP {k})：要用它的对象，就让第 {k} 步写 SELECT LIST 或 count()', f'Step {k} gives numbers, not objects, so step {n} cannot use IN (STEP {k}): to use its objects, make step {k} a SELECT LIST or a count()')
-            earlier_query = out[k - offset - 1]['query']
+            earlier_query = ref['query']
             if (earlier_query.get('list') or {}).get('limit') is not None or earlier_query.get('top') is not None:   # LIMIT sets a list's page, not its objects
                 return [], tr(f'第 {k} 步的列表被第 {n} 步用到，不能截断（LIMIT，或 ORDER BY 加 LIMIT）：要前几名，请单独问一个问题',
                               f'Step {k}\'s list is used by step {n}, so it cannot be cut (LIMIT, or ORDER BY with LIMIT): ask for the top N as its own question')
-            if _object_type(out[k - offset - 1]['query'], catalog) != w['type']:
-                return [], tr(f'第 {k} 步给出的是{catalog["types"][_object_type(out[k - offset - 1]["query"], catalog)]["name"]}，第 {n} 步拿它当{catalog["types"][w["type"]]["name"]}用',
-                              f'Step {k} gives {catalog["types"][_object_type(out[k - offset - 1]["query"], catalog)]["name"]}, but step {n} uses it as {catalog["types"][w["type"]]["name"]}')
+            if _object_type(ref['query'], catalog) != w['type']:
+                return [], tr(f'第 {k} 步给出的是{catalog["types"][_object_type(ref["query"], catalog)]["name"]}，第 {n} 步拿它当{catalog["types"][w["type"]]["name"]}用',
+                              f'Step {k} gives {catalog["types"][_object_type(ref["query"], catalog)]["name"]}, but step {n} uses it as {catalog["types"][w["type"]]["name"]}')
         twice = _held_twice(sc, query)
         if twice:
             return [], tr(f'第 {n} 步做不到：{twice}', f'Step {n} cannot be run: {twice}')
-        out.append({'n': n, 'purpose': str(s.get('purpose') or ''), 'written': text, 'views': [v for v in dict.fromkeys(views) if v in known_views], 'query': query})
+        out.append({'n': n, 'purpose': str(s.get('purpose') or ''), 'written': text, 'views': [v for v in dict.fromkeys(views) if v in known_views], 'query': query,
+                    'review': s.get('review') is True})
     return out, None
 
 
@@ -608,17 +635,18 @@ def _traced(step: dict, result: dict, ms: int, catalog: dict, final: bool) -> di
             **({'count': _count(result)} if _count(result) is not None else {}), **({'answer': summary} if summary and not final else {}), 'ms': ms}
 
 
-def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None, links: bool = False) -> dict:
+def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None = None, profile: dict | None = None, thread: int | None = None, links: bool = False, review: bool = False) -> dict:
     """The question answered in steps for this person (see the module's docstring): the final step's answer, with 'trace', 'numbers', 'reasoning', 'writes'
     and 'conversation'. QaRefused (502) when the model cannot be reached. `profile` (agent_profiles.for_asking): its block after every rule of the prompt, under
     the version STEPS_PROMPT_VERSION+agent_profile.v1 (and +imported_skill.v1 when it carries imported skills); nothing else here reads it. None: the prompt is exactly what it was.
     A profile that names outside MCP tools (outside_mcp, A3): the tools it may call now are listed after its block (+outside_tools.v1), the first reply may ask
     for calls, code makes them and the next call writes the plan with what they returned in an outside-text block; at most three model calls in all. The answer
     then carries `outside` (outside_mcp.attach). `thread` (ask_threads): a shared thread this ask continues; its earlier turns are carried under this person's access
-    (ask_threads.earlier) in place of a conversation's. `links`: the question may choose how start objects with no linked object are treated (LINKS_PROMPT, after every other block, +link_choice.v1); not set, the prompt is exactly what it was."""
+    (ask_threads.earlier) in place of a conversation's. `links`: the question may choose how start objects with no linked object are treated (LINKS_PROMPT, after every other block, +link_choice.v1); not set, the prompt is exactly what it was. `review`: the writer may mark a step for a look at its result before the rest runs (REVIEW_NOTE, after every other block, +review.v1;
+    the looks are counted against ask_calls()); not set, the prompt and the version are exactly what they were and no step is looked at."""
     from ontology_poc_generator import outside_mcp   # it reads agent_profiles, which reads workspace_questions
     box = {}
-    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread, links)
+    result = _answer(conn, gateway, user, question, sc, conversation, profile, box, thread, links, review)
     result = outside_mcp.attach(result, box.get('outside'))
     shown = _follow_ups(conn, sc, profile, box.get('follow_ups')) if result.get('status') in ('answered', 'no_data') else []
     if 'carried_turns' in box:   # a thread's ask: which other people's turns it carried into the prompt, for workspace_questions.ask to keep with it and not send back
@@ -626,7 +654,7 @@ def answer(conn, gateway, user: dict | None, question: str, sc: dict, conversati
     return {**result, 'follow_ups': shown} if shown else result
 
 
-def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None, links: bool = False) -> dict:
+def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversation: str | None, profile: dict | None, box: dict, thread: int | None = None, links: bool = False, review: bool = False) -> dict:
     with wq._heavy(user):   # given back before the model is asked
         parts = wq._inputs(conn, sc, question)
         catalog, definitions = wq._catalog_for_model(conn, sc, parts)
@@ -652,6 +680,9 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     remembered = '' if profile is not None else memory_items.prompt_block(conn, user)   # under any agent profile there is no memory block: a plain ask only
     if remembered:
         system, version = system + remembered, f'{version}+{memory_items.PROMPT_VERSION}'
+    looking = review and ask_calls() > 1   # asked for, and the setting leaves a call for it
+    if looking:   # a step may be marked for a look: the model calls left for it are the setting's
+        system, version = system + REVIEW_NOTE, f'{version}+{REVIEW_VERSION}'
     if tools:   # the outside tools it may call now, after everything else the prompt has (the team's block and any imported skill's)
         system, version = system + outside_mcp.prompt_block(tools), f'{version}+{outside_mcp.PROMPT_VERSION}'
     if links:   # the question may choose how an object with no link is treated: after everything else the prompt has
@@ -703,12 +734,38 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             item = {'status': 'no_query', 'reasoning': reasoning, 'reason': tr(f'没有得到能执行的计划：{problem or "计划是空的"}。', f'No plan that could be run came back: {problem or "the plan is empty"}.')}
         return {**wq._finish(conn, user, sc, parts, item, []), **said, 'trace': [], 'numbers': []}
 
+    used = {'n': calls}   # the model calls made so far: the plan, a repair, and every re-plan and look after it, against ask_calls()
+
+    def look(results: list[dict], left: int, after: int, rest: list[dict], mine: list[dict]):
+        """A look at the question's steps after a marked one ran (one call, counted): None when no call or step is left; else ('keep', why, unusable) or
+        ('revise', the steps for the rest, why). `why` is the model's own words (cut), or None. What it wrote that cannot be used (not JSON, no step, too many,
+        a step that does not read or names something not confirmed, a gateway error) is 'keep' and unusable: the plan stands. Never repaired."""
+        if used['n'] >= ask_calls() or left < 1:
+            return None
+        used['n'] += 1
+        block = {'after_step': after, 'steps_left': left, 'results': results, 'remaining': [{'step': s['n'], 'query': s['written']} for s in rest]}
+        judgement = ask_model(gateway, 'question_writer', version, system, {**request, 'replan': block})
+        if judgement.failure is not None or not isinstance(judgement.reply, dict):
+            return 'keep', None, True
+        reply_ = judgement.reply
+        why = str(reply_.get('reasoning') or '').strip()[:WHY_LIMIT] or None
+        if reply_.get('keep') is True and 'steps' not in reply_:
+            return 'keep', why, False
+        try:
+            new, problem = _plan(conn, user, sc, reply_, known, after, mine)
+        except StepsRefused:
+            return 'keep', why, True
+        if problem is not None or not new or len(new) > left:
+            return 'keep', why, True
+        return 'revise', new, why
+
     def replan(results: list[dict], left: int, offset: int) -> list[dict] | None:
         """The plan for the rest of the question, written after a step returned nothing (one call, counted against MAX_CALLS), or None: no call left, no step
         left, the model cannot be reached, or what it wrote cannot be read, holds a definition that is not confirmed, goes over the steps left or only writes again
         what has run. The stop then stands as it was; a re-plan is not repaired."""
-        if calls >= MAX_CALLS or left < 1:
+        if used['n'] >= ask_calls() or left < 1:
             return None
+        used['n'] += 1
         judgement = ask_model(gateway, 'question_writer', f'{version}+{REPLAN_VERSION}', system + REPLAN_NOTE, {**request, 'replan': {'steps_left': left, 'results': results}})
         if judgement.failure is not None:
             return None
@@ -719,7 +776,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         if problem is not None or not new or len(new) > left or _written_again(results, new):
             return None
         return new
-    return _ran(conn, user, sc, parts, plan, question, said, replan)
+    return _ran(conn, user, sc, parts, plan, question, said, replan, look if looking else None)
 
 
 def agent_profiles_cap(profile: dict) -> int:
@@ -782,12 +839,12 @@ def _follow_ups(conn, sc: dict, profile: dict | None, given) -> list[dict]:
     return out
 
 
-def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict, replan=None) -> dict:
+def _ran(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict, replan=None, review=None) -> dict:
     """A plan that reads (_plan) run in order by code, for this person: the question-wide check of the definitions it names, each step on the rows they may
     read, the trace, the numbers. `said` ({'writes', 'reasoning', 'model', ...}) is carried onto the answer; its reasoning is the first step's text. All of it
     in a slot of heavy_work: the steps read the rows once. `replan` (answer): called once when a step finds nothing, for the plan of the rest; it asks the model, so the
     slot is given back first and the re-planned steps take one again."""
-    return _ran_steps(conn, user, sc, parts, plan, question, said, replan)
+    return _ran_steps(conn, user, sc, parts, plan, question, said, replan, review)
 
 
 def _normal(texts: dict[int, str]) -> dict[int, str]:
@@ -846,7 +903,7 @@ def _name_refused(conn, sc: dict, parts: dict, known: set, result: dict, reply) 
     return {**result, 'trace': trace, 'definitions': definitions, 'types': _all_types(sc, trace, []), 'datasets': datasets}
 
 
-def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> list[dict]:
+def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict | None) -> list[dict]:
     """What a re-plan is told of the steps that ran, under the asker's access only: each step's query as the model wrote it, whether it found some, none, or a value
     that is not in the data (with the stored values nearest to it, unless the column's values are kept from the model), and its count. Nothing else of a result
     (no rule, no definition, no datasets): a step that found nothing because rows are hidden reads as one that found nothing."""
@@ -854,13 +911,13 @@ def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> l
     out = []
     for e in trace:
         told = {'step': e['step'], 'query': e['written']}
-        if e is trace[-1] and stop['refusal']['kind'] == 'not_in_data':
+        if stop is not None and e is trace[-1] and stop['refusal']['kind'] == 'not_in_data':
             query = by_n[e['step']]['query']   # a column kept from the model on any type the step walks keeps its stored values from the model
             walked = walked_types(sc, query)
             kept = kept_columns(conn, sc, walked) | {c for t in walked for c in sc['types'][t]['content']['key']}   # a key's values are never sent to the model (the catalog's rule)
             told.update({'result': 'not_in_data', 'absent': [{'field': a['field'], 'value': a['value'], **({} if a['field'] in kept else {'closest': a['closest']})}
                                                               for a in stop['refusal']['anchors']]})
-        elif e is trace[-1]:
+        elif stop is not None and e is trace[-1]:
             told.update({'result': 'empty', 'found': 0})
         else:
             told.update({'result': 'found', **({'found': e['count']} if isinstance(e.get('count'), int) else {})})
@@ -868,16 +925,40 @@ def _told(conn, sc: dict, steps: list[dict], trace: list[dict], stop: dict) -> l
     return out
 
 
-def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict, replan=None) -> dict:
+def _why(text) -> dict:
+    """The model's words for a revision, kept with the mark that they are the model's (D-1)."""
+    return {'reason': text, 'from_model': True} if isinstance(text, str) and text else {}
+
+
+def _revision_line(r: dict) -> str:
+    """A look at the plan, in the service's words (the model's own reason is on the revision, marked)."""
+    if r['kept']:
+        return tr(f'第 {r["after_step"]} 步之后看了一次计划：没有改。', f'After step {r["after_step"]} the plan was looked at: kept as it was.') if not r.get('unusable') else \
+            tr(f'第 {r["after_step"]} 步之后看了一次计划：模型给的改法不能用，计划没有改。', f'After step {r["after_step"]} the plan was looked at: what the model wrote could not be used, so the plan was kept.')
+    first, end = r['steps'][0], r['steps'][-1]
+    return tr(f'第 {r["after_step"]} 步之后改了计划：后面的步换成第 {first}{"" if first == end else f" 到 {end}"} 步。', f'After step {r["after_step"]} the plan was changed: the rest is now step {first}{"" if first == end else f" to {end}"}.')
+
+
+def _progress(done: int, current: int) -> None:
+    """Tells whoever runs this question in the background (ask_tasks) how many steps have run and which one starts now."""
+    hook = getattr(PROGRESS, 'hook', None)
+    if hook is not None:
+        hook(done, current)
+
+
+def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict], question: str, said: dict, replan=None, review=None) -> dict:
     reasoning = said.get('reasoning') or ''
     query_catalog = wq.query_catalog(sc)
-    trace, found = [], {}
+    trace, found, ran, revisions = [], {}, [], []   # ran: every step started, in order (one trace line each)
 
-    def go(engine, relations, sub: list[dict]) -> tuple[dict | None, dict | None]:
-        """The steps of one plan in order: (the last answer, None), or (the last answer so far, the stop that ended it)."""
+    def go(engine, relations, sub: list[dict], reviewing: bool) -> tuple[dict | None, dict | None, list[dict]]:
+        """The steps of one plan in order: (the last answer, None, []), (the last answer so far, the stop that ended it, []), or, when a step the writer marked for a
+        look has run and steps are left, (its answer, None, the steps left): the caller looks, then goes on."""
         last = None
         asked = question if len(sub) == 1 else ''
-        for step in sub:
+        for i, step in enumerate(sub):
+            ran.append(step)
+            _progress(len(ran) - 1, step['n'])
             started = time.monotonic()
             final = step is sub[-1]
             marks = anchors(sc, parts, step['query'])
@@ -888,7 +969,7 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                 reason = tr(f'第 {step["n"]} 步写的 {said_values} 不在数据里，计划在这一步停下，没有往下算。{near}。', f'Step {step["n"]} writes {said_values}, which is not in the data, so the plan stops here and nothing after it is worked out. {near}.')
                 lines, datasets = _stood_on(conn, sc, parts, step)   # what it looked in and stood on: the answer names them, so reopening it checks them
                 trace.append({**_traced(step, {'status': 'stopped', 'reason': reason, 'definitions': lines, 'datasets': datasets}, int((time.monotonic() - started) * 1000), query_catalog, final), 'anchors': marks, 'quotes_model': True})
-                return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}   # the reason quotes the value the model wrote
+                return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'not_in_data', 'step': step['n'], 'anchors': absent}, 'quotes_model': True}, []   # the reason quotes the value the model wrote
             result, objects = _run(conn, user, sc, parts, engine, relations, step, asked, found)
             ms = int((time.monotonic() - started) * 1000)
             entry = {**_traced(step, result, ms, query_catalog, final), **({'anchors': marks} if marks else {})}
@@ -897,26 +978,60 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
                     entry = {**entry, **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, step)))}
                 trace.append({**entry, 'status': 'refused' if result['status'] == 'refused' else entry['status']})
                 return last, {'status': 'refused', 'reason': tr(f'没有回答：第 {step["n"]} 步没有算出结果。{result.get("reason") or ""}', f'Not answered: step {step["n"]} could not be worked out. {result.get("reason") or ""}').strip(),
-                              'refusal': {**(result.get('refusal') or {'kind': 'step'}), 'step': step['n']}}
+                              'refusal': {**(result.get('refusal') or {'kind': 'step'}), 'step': step['n']}}, []
             if not final and not (objects or _count(result)):   # an empty step in the middle: a stop with its reason, never a 0 passed on
                 reason = tr(f'第 {step["n"]} 步没有找到任何对象，计划在这一步停下：后面的步不会拿 0 当答案。', f'Step {step["n"]} found nothing, so the plan stops here: the steps after it do not take 0 as an answer.')
                 trace.append({**entry, 'status': 'stopped', 'reason': reason, 'count': 0})
-                return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'empty_step', 'step': step['n']}}
+                return last, {'status': 'stopped', 'reason': reason, 'refusal': {'kind': 'empty_step', 'step': step['n']}}, []
             trace.append(entry)
             found[step['n']] = objects or set()
             last = result
-        return last, None
+            _progress(len(ran), None)
+            if reviewing and step.get('review') and not final:   # the writer asked to look at this step's result before the rest runs
+                return last, None, sub[i + 1:]
+        return last, None, []
 
-    def phase(sub: list[dict], strict: bool = False):
-        """One plan in one slot: ('missing', the definitions no step applies) or (the last answer, the stop that ended it or None). One step is checked against the
-        question as one query is; several, together."""
+    def phase(sub: list[dict], check: list[dict] | None = None, reviewing: bool = False):
+        """One plan (or the rest of one) in one slot: ('missing', the definitions no step of `check` applies) or go's answer. `check`: the steps the question's
+        meanings and views must be applied by, together (None: not checked)."""
         with wq._heavy(user):
             relations = wq._checked_relations(conn, sc, parts)
             engine = wq._engine(sc, parts, relations, conn)
-            missing = _unapplied(engine, parts, sub, question) if len(sub) > 1 or strict else []
-            return ('missing', missing) if missing else go(engine, relations, sub)
+            missing = _unapplied(engine, parts, check, question) if check else []
+            return ('missing', missing) if missing else go(engine, relations, sub, reviewing)
 
-    first = phase(plan)
+    def run_queue(queue: list[dict], check: list[dict] | None):
+        """A plan run to its end, its stop, or its looks: after a step the writer marked, the model is shown what ran (with no slot held) and may keep the plan or
+        write the rest again. ('missing', ...) when nothing ran for a definition no step applies; else (the last answer, the stop, the steps as they ended)."""
+        base = len(trace)
+        out = phase(queue, check, review is not None)
+        if out[0] == 'missing':
+            return out
+        last, stop, rest = out
+        while stop is None and rest:
+            after = trace[-1]['step']
+            mine = ran[base:]
+            decision = review(_told(conn, sc, mine, trace[base:], None), MAX_STEPS - after, after, rest, mine)
+            queue = rest
+            if decision is None:
+                out = phase(rest, None, review is not None)
+            elif decision[0] == 'keep':
+                revisions.append({'after_step': after, 'kept': True, **({'unusable': True} if decision[2] else {}), **_why(decision[1])})
+                out = phase(rest, None, review is not None)
+            else:
+                new = decision[1]
+                out = phase(new, [*mine, *new], review is not None)
+                if out[0] == 'missing':   # the change drops a definition the question names: the plan stands
+                    revisions.append({'after_step': after, 'kept': True, 'unusable': True, **_why(decision[2])})
+                    out = phase(rest, None, review is not None)
+                else:
+                    queue = new
+                    gone = [{'planned_n': s['n'], 'purpose': s['purpose'], 'written': s['written'], **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in rest]   # what it was written on, as a step not run
+                    revisions.append({'after_step': after, 'kept': False, 'steps': [s['n'] for s in new], 'dropped': gone, **_why(decision[2])})
+            last, stop, rest = out
+        return last, stop, queue
+
+    first = run_queue(plan, plan if len(plan) > 1 else None)
     if first[0] == 'missing':
         missing = first[1]
         refused = unmet_refusal(missing)
@@ -927,39 +1042,47 @@ def _ran_steps(conn, user: dict | None, sc: dict, parts: dict, plan: list[dict],
         definitions_all = list({d['id']: d for t in result['trace'] for d in t['definitions']}.values())
         return {**result, **said, 'definitions': definitions_all, 'types': _all_types(sc, result['trace'], []), 'datasets': {k: v for _, ds in stood for k, v in ds.items()}, 'numbers': [],
                 'steps': [{'name': tr('核对计划', 'Check the plan'), 'text': reason, 'failed': True}]}
-    last, stop = first
+    last, stop, tail = first
     replanned = None
     if stop is not None and replan is not None and stop['refusal']['kind'] in REPLANNABLE:
         after = len(trace)
-        new = replan(_told(conn, sc, plan, trace, stop), MAX_STEPS - after, after)   # the model is asked with no slot held
-        second = phase(new, strict=True) if new else None
+        new = replan(_told(conn, sc, ran, trace, stop), MAX_STEPS - after, after)   # the model is asked with no slot held
+        before = len(revisions)
+        second = run_queue(new, new) if new else None
         if second is not None and second[0] != 'missing' and second[1] is not None and second[1]['status'] == 'refused':   # it ran and was refused: the stop stands, as for a plan that cannot be read
             del trace[after:]
+            del ran[after:]
+            del revisions[before:]
             second = None
         if second is not None and second[0] != 'missing':
             trace[after - 1] = {**trace[after - 1], 'replanned_after': True}
             trace[after:] = [{**e, 'replanned': True} for e in trace[after:]]
             replanned = {'after_step': after, 'steps': [s['n'] for s in new]}
-            plan, (last, stop) = new, second
+            last, stop, tail = second
     trace += [{'step': s['n'], 'purpose': s['purpose'], 'written': s['written'], 'status': 'not_run', **({'replanned': True} if replanned else {}),
-               **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in plan if s['n'] > trace[-1]['step']]   # a step not run names what it is written on, as one that ran does
-    definitions_all = list({d['id']: d for s in trace for d in s.get('definitions') or []}.values())
-    datasets_all = {k: v for s in trace for k, v in (s.get('datasets') or {}).items()}
+               **dict(zip(('definitions', 'datasets'), _stood_on(conn, sc, parts, s)))} for s in tail if s['n'] > trace[-1]['step']]   # a step not run names what it is written on, as one that ran does
+    named = [*trace, *(d for r in revisions for d in r.get('dropped') or [])]   # a step a look replaced names what it stood on too: the answer is withheld when any of it is
+    definitions_all = list({d['id']: d for s in named for d in s.get('definitions') or []}.values())
+    datasets_all = {k: v for s in named for k, v in (s.get('datasets') or {}).items()}
     steps = [{'name': tr('理解问题', 'Understand the question'), 'text': reasoning or tr('模型没有写理解', 'The model gave no reading of the question')}]
     for s in trace:
         steps.append({'name': tr(f'第 {s["step"]} 步', f'Step {s["step"]}'), 'text': _step_line(s), **({'failed': True} if s['status'] not in ('answered', 'no_data') else {}),
                       **({'query': s['query']} if s.get('query') else {})})
+        for r in (r for r in revisions if r['after_step'] == s['step']):
+            steps.append({'name': tr('回看计划', 'Look at the plan'), 'text': _revision_line(r)})
         if s.get('replanned_after'):
             first, end = replanned['steps'][0], replanned['steps'][-1]
             steps.append({'name': tr('重新规划', 'Re-plan'), 'text': tr(f'第 {s["step"]} 步没有结果，从第 {first} 步起重新规划了{"" if first == end else f"到第 {end} 步的"}后面的步。',
                                                                    f'Step {s["step"]} returned nothing, so the steps from step {first}{"" if first == end else f" to step {end}"} were planned again.')})
-    mark = {**({'replanned': replanned} if replanned else {}), **({'quotes_model': True} if any(e.get('quotes_model') for e in trace) else {})}
+    mark = {**({'replanned': replanned} if replanned else {}), **({'revisions': revisions} if revisions else {}), **({'quotes_model': True} if any(e.get('quotes_model') for e in trace) else {})}
     if stop is not None:
-        return {**stop, **said, **mark, 'trace': trace, 'numbers': [], 'definitions': definitions_all, 'types': _all_types(sc, trace, []), 'datasets': datasets_all, 'steps': steps}
+        return {**stop, **said, **mark, 'trace': trace, 'numbers': [], 'definitions': definitions_all, 'types': _all_types(sc, named, []), 'datasets': datasets_all, 'steps': steps}
     final_text = trace[-1]['query_text']
     out = {k: v for k, v in last.items() if k not in ('steps', 'definitions', 'datasets')}
-    return {**out, **said, **mark, 'trace': trace, 'numbers': _numbers(plan[-1]['n'], final_text, last), 'definitions': definitions_all, 'types': _all_types(sc, trace, last.get('types', [])),
+    return {**out, **said, **mark, 'trace': trace, 'numbers': _numbers(trace[-1]['step'], final_text, last), 'definitions': definitions_all, 'types': _all_types(sc, named, last.get('types', [])),
             'datasets': datasets_all, 'steps': steps, **({'query_text': final_text} if final_text else {})}
+
+
 
 
 def _all_types(sc: dict, trace: list, fallback: list) -> list[dict]:

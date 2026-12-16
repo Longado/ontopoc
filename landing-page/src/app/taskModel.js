@@ -3,8 +3,8 @@ import { t as say } from "./i18n/index.js";
 import { hrefFor } from "./routeModel.js";
 import { modeLabel, noChangeText, versionChangeText } from "./versionText.js";
 
-const STATES = ["running", "done", "failed", "interrupted"];
-const KINDS = ["draft", "upload", "suggest"];
+const STATES = ["running", "done", "failed", "interrupted", "withheld"];
+const KINDS = ["draft", "upload", "suggest", "ask"];
 const stateLabel = (state) => (STATES.includes(state) ? say(`data.task.state.${state}`) : state);
 const kindLabel = (kind) => (KINDS.includes(kind) ? say(`data.task.kind.${kind}`) : kind);
 
@@ -35,6 +35,25 @@ function suggestText(t) {
   return t.rejected.length ? say("data.task.rejected", { made, names: t.rejected.map((r) => r.name).join(say("data.listSep")) }) : made;
 }
 
+/** A question run in the background: how far it is while it runs, its steps when it is done, why it failed, or that its result is not shown. */
+function askText(t) {
+  if (t.state === "failed") return t.error || say("data.task.noReason");
+  if (t.state === "interrupted") return say("data.task.restartedAsk");
+  if (t.state === "withheld") return say("data.task.askWithheld");
+  if (t.state === "done") return say("data.task.askDone", { done: t.done });
+  return t.current ? say("data.task.askStep", { done: t.done, current: t.current }) : t.done ? say("data.task.askDone", { done: t.done }) : say("data.task.askStarting");
+}
+
+/** A question run in the background as the Q&A page and the Tasks page show it: the words, whether it is a problem, whether it is still running, and the answer to open. */
+export function askTaskView(task) {
+  return {
+    text: askText(task),
+    bad: task.state === "failed" || task.state === "interrupted",
+    running: task.state === "running",
+    href: task.state === "done" && task.question_id ? hrefFor({ page: "qa", id: task.question_id }) : null,
+  };
+}
+
 /** One task as a row: what it is, what it is called, its state (bad: shown as a problem), and a sentence about it. */
 export function taskRow(t) {
   return {
@@ -43,11 +62,11 @@ export function taskRow(t) {
     kind: kindLabel(t.kind),
     title: t.title,
     // an upload opens its dataset's versions, a suggestion the types; a modelling job belongs to the earlier screen, which the team app does not link into
-    href: t.mode === "deleted" ? null : t.kind === "upload" ? hrefFor({ page: "dataset", name: t.title, tab: "versions" }) : t.kind === "suggest" ? hrefFor({ page: "types" }) : null,   // a deleted dataset has no page
+    href: t.mode === "deleted" ? null : t.kind === "upload" ? hrefFor({ page: "dataset", name: t.title, tab: "versions" }) : t.kind === "suggest" ? hrefFor({ page: "types" }) : t.kind === "ask" && t.question_id ? hrefFor({ page: "qa", id: t.question_id }) : null,   // a deleted dataset has no page
     state: stateLabel(t.state),
     bad: t.state === "failed" || t.state === "interrupted",
     who: t.who ?? "",
-    text: t.kind === "upload" ? uploadText(t) : t.kind === "suggest" ? suggestText(t) : draftText(t),
+    text: t.kind === "upload" ? uploadText(t) : t.kind === "suggest" ? suggestText(t) : t.kind === "ask" ? askText(t) : draftText(t),
   };
 }
 

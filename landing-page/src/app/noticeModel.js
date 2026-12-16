@@ -9,6 +9,7 @@ import { linkHref } from "./noticeTemplateModel.js";
 export function noticeLink(notice) {
   const w = notice?.watch;
   if (w) return { href: hrefFor({ page: "watch", id: w.id }), label: t("notices.openWatch", { name: w.name }) };
+  if (notice?.ask?.question_id) return { href: hrefFor({ page: "qa", id: notice.ask.question_id }), label: t("notices.openAnswer") };   // a question run in the background has ended: its answer
   if (notice?.link) return { href: linkHref(notice.link), label: notice.link.label };   // the button of a notice with its own text: the object it is about
   const d = notice?.definition;
   if (!d) return null;

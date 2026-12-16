@@ -94,7 +94,8 @@ def list_tasks(conn, jobs_dir: Path, running: set[str], user: dict | None = None
     """(jobs, uploads and suggestions together, newest first (by the time, then by the order written: see the module), at most LIMIT; the number of job
     files that could not be read)."""
     jobs, unreadable = job_tasks(jobs_dir, running)
-    tasks = sorted(jobs + upload_tasks(conn, user) + suggest_tasks(conn, user), key=lambda t: (t['at'], t['_order']), reverse=True)[:LIMIT]
+    from ontology_poc_generator.ask_tasks import task_rows   # it reads workspace_questions
+    tasks = sorted(jobs + upload_tasks(conn, user) + suggest_tasks(conn, user) + task_rows(conn, user), key=lambda t: (t['at'], t['_order']), reverse=True)[:LIMIT]
     for t in tasks:
         del t['_order']
     return tasks, unreadable

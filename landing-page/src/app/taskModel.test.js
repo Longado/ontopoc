@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyRunning, durationText, taskRow } from "./taskModel.js";
+import { anyRunning, askTaskView, durationText, taskRow } from "./taskModel.js";
 import { setLocale } from "./i18n/index.js";
 
 setLocale("zh");   // these tests assert the Chinese words; the English ones are in english.test.js
@@ -46,4 +46,23 @@ test("a suggestion task lists what the model proposed and what the checks droppe
   const done = taskRow({ kind: "suggest", id: "task:suggest:x", title: "订单、客户", state: "done", at: "2026-11-14T10:00:00+00:00", who: "Ann", proposed: [{ id: "order", name: "订单" }], rejected: [{ name: "客户", reason: "主键重复" }] });
   assert.deepEqual([done.kind, done.href, done.text], ["建议对象类型", "#/types", "提议了 订单，都是模型草稿；没通过检查的：客户"]);
   assert.equal(taskRow({ kind: "suggest", id: "y", title: "订单", state: "failed", at: "2026-11-14T10:00:00+00:00", error: "模型请求失败" }).text, "模型请求失败");
+});
+
+test("a question run in the background shows how far it is, then its steps, and opens its answer", () => {
+  const ask = (extra) => ({ kind: "ask", id: "ask:3", title: "买过电机的客户有多少？", state: "running", at: "2026-12-15T10:00:00+00:00", ended_at: null, done: 0, current: null, question_id: null, error: null, ...extra });
+  assert.deepEqual([taskRow(ask()).kind, taskRow(ask()).state, taskRow(ask()).text, taskRow(ask()).href], ["后台提问", "进行中", "正在开始", null]);
+  assert.equal(taskRow(ask({ done: 1, current: 2 })).text, "已做完 1 步，正在做第 2 步");
+  const done = taskRow(ask({ state: "done", done: 3, question_id: 9 }));
+  assert.deepEqual([done.state, done.text, done.href], ["完成", "共 3 步", "#/qa/9"]);
+  const held = taskRow(ask({ state: "withheld", done: 3 }));
+  assert.deepEqual([held.state, held.href, held.bad], ["不显示", null, false]);
+  assert.deepEqual([taskRow(ask({ state: "failed", error: "没有可用的模型" })).text, taskRow(ask({ state: "interrupted" })).bad], ["没有可用的模型", true]);
+});
+
+test("a question in the background is shown on the Q&A page by how far it is, and opens its answer when done", () => {
+  const ask = (extra) => ({ id: 3, state: "running", question: "q", done: 0, current: null, question_id: null, error: null, ...extra });
+  assert.deepEqual(askTaskView(ask({ done: 1, current: 2 })), { text: "已做完 1 步，正在做第 2 步", bad: false, running: true, href: null });
+  assert.deepEqual(askTaskView(ask({ state: "done", done: 3, question_id: 9 })), { text: "共 3 步", bad: false, running: false, href: "#/qa/9" });
+  assert.deepEqual(askTaskView(ask({ state: "withheld", done: 3 })).href, null);
+  assert.equal(askTaskView(ask({ state: "failed", error: "没有可用的模型" })).bad, true);
 });

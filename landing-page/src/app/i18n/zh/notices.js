@@ -13,6 +13,7 @@ export default {
   "empty.title": "还没有消息",
   "empty.text": "行为里写了“批准后通知”的，改动一经批准就会通知到这里；你能确认的定义需要再看时，也会通知到这里。",
   "openWatch": "打开关注“{name}”",
+  "openAnswer": "打开看答案",
   "channel.in_app": "站内消息",
   "channel.email": "邮件",
   "channel.both": "站内消息和邮件",

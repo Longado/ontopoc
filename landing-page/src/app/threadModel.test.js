@@ -45,3 +45,8 @@ test("an ask in a thread starts one or continues it", () => {
   assert.deepEqual(threadPayload("q"), { question: "q", thread: "new" });
   assert.deepEqual(threadPayload("q", 4, "desk"), { question: "q", thread: 4, profile: "desk" });
 });
+
+test("a thread ask carries the look flag when the page asks for it", () => {
+  assert.deepEqual(threadPayload("q", 4, undefined, true), { question: "q", thread: 4, review: "steps" });
+  assert.deepEqual(threadPayload("q"), { question: "q", thread: "new" });
+});

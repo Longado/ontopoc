@@ -931,6 +931,11 @@ def list_notices(conn, user: dict | None) -> dict:
             watch = notice_link(conn, a, user)
             if watch is not None:
                 shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'watch': watch})
+        elif r is None and a.startswith('askrun:'):   # a question run in the background has ended: told to its asker, with the answer to open while it is still theirs to read
+            from ontology_poc_generator.ask_tasks import notice_link as ask_link   # ask_tasks reads workspace_questions
+            ran = ask_link(conn, a, user)
+            if ran is not None:
+                shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'ask': ran})
         elif r is None and a.startswith('asksched:'):   # a scheduled question's or board's: shown while the person may still read what it repeats
             from ontology_poc_generator.ask_schedules import notice_link   # ask_schedules reads this module
             schedule = notice_link(conn, a, user, i)

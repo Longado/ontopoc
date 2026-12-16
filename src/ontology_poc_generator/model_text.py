@@ -78,6 +78,7 @@ _KEPT = {   # an Ask answer's keys, as it goes out and as it is kept (record qa_
     r'trace\[\d+\]\.(purpose|written|query_text|path|query\..*|within\..*|anchors\[\d+\]\.value)|numbers\[\d+\]\.query_text|refusal\.anchors\[\d+\]\.value':
         "a step of a plan in steps (writes: 'steps'): the model's purpose line and query as it wrote them, beside code's compiled query_text, the query it ran and "
         "the values it checked against the data; the step's count and status are code's",
+    r'revisions\[\d+\]\.dropped\[\d+\]\.(purpose|written)': "a step the writer planned and a look replaced, kept with the purpose and query as it wrote them; it never ran",
     r'definitions_used\[\d+\]\.basis': "the model's note on a view it applied, kept in its structured reply; the view itself is resolved against confirmed views",
     r'documents\.quotes\[\d+\]\.(sentence\.)?quote': 'a quote code checked is verbatim in a confirmed passage',
     r'draft\.(reason|object|key\..*|params\..*|values\..*|asked\..*|beside\[\d+\]\..*|submit\..*)':

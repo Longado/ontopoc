@@ -42,6 +42,6 @@ export function chatTurn(turn) {
 }
 
 /** The body of an ask in a team thread: a new one, or the next turn of `thread`. Asked in steps (the service asks threads so). */
-export function threadPayload(question, thread, profile) {
-  return { question, thread: thread ?? "new", ...(profile ? { profile } : {}) };
+export function threadPayload(question, thread, profile, review = false) {
+  return { question, thread: thread ?? "new", ...(profile ? { profile } : {}), ...(review ? { review: "steps" } : {}) };
 }
