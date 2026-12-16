@@ -1199,7 +1199,7 @@ def run_detail(conn, name: str, run_id: int, user: dict | None) -> dict:
         for k in shown:
             if dataset_hidden(conn, k['dataset'], user):   # a dataset this person may not see is not named to them
                 continue
-            rows = None if user is not None and _row_ruled(conn, k['dataset']) else k['rows']   # nor the size of rows a rule keeps from them
+            rows = None if user is not None and user['role'] != 'admin' and _row_ruled(conn, k['dataset']) else k['rows']   # nor the size of rows a rule keeps from them (an admin holds every row)
             kept.append({'dataset': k['dataset'], 'version': k['version'], 'rows': rows})
     return {**_run_line(found), 'input_versions': loads(found[7]), 'nodes': loads(found[8]) or [], 'failures': loads(found[9]) or {}, 'outputs': outputs, 'error': found[11],
             **({'kept': kept, 'kept_text': [(tr(f'失败。“{k["dataset"]}”第 {k["version"]} 版仍是当前版本，{k["rows"]:,} 行，没有变化。', f'Failed. "{k["dataset"]}": Version {k["version"]} is still current, {k["rows"]:,} rows, unchanged.') if k['rows'] is not None else
