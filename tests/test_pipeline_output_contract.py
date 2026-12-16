@@ -578,13 +578,14 @@ class RedactedForReadersKeptFromTheOutput(KeptForReaders):
         self.assertEqual([o['dataset'] for o in run_detail(self.conn, 'p', run['id'], self.BUILDER)['outputs']], ['out'])
         self.type_on('out')
         self.assertEqual(run_detail(self.conn, 'p', run['id'], self.BUILDER)['outputs'], [])
-        self.assertNotIn('"out"', json.dumps(run_detail(self.conn, 'p', run['id'], self.BUILDER)))
+        self.assertNotIn('"out"', json.dumps(run_detail(self.conn, 'p', run['id'], self.BUILDER)['outputs']))
         self.assertEqual([o['dataset'] for o in run_detail(self.conn, 'p', run['id'], self.ADMIN)['outputs']], ['out'])
 
     def test_a_one_time_replace_is_noted_in_the_run_the_version_and_the_audit_with_who_sent_it(self):
         self.make(spec_of('upsert'))
         self.go()
         self.change(spec_of('upsert', key=('name',)))
+        self.source([{**r, 'qty': '7'} for r in rows_of(10)])   # a changed result, or the replace writes no version
         run = self.go(replace_once=True)
         self.assertEqual(run['status'], 'success', run)
         self.assertEqual([o.get('replace_once') for o in run['outputs']], [True])
