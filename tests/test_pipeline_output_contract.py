@@ -470,5 +470,101 @@ class PageLines(ContractCase):
         self.assertIn('Append (key id)', shown['o2']['write_text'])
 
 
+class KeptForReaders(ContractCase):
+    """What a failed run says it kept is read through what the reader may see: a dataset kept from them is not named, as if it did not exist."""
+
+    def fail_once(self):
+        self.make(spec_of(), name='p')
+        self.go()
+        self.source([{'id': 'a', 'name': 'x', 'qty': '1'}, {'id': 'a', 'name': 'y', 'qty': '2'}])
+        return self.go()['id']
+
+    def type_on(self, dataset, rule=True):
+        content = json.dumps({'english_name': 't', 'name': 't', 'dataset': dataset, 'key': ['id'], 'properties': []})
+        self.conn.execute("INSERT INTO element_state(element_id, state, version, content_json) VALUES ('objtype:t', 'confirmed', 1, ?)", (content,))
+        self.conn.execute("INSERT INTO element_dep(element_id, depends_on) VALUES ('objtype:t', ?)", (f'dataset:{dataset}',))
+        if rule:
+            self.conn.execute("INSERT INTO row_rule(type_id, column_name, value, user_ids_json) VALUES ('objtype:t', 'name', 'name 1', '[7]')")
+        self.conn.commit()
+
+    def test_a_reader_kept_from_the_rows_does_not_get_kept_and_the_answer_is_the_same_as_without_the_dataset(self):
+        run = self.fail_once()
+        builder, admin = {'id': 5, 'role': 'builder', 'username': 'cy', 'display_name': 'Cy'}, {'id': 1, 'role': 'admin', 'username': 'ann', 'display_name': 'Ann'}
+        self.assertEqual(run_detail(self.conn, 'p', run, builder)['kept'], [{'dataset': 'out', 'version': 1, 'rows': 10}])   # no rule yet
+        self.type_on('out')
+        said = run_detail(self.conn, 'p', run, builder)
+        self.assertNotIn('kept', said)
+        self.assertNotIn('kept_text', said)
+        self.assertNotIn('"out"', json.dumps({k: v for k, v in said.items() if k != 'error'}))
+        self.assertEqual(run_detail(self.conn, 'p', run, admin)['kept'], [{'dataset': 'out', 'version': 1, 'rows': 10}])   # whoever holds every row is told the size
+        # a world where the dataset was never written: the same answer, field for field
+        twin = ContractCase()
+        twin.setUp()
+        try:
+            self.addCleanup(twin.dir.cleanup)
+            twin.make(spec_of(), name='p')
+            twin.source([{'id': 'a', 'name': 'x', 'qty': '1'}, {'id': 'a', 'name': 'y', 'qty': '2'}])
+            gone = run_detail(twin.conn, 'p', twin.go()['id'], builder)
+        finally:
+            twin.conn.close()
+        drop = ('id', 'started_at', 'finished_at', 'duration_ms')
+        self.assertEqual({k: v for k, v in said.items() if k not in drop}, {k: v for k, v in gone.items() if k not in drop})
+
+    def test_a_reader_kept_from_a_type_by_its_access_list_does_not_get_kept_either(self):
+        run = self.fail_once()
+        self.type_on('out', rule=False)
+        self.conn.execute("INSERT INTO user(id, username, display_name, role, created_at) VALUES (9, 'x', 'x', 'builder', '2026-01-01')")
+        from ontology_poc_generator import type_access
+        type_access.set_access(self.conn, 't', [9], 'Admin')
+        said = run_detail(self.conn, 'p', run, {'id': 5, 'role': 'builder', 'username': 'cy', 'display_name': 'Cy'})
+        self.assertNotIn('kept', said)
+        self.assertEqual(run_detail(self.conn, 'p', run, {'id': 9, 'role': 'builder', 'username': 'x', 'display_name': 'x'})['kept'][0]['rows'], 10)
+
+
+from tests import test_dataset_rights as rights_cases   # the module, so its test classes are not collected a second time here
+from tests.test_sources import COLUMNS
+
+
+class ScheduledFailure(rights_cases.DatasetRightsCase):
+    """A scheduled run of an output that updates by key or appends, which fails: nothing is written, the schedule shows it failed, the pipeline is not confirmed away."""
+
+    def scheduled(self, base, write, name):
+        team, ids = self.world(base, listed=False)
+        ann, bob = team['ann'], team['bob']
+        spec = {'steps': [{'id': 'o', 'type': 'input', 'dataset': '订单'}, {'id': 'out', 'type': 'output', 'from': 'o', 'name': name, 'write': write, 'key': {'columns': ['订单号']}}]}
+        self.ok(ann.post('/api/workspace/pipelines', {'name': name, 'description': 'orders as they are', 'spec': spec}))
+        self.assertEqual(self.ok(ann.post('/api/workspace/pipelines/run', {'id': name}))['status'], 'success')
+        shown = self.ok(bob.get(f'/api/workspace/pipelines/{name}'))
+        self.ok(bob.post('/api/workspace/pipelines/confirm', {'id': name, 'version': shown['version'], 'seen': {'inputs': shown['inputs_now']}}))   # a second person confirms
+        self.ok(ann.post('/api/workspace/schedules', {'name': f'{name} after orders', 'kind': 'pipeline', 'target': name, 'cadence': 'upstream', 'tz': 'UTC'}))
+        return team
+
+    def run_and_look(self, out, team, name):
+        before = self.versions(out, name)
+        self.db = rights_cases.FakeDb({'orders': (COLUMNS, rights_cases.orders(codes=(1,) * 12))})
+        self.ok(team['ann'].post('/api/workspace/sources/refresh', {'dataset': '订单'}))
+        runs = self.server.run_schedules()
+        self.assertEqual([(r['status'], r['kind']) for r in runs], [('failed', 'pipeline')], runs)
+        self.assertEqual(self.versions(out, name), before)   # the previous rows stay
+        latest = self.ok(team['ann'].get('/api/workspace/schedules'))['schedules'][0]['latest_run']
+        self.assertEqual(latest['status'], 'failed')
+        self.assertTrue(latest['error'])
+        return runs[0]
+
+    def test_a_scheduled_append_that_would_repeat_a_key_fails_and_keeps_the_rows(self):
+        with self.service() as (base, out):
+            team = self.scheduled(base, 'append', 'order_log')
+            run = self.run_and_look(out, team, 'order_log')
+            self.assertIn('A000', run['error'])
+            self.assertEqual(run['detail']['pipeline_run'] > 0, True)
+
+    def test_a_scheduled_upsert_over_data_a_person_gave_a_repeated_key_fails_and_keeps_the_rows(self):
+        with self.service() as (base, out):
+            team = self.scheduled(base, 'upsert', 'order_sync')
+            twice = rights_cases.csv_part('order_sync', [{'订单号': 'A000', '金额': '1'}, {'订单号': 'A000', '金额': '2'}], target='order_sync', mode='overwrite')
+            self.ok(team['bob'].post('/api/workspace/datasets/upload', {'files': [twice]}))
+            self.run_and_look(out, team, 'order_sync')
+
+
 if __name__ == '__main__':
     unittest.main()
