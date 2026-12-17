@@ -10,10 +10,11 @@ import io
 
 def rows_csv(columns: list[str], rows: list[list[str]]) -> str:
     """CSV with a byte-order mark, so a spreadsheet opens Chinese and leading zeros as written."""
+    from ontology_poc_generator.workspace_datasets import _csv_cell   # headers, labels and descriptions come from uploaded files and people: = + - @ would run as a formula
     out = io.StringIO()
     writer = csv.writer(out, lineterminator='\r\n')
-    writer.writerow(columns)
-    writer.writerows(rows)
+    writer.writerow(_csv_cell(c) for c in columns)
+    writer.writerows(map(_csv_cell, row) for row in rows)
     return '\ufeff' + out.getvalue()
 
 COLUMNS = ['主键', '展示', '中文名称', '英文名称', '描述', '类型', '长度', '属性类型']
