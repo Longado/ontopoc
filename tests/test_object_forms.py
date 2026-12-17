@@ -58,3 +58,30 @@ class FormExportServerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HandoverCsvFormulaTests(unittest.TestCase):
+    """Security review finding 2: an uploaded file's header or a written label that starts with = + - @ is a formula in Excel; the handover CSV writes it as the
+    dataset CSV does (workspace_datasets._csv_cell: a ' in front, a plain number left alone)."""
+
+    def cells(self, text):
+        import csv
+        return [row for row in csv.reader(io.StringIO(text.lstrip('﻿')))]
+
+    def test_a_hostile_header_label_and_description_are_neutralised(self):
+        hostile = '=HYPERLINK("http://x/?"&A1)'
+        handover = {'types': [{'type': 'order', 'label': 'Order', 'identity_fields': [hostile], 'needs_single_key': False,
+                               'fields': [{'path': hostile, 'identity': True, 'type': 'VARCHAR', 'length': 5}, {'path': '@SUM(1)', 'identity': False, 'type': None, 'length': 0},
+                                          {'path': '-2+3', 'identity': False, 'type': None, 'length': 0}]}]}
+        form = {'types': {'order': {'fields': {'@SUM(1)': {'label': '+cmd|x', 'description': '=1+1'}}}}}
+        rows = self.cells(form_files({'object_types': [{'key': 'order', 'label': 'Order'}]}, handover, form)['order.csv'])
+        cells = [c for row in rows[1:] for c in row]
+        for dangerous in (hostile, '@SUM(1)', '-2+3', '+cmd|x', '=1+1'):
+            self.assertIn("'" + dangerous, cells)
+            self.assertNotIn(dangerous, cells)
+        self.assertEqual(rows[0], list(COLUMNS))   # the form's own headers start with a letter or a Chinese character
+
+    def test_the_headers_go_through_the_same_rule(self):
+        from ontology_poc_generator.object_forms import rows_csv
+        text = rows_csv(['=A1', 'ok'], [['x', '-5']])
+        self.assertEqual(self.cells(text), [["'=A1", 'ok'], ['x', '-5']])
