@@ -273,6 +273,33 @@ class Seed(unittest.TestCase):
                 demo.seed(Path(tmp), force_fresh=True)   # not a demo folder (no marker): refuses to wipe
             demo.seed(target, force_fresh=True)
 
+    def test_the_seed_command_keeps_the_admin_password_out_of_the_log_and_in_a_private_file(self):
+        """Security review finding 4: the container log holds the password for anyone with log access; the command writes it to a 0600 file and says where."""
+        import contextlib
+        import io
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'demo'
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(demo.main(['seed', '--data-dir', str(target)]), 0)
+            file = target / demo.PASSWORD_FILE
+            password = file.read_text().strip()
+            self.assertGreaterEqual(len(password), 12)
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            self.assertNotIn(password, out.getvalue() + err.getvalue())
+            self.assertIn(str(file), out.getvalue())
+            server = make_server(port=0, gateway=None, output_dir=target, demo=True)
+            thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+            thread.start()
+            try:
+                status, body = Browser(f'http://127.0.0.1:{server.server_port}').call('POST', '/api/auth/login', {'username': 'demo-admin', 'password': password})
+                self.assertEqual(status, 200, body)   # it is the real password
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(5)
+
     def test_a_seed_that_stops_early_can_be_started_over(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'demo'
