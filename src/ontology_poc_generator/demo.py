@@ -31,6 +31,7 @@ GUEST_PER_ADDRESS = 5   # new guests one address may make in an hour
 GUEST_AGE = timedelta(hours=24)
 CLEANUP_EVERY = 3600   # seconds
 MARKER = '.ontopoc-demo'
+PASSWORD_FILE = 'demo-admin-password.txt'   # the seed command writes the admin's password here (mode 0600) and does not print it
 READY = '.ontopoc-demo-ready'   # written last: a seed that stopped halfway has the marker but not this
 def sample_dir() -> Path:
     """docs/pilot/sample: beside the source in a checkout, or under the working folder in an installed copy (the image has it at /app/docs/pilot)."""
@@ -299,7 +300,12 @@ def main(argv=None) -> int:
     result = seed(args.data_dir, args.admin_name, args.force_fresh)
     print(f'Demo workspace built in {result["data_dir"]} (datasets orders, customers; types {", ".join(result["types"])}).')
     print(f'Admin account: {result["admin"]}')
-    print(f'Admin password (shown once, store it now): {result["password"]}')
+    file = Path(result['data_dir']) / PASSWORD_FILE   # not the log: a container's log is read by whoever may read logs
+    descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, 'w') as handle:
+        handle.write(result['password'] + '\n')
+    os.chmod(file, 0o600)
+    print(f'Admin password: written to {file} (readable by its owner only); it is not printed here.')
     print(f'Serve it:  ONTOPOC_DEMO=1 python -m ontology_poc_generator.ontology_server --demo --data-dir {result["data_dir"]}')
     return 0
 

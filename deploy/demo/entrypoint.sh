@@ -1,6 +1,6 @@
 #!/bin/sh
 # Starts the public demo: on the first start the data folder is empty, so the sample workspace is built into it
-# (the admin's password is printed once in the log: keep it). Then the service runs in demo mode behind the proxy.
+# (the admin's password goes to $DATA/demo-admin-password.txt, mode 0600, and not to the log). Then the service runs in demo mode behind the proxy.
 set -eu
 : "${ONTOPOC_DOMAIN:?set ONTOPOC_DOMAIN to the address people open, e.g. demo.example.com}"
 DATA="${ONTOPOC_DATA_DIR:-/data}"
