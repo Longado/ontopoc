@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
+from ontology_poc_generator.marker_text import PASSING, hidden
 import contextlib
 import contextvars
 import json
@@ -95,14 +96,16 @@ def dataset_columns(conn, dataset_id: int) -> dict[str, dict]:
 
 
 def has_control(text: str) -> bool:
-    """Whether a name holds a control character (Unicode Cc; a tab is let through): one breaks the sheet title of a download and garbles its file name, so
-    a new name with one is refused (_text, and a dataset's name: workspace_datasets._name). A name stored before is read as it is: a download leaves the
-    character out of its file name and sheet title (workspace_datasets.plain_name)."""
-    return any(c != '\t' and unicodedata.category(c) == 'Cc' for c in text)
+    """Whether a name holds a control character (Unicode Cc; a tab is let through) or an invisible format character (Cf, and the default-ignorable code points
+    marker_text.hidden reads: the bidi overrides and isolates, zero-width spaces and joiners, tag characters; the emoji joiner and the presentation selectors pass,
+    as marker_text lets them). A control character breaks the sheet title of a download and garbles its file name; a format character makes a name read otherwise
+    than it is stored (U+202E), in the page and in the logs. So a new name with one is refused (_text, and a dataset's name: workspace_datasets._name). A name
+    stored before is read as it is: a download leaves the characters out of its file name and sheet title (workspace_datasets.plain_name)."""
+    return any(c != '\t' and unicodedata.category(c) == 'Cc' for c in text) or any(unicodedata.category(c) == 'Cf' and c not in PASSING for c in text) or hidden(text)
 
 
 def control_refusal(what: str) -> str:
-    return tr(f'{what}里有控制字符，请删掉', f'{what} holds a control character; take it out')
+    return tr(f'{what}里有控制字符或不可见的格式字符，请删掉', f'{what} holds a control character or an invisible format character; take it out')
 
 
 def _text(value, what: str, limit: int, required: bool = True) -> str:
