@@ -18,6 +18,7 @@ Run: PYTHONPATH=src python scripts/parallel_unittest.py [-j N] [-v] [--alone MOD
 from __future__ import annotations
 
 import argparse
+import atexit
 import fnmatch
 import importlib
 import json
@@ -105,6 +106,7 @@ class _Result(unittest.TextTestResult):
 
 
 def child(name: str, tests: Path, result_path: Path) -> int:
+    tempfile.tempdir = os.environ.get('TMPDIR') or None   # this module's own folder, whatever tempfile cached
     sys.path[0] = str(tests.parent)   # not scripts/: as `python -m unittest` run from the folder above tests/
     if (tests / '__init__.py').is_file():
         __import__(tests.name)
@@ -144,15 +146,28 @@ class Run:
         self.seconds: dict[str, float] = {}
         self.done = 0
         self.total = 0
-        self.root = Path(tempfile.mkdtemp(prefix='put-'))
+        self.keep = os.environ.get('ONTOPOC_KEEP_TMP') == '1'   # debugging: leave the run folder for a look
+        self.root = Path(tempfile.mkdtemp(prefix='ontopoc-tests-'))   # the one folder every worker's TMPDIR lives in
+        atexit.register(self.cleanup)
         self.alone: list[str] = []
         self.alone_took = 0.0
         self.discovered: int | None = None
+
+    def cleanup(self) -> None:
+        """Ends the workers still alive and deletes the run folder (kept with ONTOPOC_KEEP_TMP=1); safe to call twice."""
+        with self.lock:
+            for proc in list(self.live):
+                kill(proc)
+        if self.keep:
+            print(f'ONTOPOC_KEEP_TMP=1: the run folder is kept at {self.root}', file=sys.stderr, flush=True)
+        else:
+            shutil.rmtree(self.root, ignore_errors=True)
 
     def one(self, name: str) -> None:
         tmp = Path(tempfile.mkdtemp(prefix=f'{name[:24]}-', dir=self.root))
         result_path = self.root / f'{name}.result.json'
         env = {**os.environ, 'TMPDIR': str(tmp), 'TEMP': str(tmp), 'TMP': str(tmp)}
+        env.pop('ONTOPOC_KEEP_TMP', None)
         started = time.monotonic()
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--child', name, '--tests', str(self.tests),
                                  '--result', str(result_path)],
@@ -193,7 +208,8 @@ class Run:
                                        f'{"its tests passed" if report["ok"] else "failures"})', 'traceback': output[-4000:]})
             report['errors'] += 1
             report['ok'] = False
-        shutil.rmtree(tmp, ignore_errors=True)
+        if not self.keep:
+            shutil.rmtree(tmp, ignore_errors=True)
         with self.lock:
             self.done += 1
             self.reports[name] = report
@@ -232,7 +248,7 @@ class Run:
             raise
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-            shutil.rmtree(self.root, ignore_errors=True)
+            self.cleanup()
         return time.monotonic() - started
 
     def summary(self, took: float) -> bool:
@@ -308,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
     names = plan([name for name in found if name not in alone], seconds)
     run = Run(tests, max(1, args.jobs or cpus()), args.verbose, args.module_timeout)
     run.alone = alone
+    for sig in (signal.SIGTERM, signal.SIGHUP):   # a killed run still deletes its folder (atexit runs on SystemExit)
+        signal.signal(sig, lambda number, frame: sys.exit(128 + number))
     took = run.all(names, alone)
     if args.write_seconds:
         args.write_seconds.write_text(json.dumps(dict(sorted(run.seconds.items())), indent=0) + '\n', encoding='utf-8')

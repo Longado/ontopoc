@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import atexit
+import contextlib
 import tempfile
 import unittest
 from unittest import mock
@@ -39,6 +41,10 @@ STANDING = '/api/workspace/agent/standing'
 MADE = datetime(2026, 11, 22, 8, 0, 0, tzinfo=timezone.utc)
 OP = 'urn:ontopoc:vocab:'
 ROOT = Path(__file__).resolve().parents[1]
+
+
+_COPIES = contextlib.ExitStack()   # the workspace copies `without` makes
+atexit.register(_COPIES.close)
 
 
 def graph(text: str):
@@ -73,7 +79,7 @@ class SchemaCase(AgentCase):
     def without(out, gone: set[str], change=None) -> Path:
         """A copy of the workspace in which the definitions `gone` never existed: every row that names one of them, in any table, is taken out. `change(conn)` may
         edit the copy further. Everything else (who confirmed what, when, on which data) is the same rows, so a file made from it can be compared byte for byte."""
-        copy = Path(tempfile.mkdtemp()) / 'workspace.sqlite'
+        copy = Path(_COPIES.enter_context(tempfile.TemporaryDirectory())) / 'workspace.sqlite'   # deleted when the interpreter ends
         source, target = sqlite3.connect(out / 'workspace.sqlite'), sqlite3.connect(copy)
         source.backup(target)
         source.close()
