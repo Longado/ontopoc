@@ -307,7 +307,7 @@ class StoredValueTests(Downloads):
         old = 'a\u200bb'
         with self.assertRaises(company_sources.SourceFileError):
             company_sources._headers([old, 'c'])
-        with name_text.keeping(['x', old]):
+        with name_text.keeping(column=['x', old]):
             self.assertEqual(company_sources._headers([old, 'c']), [old, 'c'])
             with self.assertRaises(company_sources.SourceFileError):
                 company_sources._headers(['a\u200bz'])
