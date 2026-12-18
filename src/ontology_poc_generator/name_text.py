@@ -351,7 +351,7 @@ class AmbiguousName(ValueError):
 
     def __init__(self, names):
         self.names = list(names)
-        super().__init__(tr('这个名字对得上不止一个：', 'This name matches more than one: ') + tr('、', ', ').join(quote(n) for n in self.names))
+        super().__init__(tr('这个名字对得上不止一个，请写出它的原名', 'This name matches more than one: write its exact name'))   # names none: they may be kept from the asker, and a caller that may list them has `names`
 
 
 def resolve_name(text: str, names) -> str | None:
