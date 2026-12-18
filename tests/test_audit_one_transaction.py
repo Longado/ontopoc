@@ -16,10 +16,11 @@ from unittest import mock
 
 from ontology_poc_generator import accounts, log_chain, object_actions, source_connect, workspace_sources
 from ontology_poc_generator.accounts import AccountError
-from ontology_poc_generator.workspace_store import current_dataset, open_workspace
+from ontology_poc_generator.workspace_store import current_dataset, import_records, open_workspace, records_sha256
 from tests import test_action_chains as chains
 from tests.test_accounts import GOOD, AccountTestCase
 from tests.test_derived_properties import DerivedTestCase
+from tests.test_pipeline_output_contract import ContractCase, rows_of, spec_of
 from tests.test_sources import COLUMNS, FakeDb, orders
 
 LOCKED = sqlite3.OperationalError('database is locked')
@@ -296,6 +297,79 @@ class SourceSites(unittest.TestCase):
         self.assertNotEqual(self.source('api')[1], before[1])
         self.assertEqual(lines(self.conn, 'updated'), 1)
 
+    def test_a_test_of_a_source_and_its_line_are_one_write(self):
+        workspace_sources.create_source(self.conn, self.PG, 'admin')
+        before = self.source()
+        with failing_append('tested'), self.assertRaises(sqlite3.OperationalError):
+            workspace_sources.test_source(self.conn, 'shop', 'admin')
+        self.assertEqual(self.source(), before)   # the status the test found is not kept without its line
+        self.assertEqual(lines(self.conn, 'tested'), 0)
+        self.assertFalse(self.conn.in_transaction)
+        workspace_sources.test_source(self.conn, 'shop', 'admin')
+        self.assertNotEqual(self.source()[2], before[2])
+        self.assertEqual(lines(self.conn, 'tested'), 1)
+
+    def test_a_test_of_a_rest_source_and_its_line_are_one_write(self):
+        workspace_sources.create_source(self.conn, {'name': 'api', 'kind': 'rest', 'secret': 'token-one-0123456789'}, 'admin')
+        before = self.source('api')
+        fake = mock.MagicMock()
+        fake.__enter__.return_value.first_page.return_value = {'columns': [], 'records': 0, 'arrays': {}}
+        fake.__enter__.return_value.tables.return_value = []
+        with mock.patch.object(workspace_sources, '_open', return_value=fake):
+            with failing_append('tested'), self.assertRaises(sqlite3.OperationalError):
+                workspace_sources.test_source(self.conn, 'api', 'admin')
+            self.assertEqual(self.source('api'), before)
+            self.assertEqual(lines(self.conn, 'tested'), 0)
+            self.assertFalse(self.conn.in_transaction)
+            workspace_sources.test_source(self.conn, 'api', 'admin')
+        self.assertEqual(lines(self.conn, 'tested'), 1)
+        self.assertNotEqual(self.source('api')[2], before[2])
+
+
+class CurrentVersionSite(unittest.TestCase):
+    def setUp(self):
+        self.conn = open_workspace(':memory:')
+        self.addCleanup(self.conn.close)
+
+    def store(self, rows):
+        return import_records(self.conn, 'src', rows, 't', records_sha256(rows), 'ann')
+
+    def test_making_an_earlier_version_current_again_and_its_line_are_one_write(self):
+        first = self.store(rows_of(3))
+        second = self.store(rows_of(4))
+        self.assertEqual(current_dataset(self.conn, 'src')['id'], second['id'])
+        with failing_append(), self.assertRaises(sqlite3.OperationalError):
+            self.store(rows_of(3))   # the content of the first version: it would become current again
+        self.assertEqual(current_dataset(self.conn, 'src')['id'], second['id'])
+        self.assertFalse(self.conn.in_transaction)
+        self.store(rows_of(3))
+        self.assertEqual(current_dataset(self.conn, 'src')['id'], first['id'])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM log WHERE change LIKE '%is current again'").fetchone()[0], 1)
+
+
+class PipelineRunSites(ContractCase):
+    def last_status(self):
+        return self.conn.execute('SELECT status FROM pipeline_run ORDER BY id DESC LIMIT 1').fetchone()[0]
+
+    def test_a_run_and_its_line_are_one_write(self):
+        self.make(spec_of())
+        with failing_append('run'), self.assertRaises(sqlite3.OperationalError):
+            self.go()
+        self.assertNotEqual(self.last_status(), 'success')   # no record of a success without its line
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.go()['status'], 'success')
+        self.assertEqual(lines(self.conn, 'run'), 1)
+
+    def test_a_failed_run_and_its_line_are_one_write(self):
+        self.source([{'id': 'a', 'name': 'x', 'qty': '1'}, {'id': 'a', 'name': 'y', 'qty': '2'}])   # a key that repeats
+        self.make(spec_of())
+        with failing_append('run_failed'), self.assertRaises(sqlite3.OperationalError):
+            self.go()
+        self.assertNotEqual(self.last_status(), 'failed')
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.go()['status'], 'failed')
+        self.assertEqual(lines(self.conn, 'run_failed'), 1)
+
 
 class ApprovalSite(DerivedTestCase):
     """The approval of an object action: the new version, the record's state and its line are one write (already so; this keeps it so)."""
@@ -327,7 +401,7 @@ class ApprovalSite(DerivedTestCase):
 
 def load_tests(loader, standard, pattern):
     suite = unittest.TestSuite()
-    for case in (AccountSites, SourceSites, ApprovalSite):
+    for case in (AccountSites, SourceSites, CurrentVersionSite, PipelineRunSites, ApprovalSite):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 
