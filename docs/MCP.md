@@ -4,15 +4,15 @@
 
 OntoPoc is the confirmation gate between a team's data and the AI that answers questions about it. An outside agent gets 11 read tools (when the token is read-only, or `ONTOPOC_TOOLSET=read` is set). The agent acts as the token's owner and answers only from the confirmed definitions that person may see. A question that rests on a definition that is unconfirmed or needs another look is refused. If the owner is a builder or an admin, the refusal says which definition it is waiting on and who can confirm it; if the owner is a viewer, it only says the answer is waiting for a definition to be confirmed. The tools run over stdio and call the service running on this machine, through the same API the page uses, so there is only one copy of the checks, the counts and the confirmation record. These 11 tools cannot upload, write definitions or confirm; that is done on the page. In the team workspace, confirming a definition, approving a submitted change and recording a checked number are accepted only from a person signed in to the page; a request with a token is refused for these, whatever its scope.
 
-The 33 tools of the earlier screen (`legacy.html`, modelling by run) are still there, listed in the [appendix](#appendix-tools-for-the-earlier-screen) at the end. When they show up (`mcp_server.Toolset`):
+The 32 tools of the earlier screen (`legacy.html`, modelling by run) are still there, listed in the [appendix](#appendix-tools-for-the-earlier-screen) at the end. When they show up (`mcp_server.Toolset`):
 
 | Token | `ONTOPOC_TOOLSET` not set | `ONTOPOC_TOOLSET=read` | `ONTOPOC_TOOLSET=all` |
 |---|---|---|---|
-| No token (local session) | 11 read | 11 read | All 46 |
+| No token (local session) | 11 read | 11 read | All 45 |
 | Read-only token (the default on the AI tool access page) | 11 read | 11 read | 11 read |
-| Token with the scope "all" (the default when a person makes a token on their account page) | **All 46** | 11 read | All 46 |
+| Token with the scope "all" (the default when a person makes a token on their account page) | **All 45** | 11 read | All 45 |
 
-All 46 are the 11 read tools, the 2 for [action requests](#action-requests) and the 33 of the earlier screen. So put `ONTOPOC_TOOLSET=read` in every command you give an outside agent that should only read.
+All 45 are the 11 read tools, the 2 for [action requests](#action-requests) and the 32 of the earlier screen. So put `ONTOPOC_TOOLSET=read` in every command you give an outside agent that should only read.
 
 ## Connect
 
@@ -126,11 +126,10 @@ The ontology library, ⌘K search and the meeting note, JSON download, new versi
 | `list_proposed_views` | Ontology · views: views someone proposed, waiting for another person to confirm (with version) | No |
 | `confirm_proposed_view` | Ontology · views: confirm a view someone else proposed (pass the version you saw; the proposer cannot confirm it) | No |
 | `find_name_variants` | Find possible matches | Yes |
-| `export_forms` | ⤓ Forms at the top right: export one form per object | No |
 | `export_ttl` | ⤓ TTL at the top right: export the OWL ontology, data and SHACL rules to the W3C standards | No |
 | `export_mermaid` | ⤓ Organisation chart at the top right: two Mermaid charts, reporting lines and collaboration and handover, by year range if wanted | No |
 
-The three export tools write files into a folder and return only the paths and byte counts, not the content (a TTL data file can run to millions of characters). The default is `~/Downloads/OntoPoc/<run name>/<forms|ttl|mermaid>/`; `out_dir` can name another absolute path.
+The two export tools write files into a folder and return only the paths and byte counts, not the content (a TTL data file can run to millions of characters). The default is `~/Downloads/OntoPoc/<run name>/<ttl|mermaid>/`; `out_dir` can name another absolute path.
 
 Before writing, every file name is checked. It must be a plain file name (no folder, and not empty, `.` or `..`). If one fails, the whole export is an error and no file is written, so no file can land outside `out_dir`. A manifest, `.ontopoc-export.json`, is left in the folder, recording which files each kind of export wrote last time. When you export to the same folder again, files that were in the last manifest but are not in this export are deleted (for example the CSV of an object a person later judged wrong, or an old `shapes.ttl` after a rule was withdrawn), and `removed` in the result lists the names deleted. Files outside the manifest are never touched.
 
