@@ -304,6 +304,47 @@ class OneRowPerCall(Base):
         self.assertEqual(ask_model(Fake(), 'row_judge', 'v', 's', {}).failure, None)   # a plain fake, and `sent` left out, as every older test calls it
 
 
+class ValuesAreNotNames(Base):
+    """A column may be called path, column, field or name; what is in its cells is a value and never a name."""
+    SECRETS = [f'SECRET-{w}-{n}' for w, n in (('ZEBRA', 77), ('QUOKKA', 88), ('OTTER', 99), ('HERON', 11), ('LYNX', 22))]
+
+    def stored(self):
+        return self.dump()
+
+    def test_names_in_reads_the_keys_of_inputs_and_never_their_values(self):
+        z, q, o, h, _ = self.SECRETS
+        found = ml().names_in({'task': 't', 'inputs': {'path': z, 'column': q, 'field': h, 'name': o, 'Amount': 'x'}})
+        self.assertEqual(found, {'path', 'column', 'field', 'name', 'Amount'})
+
+    def test_a_pipeline_row_with_columns_called_path_column_field_and_name_stores_no_cell(self):
+        from ontology_poc_generator import pipeline_llm
+        actor.set_actor(PERSON)
+        z, q, o, h, l = self.SECRETS
+        inner, logged = self.gateway()
+        pipeline_llm.judge(logged, {'kind': 'text', 'choices': [], 'max_chars': 50},
+                           {'task': 't', 'inputs': {'path': z, 'column': q, 'field': h, 'name': l, 'Amount': o}, 'answer': {'type': 'text'}})
+        self.assertTrue(all(x in inner.calls[0] for x in (z, q, o, h, l)))   # the cells did reach the model
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, self.stored())
+        self.assertEqual(sorted(g for s in self.sent_sets() for grp in s for g in grp['columns']), ['Amount', 'column', 'field', 'name', 'path'])
+
+    def test_values_under_path_column_and_field_keys_of_every_other_row_carrying_request_are_not_stored(self):
+        from ontology_poc_generator import pipeline_assist
+        actor.set_actor(PERSON)
+        z, q, o, h, l = self.SECRETS
+        inner, logged = self.gateway()
+        fact = {'name': 'colB', 'type': 'text', 'values_seen': [{'value': z, 'path': q, 'column': o, 'field': h}], 'meanings': {'path': l}}
+        pipeline_assist.parse_condition(logged, 's', [fact], {}, {}, {})
+        pipeline_assist.explain(logged, [{'id': '1', 'op': 'filter', 'column': 'colX', 'where': {'column': 'colX', 'value': z, 'values': [q], 'path': o, 'field': h}}])
+        ask_model(logged, 'table_modeller', 'v', 's', {'sources': {'t': {'fields': {'path': [z], 'column': [q]}, 'facts': {'field': {'values': [o]}}, 'rows': [{'path': h}]}}}, sent=ml().NONE)
+        ask_model(logged, 'question_writer', 'v', 's', {'asked': l, 'ontology': {'object_types': [{'key': 'k', 'attributes': [{'path': 'p_one', 'values': [z], 'meanings': {'column': q}}]}]}}, sent=ml().NONE)
+        self.assertEqual(len(inner.calls), 4)
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, self.stored())
+        names = {n for s in self.sent_sets() for grp in s for n in grp['columns']}
+        self.assertTrue({'colB', 'colX', 'path', 'column', 'field', 'p_one'} <= names)
+
+
 class Images(Base):
     def test_figures_sent_as_images_are_a_kind_of_what_went_out(self):
         actor.set_actor(PERSON)
