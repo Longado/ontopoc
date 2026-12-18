@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import keeping
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import json
@@ -409,7 +410,8 @@ def update_dashboard(conn, user: dict | None, payload: dict) -> dict:
         raise refused
     if payload.get('version') != record['version']:
         raise DashboardRefused(tr('这个看板在你打开之后被改过，请刷新后再改', 'This board was changed after you opened it. Refresh and edit again'), 409)
-    name, spec, published = _checked(conn, user, payload, record['visible_to'])
+    with keeping(record):   # a name or text it already holds is not refused again by a newer rule
+        name, spec, published = _checked(conn, user, payload, record['visible_to'])
     with _writing(conn):
         conn.execute('UPDATE dashboard SET name = ?, spec_json = ?, scope = ?, visible_to_json = ?, expires_at = ?, refresh_seconds = ?, version = version + 1, updated_at = ? WHERE id = ?',
                      (name, json.dumps(spec, ensure_ascii=False), published['scope'], json.dumps(published['visible_to']), published['expires_at'], published['refresh_seconds'], _now(), record['id']))

@@ -22,7 +22,7 @@ from ontology_poc_generator.accounts import list_users
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.explorer import explore_chart, normalize_chart, normalize_query
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_in_name, keeping
 from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGNS, close_run, ensure_schema, has_schema, kept_in_both, open_run, run_counts, send, skip
 from ontology_poc_generator.object_types import (TypeRefused, _confirmers, _content, _label, _visible, element_row, presented_row, reads_hidden, type_id, waiting_for_viewer,
                                                  was_confirmed)
@@ -245,7 +245,8 @@ def update(conn, user: dict | None, payload: dict) -> dict:
         raise TypeRefused(tr('只有建这个提醒的人或管理员能改它', 'Only the person who made this watch or an admin can change it'), 403)
     if payload.get('version') != w['version']:
         raise TypeRefused(tr('这个提醒在你打开之后被改了，请刷新后再改', 'This watch was changed after you opened it. Refresh and edit again'), 409)
-    name, spec = _clean(conn, payload, user)
+    with keeping(w):   # a name it already holds is not refused again by a newer rule
+        name, spec = _clean(conn, payload, user)
     if name != w['name'] and conn.execute('SELECT 1 FROM watch WHERE name = ?', (name,)).fetchone():
         raise TypeRefused(tr(f'已经有叫“{name}”的提醒了', f'There is already a watch called "{name}"'), 409)
     who = (user or {}).get('display_name') or tr('未署名', 'unsigned')

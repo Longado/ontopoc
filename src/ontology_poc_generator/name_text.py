@@ -180,6 +180,15 @@ def header_refusal(label: str) -> str | None:
     return None if label in _KEPT.get() or label.lstrip('\ufeff').strip() in _KEPT.get() else refused_in_name(text)
 
 
+def refused_column(columns, existing=()) -> tuple[int, str] | None:
+    """(position from 1, 'U+XXXX') of the first column of a pull that the header rule refuses, or None. A column the dataset already holds is not asked again."""
+    with keeping(list(existing)):
+        for i, column in enumerate(columns, start=1):
+            if isinstance(column, str) and (code := header_refusal(column)):
+                return i, code
+    return None
+
+
 def refusal(what: str, code: str, prose: bool = False) -> str:
     """What a refusal says: the field and the character."""
     if prose:

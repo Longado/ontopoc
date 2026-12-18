@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ontology_poc_generator import model_text, notice_email
 from ontology_poc_generator.accounts import list_users, transaction
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_in_name, keeping
 from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, close_run, kept_in_both, open_run, run_counts, send, skip
 from ontology_poc_generator.object_types import TypeRefused
 from ontology_poc_generator.reader_rows import acting_as
@@ -422,7 +422,8 @@ def update(conn, user: dict | None, payload: dict, now: datetime | None = None) 
         s = _owned(conn, user, payload)
         if payload.get('version') != s['version']:
             raise _refused(tr('这个定时问题在你打开之后被改了，请刷新后再改', 'This scheduled question was changed after you opened it. Refresh and edit again'), 409)
-        name, clock, channel = _name(payload, s['name']), _clock(payload, s), _channel(payload, s)
+        with keeping(s):   # a name it already holds is not refused again by a newer rule
+            name, clock, channel = _name(payload, s['name']), _clock(payload, s), _channel(payload, s)
         slot = _stamp_slot({**clock, 'id': s['id']}, now)   # counted from now: the slots before it are not run
         done = conn.execute('UPDATE ask_schedule SET name = ?, cadence = ?, minute = ?, hour = ?, weekday = ?, tz = ?, channel = ?, last_slot = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?',
                             (name, clock['cadence'], clock['minute'], clock['hour'], clock['weekday'], clock['tz'], channel, slot, now_text(), s['id'], s['version']))

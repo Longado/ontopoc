@@ -29,6 +29,7 @@ from ontology_poc_generator import ask_budget, dashboards
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names
 from ontology_poc_generator.workspace_store import log_write
@@ -247,7 +248,8 @@ def update(conn, user: dict | None, payload: dict) -> dict:
     record = _found(conn, user, payload.get('id'))
     if not _may_edit(user, record):
         raise DashboardRefused(tr('只有模板的主人或管理员能改它', 'Only the template owner or an admin can change it'), 403)
-    name, sections, published = _checked(conn, user, payload, record)
+    with keeping(record):   # a name or text it already holds is not refused again by a newer rule
+        name, sections, published = _checked(conn, user, payload, record)
 
     def make():
         if conn.execute('SELECT version FROM report_template WHERE id = ?', (record['id'],)).fetchone() != (payload.get('version'),):

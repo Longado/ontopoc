@@ -13,7 +13,7 @@ failed) are an admin's. Everything a person reads of a pull, a table or a schedu
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_column, refused_in_name
 import contextlib
 import ipaddress
 import json
@@ -583,6 +583,11 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)),
                                            reserve=(counted or 0) > source_connect.MAX_PULL_ROWS)   # past the old row cap: the reserve holds too
                 columns, batches = live.stream(table, cap + 1)
+                held = current_dataset(conn, dataset)
+                found = refused_column(columns, [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else ())
+                if found:   # a column named so that it reads otherwise than it is stored: the pull stops before anything is staged or written, saying only where and what
+                    getattr(batches, 'close', lambda: None)()
+                    raise SourceError(refusal(tr(f'表“{table}”第 {found[0]} 列的名字', f'The name of column {found[0]} of "{table}"'), found[1]))
                 try:
                     staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
                 except import_staging.TooWide as exc:   # said of the table, not of a file

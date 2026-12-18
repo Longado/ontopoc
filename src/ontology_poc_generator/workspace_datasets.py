@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 import base64
 import binascii
 import contextlib
@@ -803,7 +804,19 @@ def _base64_csv(conn, part, preview: bool):
     return out
 
 
+def _held(conn, part) -> list[str]:
+    """The columns the dataset an upload updates holds now: a header already there is not refused again by a newer rule (name_text.keeping)."""
+    target = part.get('target') if isinstance(part, dict) else None
+    held = current_dataset(conn, target) if isinstance(target, str) else None
+    return [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else []
+
+
 def _parse(conn, parsed, part: dict, preview: bool) -> None:
+    with keeping(_held(conn, part)):
+        _parse_body(conn, parsed, part, preview)
+
+
+def _parse_body(conn, parsed, part: dict, preview: bool) -> None:
     """parsed.parse, with a preview of an update by key above the old caps refused as the upload would refuse it, not as a preview that is unavailable."""
     try:
         parsed.parse(conn, preview)
@@ -860,7 +873,8 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
     if mode == 'update_by_key' and not part.get('key_columns'):
         raise ValueError(tr(f'{label}：按主键更新要先选出主键列（key_columns）', f'{label}: updating by key needs the key columns (key_columns) chosen first'))
     try:
-        sources = parsed.sources() if parsed is not None else load_table_file(filename, data, places=True)['sources']
+        with keeping(_held(conn, part)):
+            sources = parsed.sources() if parsed is not None else load_table_file(filename, data, places=True)['sources']
     except SourceFileError as exc:
         raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
     big = parsed is not None and parsed.big
