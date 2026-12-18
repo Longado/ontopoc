@@ -8,9 +8,10 @@ later in the file makes the check (audit_log.verify) name the first line that no
 
 The address is outside the body and salted per line, so it can be erased later (audit_log.erase_addresses) without breaking the chain: the digest stays.
 
-No new lock and no fork: the insert is one statement that compares the head it read with the head at the moment it writes (the head is the hash of the newest
-chained line), and is tried again when another connection wrote in between, at most TRIES times. Inside a caller's transaction that read an older snapshot the
-write fails with SQLITE_BUSY, as any write there would. The line is then read back.
+No fork: outside a transaction the append opens its own BEGIN IMMEDIATE, so it waits for the write lock (the connection's busy timeout) and the head cannot move
+between its read and its insert; the line is read back before the COMMIT, and any error rolls back. Inside a caller's transaction the insert is one statement that
+compares the head it read with the head at the moment it writes (the head is the hash of the newest chained line), tried again at most TRIES times; in a
+transaction that read an older snapshot the write fails with SQLITE_BUSY, as any write there would.
 
 A file made before the chain has its lines sealed once, in rowid order, at the first open that finds no start line (seal_old_lines), under one BEGIN
 IMMEDIATE, followed by one line `audit_chain_started {sealed: N}`: those N lines were sealed at the upgrade, not when they were written. A new file gets the
@@ -67,6 +68,23 @@ def append(conn, time: str, who: str, element_id: str | None, change: str, befor
     salt = secrets.token_hex(16) if ip else None
     digest = address_digest(salt, ip) if ip else None
     values = (time, who, element_id, change, before_json, after_json, user_id, token, via_token, digest)
+    if conn.in_transaction:   # the caller's transaction: see _chain_line
+        return _chain_line(conn, values, ip, salt)
+    conn.execute('BEGIN IMMEDIATE')   # outside a transaction the append takes the write lock itself and waits for it (the busy timeout) instead of racing for the head
+    try:
+        rowid = _chain_line(conn, values, ip, salt)
+        conn.execute('COMMIT')
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK')
+        raise
+    return rowid
+
+
+def _chain_line(conn, values, ip, salt) -> int:
+    """Reads the head, writes the line chained to it, reads it back. Under a held write lock (BEGIN IMMEDIATE, or a transaction that has already written) the
+    head cannot move, so the first try holds; in a deferred transaction that has only read, the insert either takes the lock at the snapshot it read (the head
+    is then the current one) or fails at once with SQLITE_BUSY, and the compare-and-insert stays as the guard, tried again up to TRIES times."""
     for _ in range(TRIES):
         previous = head(conn)
         line = link(previous or GENESIS, values)

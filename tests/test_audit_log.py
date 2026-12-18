@@ -152,6 +152,33 @@ class ChainTests(ChainCase):
         self.assertEqual((got['lines'], got['first_break']), (1 + 1000, None))
         self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT hash) FROM log').fetchone()[0], 1 + 1000)
 
+    def test_an_append_inside_the_callers_transaction_commits_nothing_itself(self):
+        self.conn.execute('BEGIN IMMEDIATE')
+        rowid = log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertTrue(self.conn.in_transaction)
+        self.conn.execute('ROLLBACK')
+        self.assertIsNone(self.conn.execute('SELECT 1 FROM log WHERE rowid = ?', (rowid,)).fetchone())   # the line went with the change
+        self.assertIsNone(self.check()['first_break'])
+
+    def test_a_failed_append_outside_a_transaction_leaves_none_open_and_no_line(self):
+        before = self.conn.execute('SELECT COUNT(*) FROM log').fetchone()[0]
+        with mock.patch.object(log_chain, 'link', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM log').fetchone()[0], before)
+
+    def test_an_append_waits_for_another_writers_lock_then_writes(self):
+        rival = sqlite3.connect(str(self.path), timeout=0, isolation_level=None, check_same_thread=False)
+        self.addCleanup(rival.close)
+        rival.execute('BEGIN IMMEDIATE')
+        releaser = threading.Timer(0.3, lambda: rival.execute('COMMIT'))
+        self.conn.execute('PRAGMA busy_timeout = 10000')
+        releaser.start()
+        self.addCleanup(releaser.join)
+        rowid = log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertIsNotNone(self.conn.execute('SELECT 1 FROM log WHERE rowid = ?', (rowid,)).fetchone())
+
     def test_a_head_that_moves_under_every_read_never_loses_the_line(self):
         """Deterministic, no timing: another connection appends a line right after each read of the head, as a busy writer would, more times than TRIES."""
         with moving_head(self.path, moves=log_chain.TRIES * 3) as moved:
