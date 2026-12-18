@@ -52,7 +52,7 @@ const TOOLS = {
   describe_definitions: "read", list_unconfirmed: "read", read_derived_property: "read", definition_standing: "read", use_live_skill: "read", ontopoc_query: "ask", ask: "ask", health: "other", list_runs: "other", run_overview: "other",
   preview_upload: "model", build_ontology: "model", list_objects: "read", object_fields: "read", object_rows: "read", list_relations: "read", suggest_relations: "model",
   find_instances: "read", instance_neighbourhood: "read", list_rules: "read", set_rules: "confirm", draft_form: "model", save_form: "model", export_forms: "export",
-  export_mermaid: "export", export_ttl: "export", export_pipeline_spec: "export", data_layout: "read", data_check: "read", ask_question: "ask", list_questions: "ask",
+  export_mermaid: "export", export_ttl: "export", data_layout: "read", data_check: "read", ask_question: "ask", list_questions: "ask",
   confirm_derived: "confirm", fix_question: "confirm", drop_filter: "ask", confirm_ontology: "confirm", compare_reference: "read", get_card: "read", save_card: "confirm",
   list_proposed_views: "read", confirm_proposed_view: "confirm", find_name_variants: "model",
   request_action: "other", action_request_status: "read",   // an agent's action requests, waiting for a person (A16)

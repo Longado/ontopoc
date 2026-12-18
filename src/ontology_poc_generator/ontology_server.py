@@ -56,7 +56,6 @@ from ontology_poc_generator.versions import version_diff
 from ontology_poc_generator.field_descriptions import MAX_DESCRIPTION, MAX_LABEL, draft_descriptions
 from ontology_poc_generator.handover_form import handover_form
 from ontology_poc_generator.object_forms import form_files
-from ontology_poc_generator.pipeline_spec import pipeline_files, pipeline_spec
 from ontology_poc_generator.ttl_export import ttl_files
 import io
 import zipfile
@@ -858,24 +857,6 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         codes = {'profiles': profiles, 'enums': enums, 'drafts': code_drafts(result), 'waiting': code_waiting(result)}
         items, answered = split_answers(open_items(result, bundle, graph, card, codes), stored['items'])
         return card, with_replies(items, bundle), with_replies(answered, bundle)
-
-    def pipeline_for(name):
-        """The pipeline requirements of a kept table run whose ontology passed verification; ValueError says why there are none.
-        The status comes first: a run that did not pass may name a table the data does not have, which its graph cannot be built from."""
-        path = output_dir / name
-        if not SAVED_NAME.match(name) or not path.exists():
-            raise FileNotFoundError(name)
-        saved = json.loads(path.read_text(encoding='utf-8'))
-        if saved['file'].get('kind') == 'document':
-            raise ValueError(tr('文档没有数据行，没有编排需求单', 'The document has no data rows, so there is no pipeline brief'))
-        if saved['ontology']['status'] != 'auto_built_verified':
-            raise ValueError(blocked_text(saved, tr('没有编排需求单；先看退回的原因', 'There is no pipeline brief; look at the reason it was sent back first')))
-        result, bundle, graph = kept(name)
-        key = memory_key(result)
-        stored = card_file(key)
-        card = build_card(result['ontology'], bundle, stored['cells'], graph, (result.get('confirmation') or {}).get('decisions'))
-        return pipeline_spec(result, bundle, graph, card, stored, derived_of(key), rules_state(result, bundle, graph)['adopted'],
-                             datetime.now(timezone.utc).isoformat(timespec='seconds'))
 
     def rules_state(result, bundle, graph=None):
         """The rules offered for this file and the ones a person adopted, checked against this run's data."""
@@ -3321,9 +3302,6 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 self.card_page(name, tail)
                 return
             try:
-                if tail == 'export/pipeline':
-                    self.reply_files(pipeline_files(pipeline_for(name)), query, name, tr('编排需求单', 'pipeline-brief'))
-                    return
                 result, bundle, graph = kept(name)
                 if tail.startswith('objects/'):
                     type_key = unquote(tail[len('objects/'):])

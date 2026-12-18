@@ -4,15 +4,15 @@
 
 OntoPoc is the confirmation gate between a team's data and the AI that answers questions about it. An outside agent gets 11 read tools (when the token is read-only, or `ONTOPOC_TOOLSET=read` is set). The agent acts as the token's owner and answers only from the confirmed definitions that person may see. A question that rests on a definition that is unconfirmed or needs another look is refused. If the owner is a builder or an admin, the refusal says which definition it is waiting on and who can confirm it; if the owner is a viewer, it only says the answer is waiting for a definition to be confirmed. The tools run over stdio and call the service running on this machine, through the same API the page uses, so there is only one copy of the checks, the counts and the confirmation record. These 11 tools cannot upload, write definitions or confirm; that is done on the page. In the team workspace, confirming a definition, approving a submitted change and recording a checked number are accepted only from a person signed in to the page; a request with a token is refused for these, whatever its scope.
 
-The 34 tools of the earlier screen (`legacy.html`, modelling by run) are still there, listed in the [appendix](#appendix-tools-for-the-earlier-screen) at the end. When they show up (`mcp_server.Toolset`):
+The 33 tools of the earlier screen (`legacy.html`, modelling by run) are still there, listed in the [appendix](#appendix-tools-for-the-earlier-screen) at the end. When they show up (`mcp_server.Toolset`):
 
 | Token | `ONTOPOC_TOOLSET` not set | `ONTOPOC_TOOLSET=read` | `ONTOPOC_TOOLSET=all` |
 |---|---|---|---|
-| No token (local session) | 11 read | 11 read | All 47 |
+| No token (local session) | 11 read | 11 read | All 46 |
 | Read-only token (the default on the AI tool access page) | 11 read | 11 read | 11 read |
-| Token with the scope "all" (the default when a person makes a token on their account page) | **All 47** | 11 read | All 47 |
+| Token with the scope "all" (the default when a person makes a token on their account page) | **All 46** | 11 read | All 46 |
 
-All 47 are the 11 read tools, the 2 for [action requests](#action-requests) and the 34 of the earlier screen. So put `ONTOPOC_TOOLSET=read` in every command you give an outside agent that should only read.
+All 46 are the 11 read tools, the 2 for [action requests](#action-requests) and the 33 of the earlier screen. So put `ONTOPOC_TOOLSET=read` in every command you give an outside agent that should only read.
 
 ## Connect
 
@@ -129,13 +129,11 @@ The ontology library, ⌘K search and the meeting note, JSON download, new versi
 | `export_forms` | ⤓ Forms at the top right: export one form per object | No |
 | `export_ttl` | ⤓ TTL at the top right: export the OWL ontology, data and SHACL rules to the W3C standards | No |
 | `export_mermaid` | ⤓ Organisation chart at the top right: two Mermaid charts, reporting lines and collaboration and handover, by year range if wanted | No |
-| `export_pipeline_spec` | ⤓ Pipeline requirements sheet at the top right: for whoever builds the pipeline, what each table needs in cleaning, joining, taking data by period and checking | No |
 
-The four export tools write files into a folder and return only the paths and byte counts, not the content (a TTL data file can run to millions of characters). The default is `~/Downloads/OntoPoc/<run name>/<forms|ttl|mermaid|pipeline>/`; `out_dir` can name another absolute path.
+The three export tools write files into a folder and return only the paths and byte counts, not the content (a TTL data file can run to millions of characters). The default is `~/Downloads/OntoPoc/<run name>/<forms|ttl|mermaid>/`; `out_dir` can name another absolute path.
 
 Before writing, every file name is checked. It must be a plain file name (no folder, and not empty, `.` or `..`). If one fails, the whole export is an error and no file is written, so no file can land outside `out_dir`. A manifest, `.ontopoc-export.json`, is left in the folder, recording which files each kind of export wrote last time. When you export to the same folder again, files that were in the last manifest but are not in this export are deleted (for example the CSV of an object a person later judged wrong, or an old `shapes.ttl` after a rule was withdrawn), and `removed` in the result lists the names deleted. Files outside the manifest are never touched.
 
-`export_pipeline_spec` writes the pipeline requirements sheet (`编排需求单.md` and `编排需求单.json`) for whoever builds the data pipeline. What the data check, the items to confirm, the definition card, the derived metrics and the adopted rules already say about "how this data must be prepared to count right" is put together, table by table, into one list, and each line gives its source (found by code, the client's answer, a person's confirmation). It only describes what to do and does not do the preparation. It calls no model and can be exported without a model key. Document runs and runs that failed verification have no sheet: the service returns 400 with the reason, and the tool passes it back as an error unchanged.
 
 On connecting, the tool server gives the client short instructions: what to call first, which tools call the model and cost money, what to do with each answer status, and which judgements belong to people alone. For `query_limit` and `ontology_gap`, look at `reason_from_model` on the question: true means it is the model's judgement; otherwise the reason was found by code (for example a field that does not exist, or a calculation that is not supported). A condition item in `open_items` with `requeried: true` has already been recomputed without the condition while the acceptance question still holds the old answer; what to ask is whether to switch to the new answer.
 
