@@ -380,7 +380,7 @@ class ReviewNotesTests(SigningTestCase):
         with self.service() as (base, _):
             ann = self.workspace(base)['ann']
             must(ann.post(GROUPS, {'name': 'Caf\u00e9', 'types': ['order']}), 'cafe')
-            for name in ('Caf\u00e9\u200b', '\u202eSales', 'Sales\u2066', '\ufeffSales', 'Sa\u00adles'):
+            for name in ('Caf\u00e9\u200b', 'Caf\u200d\u00e9', '\u202eSales', 'Sales\u2066', '\ufeffSales', 'Sa\u00adles'):
                 status, body = ann.post(GROUPS, {'name': name, 'types': ['customer']})
                 self.assertEqual(status, 400, (name, body))
             status, body = ann.post(GROUPS, {'name': 'Cafe\u0301', 'types': ['customer']})   # the same name, written decomposed: a second group of it, refused

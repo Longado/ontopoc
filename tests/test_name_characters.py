@@ -125,5 +125,25 @@ class OtherNameEntryTests(unittest.TestCase):
             self.assertIn('U+', str(caught.exception))
 
 
+class JoinerContextTests(unittest.TestCase):
+    """A ZWNJ or ZWJ in a name stands only after a character of a script that uses it (or an emoji); after ASCII or Latin text, or at the start, it only makes two
+    names look alike. A variation selector after ASCII stands only after a keycap base (0-9, #, *)."""
+
+    def test_a_joiner_after_latin_text_or_at_the_start_is_refused(self):
+        from ontology_poc_generator.name_text import refused_in_name
+        for bad, code in (('Caf\u200d\u00e9', 'U+200D'), ('a\u200cb', 'U+200C'), ('\u200dab', 'U+200D'), ('\u00e9\u200cx', 'U+200C'), ('e\u0301\u200dx', 'U+200D'),
+                          ('a\ufe0f', 'U+FE0F'), ('a\U000e0100', 'U+E0100'), ('1 \u200d', 'U+200D')):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                self.assertEqual(refused_in_name(bad), code)
+
+    def test_a_joiner_after_a_script_that_uses_it_or_an_emoji_is_kept(self):
+        from ontology_poc_generator.name_text import refused_in_name
+        for good in (PERSIAN, HINDI, FAMILY, FLAG, IVS, '1\ufe0f\u20e3', '#\ufe0f\u20e3', '*\ufe0f\u20e3', '\u2764\ufe0f\u200d\U0001f525', '\U0001f469\U0001f3fd\u200d\U0001f4bb',
+                     '\u1780\u17d2\u200d\u1799', '\u0d9a\u0dca\u200d\u0dbb'):
+            with self.subTest(name=good.encode('unicode_escape')):
+                self.assertIsNone(refused_in_name(good))
+
+
+
 if __name__ == '__main__':
     unittest.main()
