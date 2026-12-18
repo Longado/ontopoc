@@ -464,8 +464,9 @@ def set_role(conn, actor: dict, user_id, role) -> dict:
 def set_display_name(conn, actor: dict, user_id, display_name) -> dict:
     target = _target(conn, user_id)
     name = _display_name(conn, display_name, target['id'])
-    conn.execute('UPDATE user SET display_name = ? WHERE id = ?', (name, target['id']))
-    _log(conn, actor['username'], f'user:{target["id"]}', 'display_name_changed', {'from': target['display_name'], 'to': name})   # past signatures keep the old name
+    with log_chain.atomic(conn):   # the name and its line: both or neither
+        conn.execute('UPDATE user SET display_name = ? WHERE id = ?', (name, target['id']))
+        _log(conn, actor['username'], f'user:{target["id"]}', 'display_name_changed', {'from': target['display_name'], 'to': name})   # past signatures keep the old name
     return get_user(conn, target['id'])
 
 
@@ -515,8 +516,9 @@ def set_attrs(conn, actor: dict, user_id, attrs) -> dict:
     clean = clean_attrs(attrs)
     if clean == target['attrs']:
         return target
-    conn.execute('UPDATE user SET attrs_json = ? WHERE id = ?', (json.dumps(clean, ensure_ascii=False) if clean else None, target['id']))
-    _log(conn, actor['username'], f'user:{target["id"]}', 'user_attrs_changed', {'from': target['attrs'], 'to': clean})
+    with log_chain.atomic(conn):   # the attributes and its line: both or neither
+        conn.execute('UPDATE user SET attrs_json = ? WHERE id = ?', (json.dumps(clean, ensure_ascii=False) if clean else None, target['id']))
+        _log(conn, actor['username'], f'user:{target["id"]}', 'user_attrs_changed', {'from': target['attrs'], 'to': clean})
     return get_user(conn, target['id'])
 
 
@@ -631,8 +633,9 @@ def two_person(conn) -> dict:
 def set_two_person(conn, enabled, by: str) -> dict:
     if not isinstance(enabled, bool):
         raise AccountError(tr('two_person 要写 true 或 false', 'two_person must be true or false'))
-    conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('two_person', ?)", ('on' if enabled else 'off',))
-    _log(conn, by, 'setting:two_person', 'setting_changed', {'two_person': enabled})
+    with log_chain.atomic(conn):   # the switch and its line: both or neither
+        conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('two_person', ?)", ('on' if enabled else 'off',))
+        _log(conn, by, 'setting:two_person', 'setting_changed', {'two_person': enabled})
     return two_person(conn)
 
 
