@@ -775,7 +775,7 @@ class HeldTwinsTests(HeldColumnTests):
             self.assertIn('\uff33alary', Rows.columns(out, 'pay'))
             ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
             shown = ann.get('/api/workspace/types/pay')[1]
-            props = [{'column': c} for c in ('id', 'Salary', 'name', '\uff33alary')]
+            props = [{'column': 'id'}, {'column': 'Salary'}, {'column': 'name'}, {'column': '\uff33alary', 'name': 'Wage'}]
             status, body = ann.post('/api/workspace/types/update', {**type_payload('pay', 'Pay', 'pay', ('id', 'Salary', 'name')), 'properties': props, 'id': 'pay', 'version': shown['version']})
             self.assertEqual(status, 200, body)
             status, body = admin.post('/api/workspace/column-access', {'type': 'pay', 'column': '\uff33alary', 'visible_to': [ids['ann']]})
@@ -791,7 +791,7 @@ class HeldTwinsTests(HeldColumnTests):
         with name_text.keeping(column=['Salary', '\uff33alary', 'salary_2']):
             self.assertEqual(company_sources._headers(['id', '\uff33alary', 'Salary']), ['id', '\uff33alary', 'Salary'])
             self.assertEqual(company_sources._headers(['id', 'SALARY', 'Salary']), ['id', 'SALARY_2', 'Salary'])
-            self.assertEqual(company_sources._headers(['id', 'Salary', 'salary']), ['id', 'Salary', 'salary_3'])   # salary_2 is held
+            self.assertEqual(company_sources._headers(['id', 'Salary', 'salary']), ['id', 'Salary', 'salary_2'])   # the suffix an earlier upload made is the held column it made
 
 
 class UnchangedTwinTests(Service):
@@ -820,6 +820,8 @@ class UnchangedTwinTests(Service):
                 status, body = admin.post('/api/users/update', {'id': ids[username], 'display_name': shown}, **EN)
                 self.assertEqual(status, 200, body)
 
+
+class UnchangedTwinKindsTests(Sample):
     def test_f3_a_group_view_and_relation_stored_beside_their_twin_are_unchanged_on_an_edit(self):
         VIEW = {'type': 'order', 'filters': [{'column': '紧急程度', 'op': 'is', 'label': '加急'}]}
         with self.service(gateway=None) as (base, out):
@@ -857,12 +859,17 @@ class HiddenMatchTests(unittest.TestCase):
 
     def ask(self, names, hidden, typed, target=True):
         from ontology_poc_generator import workspace_datasets
+        from ontology_poc_generator import lang
         conn = self.conn(names)
-        with mock.patch.object(workspace_datasets, 'dataset_hidden', lambda c, n, u: n in hidden):
-            try:
-                return workspace_datasets._stored_name(conn, name_text.stored_form(typed), typed, target, 'f.csv', {'id': 1, 'role': 'builder'})
-            except ValueError as exc:
-                return exc
+        token = lang.use('en')
+        try:
+            with mock.patch.object(workspace_datasets, 'dataset_hidden', lambda c, n, u: n in hidden):
+                try:
+                    return workspace_datasets._stored_name(conn, name_text.stored_form(typed), typed, target, 'f.csv', {'id': 1, 'role': 'builder'})
+                except ValueError as exc:
+                    return exc
+        finally:
+            lang._LANG.reset(token)
 
     def test_f4_a_multi_match_names_and_counts_only_what_the_asker_sees_and_otherwise_says_nothing_of_datasets(self):
         both = [CAFE, CAFE_NFD]
@@ -963,12 +970,12 @@ class DifferenceWordingTests(Service):
 
 
 class QuoteTests(unittest.TestCase):
-    def test_a_full_width_quote_is_never_written_outside_tr_in_the_files_this_card_touches(self):
+    def test_a_full_width_quote_is_never_written_outside_tr_in_the_modules_this_card_made(self):
         import ast
         import re
         src = Path(__file__).resolve().parent.parent / 'src' / 'ontology_poc_generator'
         mark = re.compile('[“”‘’（）]')
-        for name in ('name_text', 'workspace_datasets', 'company_sources', 'accounts', 'rights', 'type_access', 'object_types', 'app_pages', 'name_collisions'):
+        for name in ('name_text', 'name_collisions'):   # the other files are held by test_server_english_workspace_guard
             tree = ast.parse((src / f'{name}.py').read_text(encoding='utf-8'))
             parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
             for node in ast.walk(tree):

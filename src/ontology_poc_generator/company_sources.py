@@ -74,10 +74,13 @@ def _headers(row) -> list[str]:
             raise SourceFileError(refusal(tr(f'第 {i} 列的表头', f'The header of column {i}'), code))
     held = kept_values('column')   # the columns of the dataset an upload updates, as it holds them (workspace_datasets._held)
     labels = [label if label is None or label in held else unicodedata.normalize('NFC', label) for label in labels]   # a header is kept NFC, as the file wrote it otherwise; a held one as it is held
+    kept: set[int] = set()   # a column the dataset holds keeps its exact name, whatever else in the file reads like it: its rules are on that spelling (the key is for new names only)
+    for i, label in enumerate(labels, start=1):
+        if label is not None and label in held and label not in {labels[k - 1] for k in kept}:
+            kept.add(i)
     owners = {}
-    for i, label in enumerate(labels, start=1):   # the name a dataset holds is the one that keeps it, whatever order the file lists its look-alikes in: a rule is on the exact name
-        if label is not None and label in held:
-            owners.setdefault(key(label), i)
+    for i in sorted(kept):
+        owners.setdefault(key(labels[i - 1]), i)
     for i, label in enumerate(labels, start=1):
         if label is not None:
             owners.setdefault(key(label), i)   # reserve the first spelling, even if a generated name would appear earlier
@@ -85,6 +88,9 @@ def _headers(row) -> list[str]:
     next_suffix = {}
     for i, label in enumerate(labels, start=1):
         name = label or f'列{i}'
+        if i in kept:
+            names.append(name)
+            continue
         same = key(name)
         third = same in ROW_NAMES and {*ROW_NAMES} - {same} <= {key(n) for n in names}   # the third of rowid, _rowid_, oid: one is kept for the row's number
         if owners.get(same, i) != i or third:

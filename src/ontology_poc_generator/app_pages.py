@@ -26,6 +26,7 @@ from ontology_poc_generator import dashboards
 from ontology_poc_generator.dashboards import DashboardRefused, closed_text
 from ontology_poc_generator.explorer import normalize_query
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form
 from ontology_poc_generator.object_actions import _action_row, _find, _may_read, action_state, action_visible, describe, kind_of, parameters, submit, waiting_on
 from ontology_poc_generator.object_types import TYPE_NAME, TypeRefused, _confirmers, _content, _type_row, element_row, presented_row, type_id, waiting_for_viewer
 from ontology_poc_generator.object_views import meaning_labels
@@ -395,10 +396,14 @@ def page_data(conn, user: dict | None, page_id) -> dict:
         return _page(conn, user, _found(conn, user, page_id))
 
 
-def _checked(conn, user: dict | None, payload: dict) -> tuple[str, dict, dict]:
+def _checked(conn, user: dict | None, payload: dict, old: dict | None = None) -> tuple[str, dict, dict]:
     """The name, the spec and the audience of a page being saved: the spec's shape, then each part worked out for the person who saves it. A part that does not
     show for them is refused here, not found out by its readers."""
     name = _clean(payload.get('name'), tr('页面的名字', 'The page name'), MAX_NAME)
+    if not (old and old['name'] == name):   # the name the page already has is not asked again; a new one goes through the name filter and is kept NFC with one space
+        if (code := refused_in_name(name)):
+            raise PageRefused(refusal(tr('页面的名字', 'The page name'), code))
+        name = stored_form(name)
     spec = normalize_spec(payload.get('spec'))
     for part in spec['components']:
         label = part.get('title') or part['id']
@@ -458,7 +463,7 @@ def _owned(conn, user: dict | None, page_id, verb: str) -> dict:
 
 def update_page(conn, user: dict | None, payload: dict) -> dict:
     record = _owned(conn, user, payload.get('id'), '改')
-    name, spec, published = _checked(conn, user, payload)
+    name, spec, published = _checked(conn, user, payload, record)
     with _writing(conn):
         now = _row(conn, record['id'])
         if now is None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import AmbiguousName, keeping, resolve_name, stored_form, twin
+from ontology_poc_generator.name_text import AmbiguousName, difference_text, keeping, quote, resolve_name, stored_form, twin
 import base64
 import binascii
 import contextlib
@@ -523,16 +523,20 @@ def _stored_name(conn, name: str, typed: str, target: bool, label: str, user: di
     try:
         found = resolve_name(name, names)
     except AmbiguousName as exc:
-        shown = [n for n in exc.names if not dataset_hidden(conn, n, user)]
-        raise NameConflict(tr(f'{label}：“{name}”对得上不止一个数据集（{tr("、", ", ").join(f"“{n}”" for n in shown)}），请写明是哪一个', f'{label}: "{name}" matches more than one dataset ({", ".join(f"“{n}”" for n in shown)}); say which one')) from None
+        seen = [n for n in exc.names if not dataset_hidden(conn, n, user)]   # a match the asker may not see is neither listed nor counted
+        if len(seen) < 2:
+            raise NameConflict(tr(f'{label}：{quote(name)}对得上不止一个数据集，请写出它的原名', f'{label}: {quote(name)} matches more than one dataset; write its exact name')) from None
+        raise NameConflict(tr(f'{label}：{quote(name)}对得上不止一个数据集：{tr("、", ", ").join(quote(n) for n in seen)}，请写明是哪一个',
+                              f'{label}: {quote(name)} matches more than one dataset: {", ".join(quote(n) for n in seen)}; say which one')) from None
     if target:   # an update: the dataset the text means, or the text as it is (plan_upload says there is none)
         return found if found is not None else name
     same = twin(name, names) if found is None else found if found != typed else None   # a new dataset: a name that is taken exactly is plan_upload's to refuse, as before
     if same is None:
         return name
-    if dataset_hidden(conn, same, user):
-        raise NameConflict(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
-    raise NameConflict(tr(f'{label}：已经有叫“{same}”的数据集，和“{name}”读起来一样。要更新它，请指定数据集和方式；要新建，请换一个名字', f'{label}: there is already a dataset named "{same}", which reads the same as "{name}". To update it, name the dataset and the mode; to create a new one, pick another name'))
+    if dataset_hidden(conn, same, user):   # said as the hidden exact name is said in _part_jobs: a plain 400 that names only what the person wrote
+        raise ValueError(tr(f'{label}：没有叫{quote(name)}的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named {quote(name)} to write to, and it cannot be created with this name'))
+    raise NameConflict(tr(f'{label}：已经有叫{quote(same)}的数据集，和{quote(typed)}只差{difference_text(typed, same)}。要更新它，请指定数据集和方式：按主键更新或覆盖；要新建，请换一个名字',
+                          f'{label}: there is already a dataset named {quote(same)}, which differs from {quote(typed)} only in {difference_text(typed, same)}. To update it, name the dataset and the mode (update by key or overwrite); to create a new one, pick another name'))
 
 
 # --- a table file staged on disk (POST /api/workspace/datasets/stage), then named by an upload ---------------------------------------------------------------
@@ -829,6 +833,11 @@ def _base64_csv(conn, part, preview: bool, user: dict | None = None):
 def _held(conn, part, user: dict | None = None) -> list[str]:
     """The columns the dataset an upload updates holds now: a header already there is not refused again by a newer rule (name_text.keeping)."""
     target = part.get('target') if isinstance(part, dict) else None
+    if isinstance(target, str):   # the dataset the target means (as _stored_name finds it), not the text as typed: the held names and the rights are that dataset's
+        try:
+            target = resolve_name(target, [r[0] for r in conn.execute('SELECT name FROM current_dataset')]) or target
+        except AmbiguousName:
+            return []
     if not isinstance(target, str) or dataset_hidden(conn, target, user) or not rights.may_write_dataset(conn, user, target).ok:   # only the dataset they may write, and no other
         return []
     held = current_dataset(conn, target)
@@ -846,7 +855,7 @@ def _held_guard(conn, name: str, source: dict, mode: str | None, label: str, use
     lost = [c for c in every if c not in written]
     if lost:
         told = [c for c in lost if c in held_columns(conn, name, user)[0]]   # a column kept from this person is not named to them
-        said = tr('、', ', ').join(f'“{c}”' for c in told) + (tr(f'（另有 {len(lost) - len(told)} 列对你不可见）', f' (and {len(lost) - len(told)} kept from you)') if len(told) < len(lost) else '')
+        said = tr('、', ', ').join(quote(c) for c in told) + (tr(f'（另有 {len(lost) - len(told)} 列对你不可见）', f' (and {len(lost) - len(told)} kept from you)') if len(told) < len(lost) else '')
         raise ValueError(tr(f'{label}：新的一版里没有设了限制的列 {said}，或者改了名；这些列上有查看限制或行规则，规则按列的原名认。请保留这些列，或先去掉规则',
                             f'{label}: the new version has no column {said} that a rule is on, or has it under another name; a rule (a hidden column or a row rule) is on it by its exact name. Keep the column, or take the rule off first'))
 
@@ -943,7 +952,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
             plan = plan_upload(conn, name, source['records'], mode=mode, key_columns=part.get('key_columns'),
                                rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'), diff=not big, places=source.get('row_numbers'), sheet=sheet)
         except ValueError as exc:
-            raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
+            raise (NameConflict if isinstance(exc, AmbiguousName) else ValueError)(tr(f'{label}：{exc}', f'{label}: {exc}')) from None
         formulas = {k: v for k, v in (source.get('read_changes') or {}).items() if k.startswith('formula_')}
         if formulas:
             plan['changes']['formulas'] = formulas   # kept with the version, for its page to say what reading the formulas did
@@ -964,7 +973,7 @@ def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
         except ValueError as exc:
             label = PurePath(str(part.get('filename') or '')).name if isinstance(part, dict) else ''
             problems[i] = str(exc).removeprefix(tr(f'{label}：', f'{label}: '))
-            if isinstance(exc, NameConflict):
+            if isinstance(exc, (NameConflict, AmbiguousName)):
                 conflicts.add(i)
     if problems:
         names = [PurePath(str(p.get('filename') or '')).name if isinstance(p, dict) else '' for p in parts]

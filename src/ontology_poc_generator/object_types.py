@@ -17,7 +17,7 @@ from __future__ import annotations
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
 from ontology_poc_generator.name_text import keeping
-from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose, stored_form, twin, unchanged
+from ontology_poc_generator.name_text import AmbiguousName, refusal, refused_in_name, refused_in_prose, resolve_name, stored_form, twin, unchanged
 import contextlib
 import contextvars
 import json
@@ -248,6 +248,18 @@ def key_preview(conn, dataset_name, key, user: dict | None = None) -> dict:
     return {'rows_checked': check['rows_checked'], 'warnings': warnings}
 
 
+def _stored_column(value, cols):
+    """The column of the dataset a client means by `value`: the text itself, else the one column with its key (a client may send the decomposed form of a name stored
+    composed). Two columns that read like it: 409, never a pick. A text that means none is returned as it is (the caller says there is no such column)."""
+    if not isinstance(value, str) or value in cols:
+        return value
+    try:
+        found = resolve_name(value, list(cols))
+    except AmbiguousName as exc:
+        raise TypeRefused(tr(f'“{value}”对得上数据集里不止一列，请写出列的原名', f'"{value}" matches more than one column of the dataset; write its exact name'), 409) from None
+    return found if found is not None else value
+
+
 def check_definition(conn, payload: dict, english_name: str | None = None, user: dict | None = None) -> tuple[dict, dict, list[str], dict]:
     """(content, posted meanings, warnings, key_check) of a type as a person wrote it, checked against the current version of the dataset: the key is
     unique and filled on every row (the check is recorded: it is the evidence), no real-number or yes/no key, typed properties that fit their columns, code
@@ -265,6 +277,8 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr(f'没有叫“{payload.get("dataset")}”的数据集', f'There is no dataset named "{payload.get("dataset")}"'), 404)
     cols = dataset_columns(conn, dataset['id'])
     key = payload.get('key')
+    if isinstance(key, list):
+        key = [_stored_column(k, cols) for k in key]
     kept = {c for (t,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' AND json_extract(content_json, '$.dataset') = ?", (dataset['name'],))
             for c in column_allowed(conn, t)} if isinstance(key, list) else set()
     named = {k for k in key if isinstance(k, str)} if isinstance(key, list) else set()
@@ -276,6 +290,7 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr('属性要写成列表', 'Properties must be a list'))
     by_column: dict[str, dict] = {}
     for p in wanted:
+        p = {**p, 'column': _stored_column(p.get('column'), cols)}
         if p.get('column') not in cols:
             raise TypeRefused(tr(f'数据集里没有这一列：{p.get("column")}', f'The dataset has no column "{p.get("column")}"'))
         if p['column'] in by_column:
@@ -306,6 +321,8 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
     other_names.check_properties(properties)
     content = other_names.put({'name': name, 'english_name': english, 'description': description, 'dataset': dataset['name'], 'key': list(key), 'properties': properties}, also)
     posted = payload.get('enums') or {}
+    if isinstance(posted, dict):
+        posted = {_stored_column(c, cols): entries for c, entries in posted.items()}
     if not isinstance(posted, dict):
         raise TypeRefused(tr('含义要写成 {列名: [{value, label}]}', 'Meanings must be written as {column: [{value, label}]}'))
     for column in posted:

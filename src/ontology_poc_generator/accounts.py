@@ -353,8 +353,9 @@ def _display_name(conn, value, owner: int | None) -> str:
     not one the service signs with. One a person already has, sent back unchanged, is not asked again."""
     name = _name(value, tr('显示名', 'The display name'), MAX_DISPLAY)
     mine = conn.execute('SELECT display_name FROM user WHERE id = ?', (owner,)).fetchone() if owner is not None else None
-    if mine is None or mine[0] != name:
-        name = _filtered(name, tr('显示名', 'The display name'))
+    if mine is not None and mine[0] == name:   # the display name the person already has, sent back unchanged, is not asked again: not filtered, not compared with its twins
+        return name
+    name = _filtered(name, tr('显示名', 'The display name'))
     others = [r[0] for r in conn.execute('SELECT display_name FROM user WHERE id IS NOT ?', (owner,))]
     taken = [fold(n) for n in others] + [fold(n) for n in RESERVED_NAMES]
     if fold(name) in taken or twin(name, [*others, *RESERVED_NAMES]) is not None:

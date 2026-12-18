@@ -10,6 +10,7 @@ from __future__ import annotations
 from ontology_poc_generator import heavy_work, log_chain, schema_version
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
+from ontology_poc_generator.name_text import resolve_name
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
 from collections import Counter
 from contextlib import contextmanager
@@ -1671,13 +1672,24 @@ def plan_upload(conn, name: str, records: list[dict], *, mode: str | None = None
     stored = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ? ORDER BY position', (current['id'],))]
     as_stored = stored_names([k for r in records for k in r], stored)   # the file's headers as its upload stored them: oid as oid_2, a case repeat as name_2
     records = [{as_stored[k]: v for k, v in r.items()} for r in records]
-    key_columns = [as_stored.get(c) or stored_names([c], stored)[c] for c in key_columns]   # a key may be named as the file writes it
+    key_columns = [_stored_key(c, as_stored, stored) for c in key_columns]   # a key may be named as the file writes it, or in another form of the same characters (AmbiguousName: two columns read like it)
     merged, counts = merge_by_key(before, records, key_columns, places, sheet, blanks_write)
     file_rows = len(records) + sum((dropped or {}).values())
     return {'name': name, 'mode': mode, 'records': merged, 'rows_in': None, 'dropped': None, 'key_columns': list(key_columns),
             'unchanged': not (counts['changed'] or counts['added']), 'current': current,
             'changes': {**counts, 'file_rows': rows_in if rows_in is not None else file_rows, 'key_columns': list(key_columns),
                         **({'diff': version_diff(before, merged, key_columns)} if diff else {})}}
+
+
+def _stored_key(column: str, as_stored: dict, stored: list) -> str:
+    """The stored column a key column of an update means: as the file writes it, else the file's header or the stored column it reads like (name_text.resolve_name:
+    exact, then by key; two that read like it raise AmbiguousName), else renamed as an upload renames it."""
+    if column in as_stored:
+        return as_stored[column]
+    header = resolve_name(column, list(as_stored))
+    if header is not None:
+        return as_stored[header]
+    return resolve_name(column, stored) or stored_names([column], stored)[column]
 
 
 def declared_key(conn, name: str) -> list[str] | None:

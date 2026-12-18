@@ -661,11 +661,12 @@ def _name(conn, value, role_id: int | None) -> str:
     from ontology_poc_generator.accounts import ROLE_LABEL, fold
     from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, twin
     own = conn.execute('SELECT name FROM role_def WHERE id = ?', (role_id,)).fetchone() if role_id is not None else None
-    if own is None or own[0] != name:   # a name the role already has, sent back unchanged, is not asked again
-        if (code := refused_in_name(name)):
-            said = refusal(tr('角色名', 'The role name'), code)
-            _refuse(said, said)
-        name = stored_form(name)
+    if own is not None and own[0] == name:   # a name the role already has, sent back unchanged, is not asked again: not filtered, not compared with its twins
+        return name
+    if (code := refused_in_name(name)):
+        said = refusal(tr('角色名', 'The role name'), code)
+        _refuse(said, said)
+    name = stored_form(name)
     others = [n for (n,) in conn.execute('SELECT name FROM role_def WHERE id IS NOT ?', (role_id,))]
     built_in = [*('viewer', 'builder', 'admin'), *(x for pair in dict.values(ROLE_LABEL) for x in pair)]
     taken = {fold(n) for n in others}

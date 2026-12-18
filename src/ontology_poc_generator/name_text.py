@@ -317,12 +317,41 @@ def twin(text: str, others) -> str | None:
     return next((other for other in others if isinstance(other, str) and skeleton(other) == wanted), None)
 
 
+def quote(text: str) -> str:
+    """A name between quotation marks, in the asker's language."""
+    return tr(f'“{text}”', f'"{text}"')
+
+
+_HOWS = {'character form': '字符的组合方式', 'spacing': '空格', 'case': '大小写', 'width or compatibility form': '全角半角或兼容写法', 'case, width or spacing': '大小写宽度或空格',
+         'look-alike letters': '长得像的字母'}
+
+
+def difference(a: str, b: str) -> str:
+    """In what two names that read alike differ, in English words (a key of _HOWS): the form of their characters, their spacing, their case, their width, or look-alike letters."""
+    c, d = unicodedata.normalize('NFC', a), unicodedata.normalize('NFC', b)
+    if c == d:
+        return 'character form'
+    if _spaced(c) == _spaced(d):
+        return 'spacing'
+    if c.casefold() == d.casefold():
+        return 'case'
+    if unicodedata.normalize('NFKC', c) == unicodedata.normalize('NFKC', d):
+        return 'width or compatibility form'
+    return 'case, width or spacing' if key(a) == key(b) else 'look-alike letters'
+
+
+def difference_text(a: str, b: str) -> str:
+    """difference(a, b) in the asker's language."""
+    how = difference(a, b)
+    return tr(_HOWS[how], how)
+
+
 class AmbiguousName(ValueError):
     """A text that means more than one stored name; `names` are the stored names it could mean."""
 
     def __init__(self, names):
         self.names = list(names)
-        super().__init__(tr('这个名字对得上不止一个：', 'This name matches more than one: ') + tr('、', ', ').join(f'“{n}”' for n in self.names))
+        super().__init__(tr('这个名字对得上不止一个：', 'This name matches more than one: ') + tr('、', ', ').join(quote(n) for n in self.names))
 
 
 def resolve_name(text: str, names) -> str | None:
