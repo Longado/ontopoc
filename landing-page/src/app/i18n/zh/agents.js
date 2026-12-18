@@ -113,7 +113,6 @@ export default {
   "tool.export_forms": "按对象表单导出 CSV",
   "tool.export_mermaid": "导出组织图（Mermaid）",
   "tool.export_ttl": "按 W3C 标准导出 Turtle",
-  "tool.export_pipeline_spec": "生成交给搭管道的人的加工需求单",
   "tool.data_layout": "上传的每张表：行数、列类型、空值",
   "tool.data_check": "数据体检：七项检查是否通过",
   "tool.ask_question": "用数据回答一个业务问题，会调模型，慢且花钱",

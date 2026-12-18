@@ -1,6 +1,7 @@
 """The workspace log, hash-chained (log_chain, audit_log): every line is chained to the one before when it is written, through one append that also keeps the
 token's id and, for a token's request or a sign-in, the caller's address, salted per line. The check walks every line once and names the first that does not
 follow. Invented data only."""
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -10,12 +11,39 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from ontology_poc_generator import accounts, audit_log, demo, log_chain
+from ontology_poc_generator import accounts, audit_log, demo, log_chain, notice_email
 from ontology_poc_generator.actor import set_actor
 from ontology_poc_generator.workspace_store import log_line, open_workspace
 
 BODY = ('time', 'who', 'element_id', 'change', 'before_json', 'after_json', 'user_id', 'token_id', 'via_token', 'ip_digest')
 TOKEN_ACTOR = {'id': 7, 'display_name': 'Ann', 'token_id': 3, 'token_label': 'desk agent'}
+
+
+@contextlib.contextmanager
+def moving_head(path, moves):
+    """While active, every read of the log's head by log_chain is followed by a line another connection writes (up to `moves` times), so the head the reader saw
+    is no longer the head when it writes. The other connection does not wait: when the reader holds the write lock it is refused, and the head stays."""
+    rival = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    real, moved, busy = log_chain.head, [], []
+
+    def head(conn):
+        found = real(conn)
+        if len(moved) < moves and not busy:
+            busy.append(1)
+            try:
+                rival.execute('INSERT INTO log(time, who, element_id, change, hash) SELECT ?, ?, ?, ?, ? WHERE coalesce((%s), \'\') = ?' % log_chain._HEAD,
+                              ('2026-12-01T00:00:00+00:00', 'rival', 'objtype:r', 'edited', log_chain.link(found or log_chain.GENESIS, ('2026-12-01T00:00:00+00:00', 'rival', 'objtype:r', 'edited', None, None, None, None, None, None)), found))
+                moved.append(1)
+            except sqlite3.OperationalError:
+                pass   # the reader holds the write lock: the head cannot move
+            finally:
+                busy.clear()
+        return found
+    try:
+        with mock.patch.object(log_chain, 'head', head):
+            yield moved
+    finally:
+        rival.close()
 
 
 class ChainCase(unittest.TestCase):
@@ -102,21 +130,75 @@ class ChainTests(ChainCase):
         self.assertEqual((got['first_break'], got['breaks']), (hand, 1))
 
     def test_two_connections_appending_at_once_never_fork(self):
+        failures = []   # a writer thread's exception is collected and fails the test, never swallowed with the thread
+
         def write(name):
-            conn = open_workspace(self.path)
             try:
-                for i in range(500):
-                    log_line(conn, name, f'objtype:{name}', 'edited', after={'i': i})
-            finally:
-                conn.close()
+                conn = open_workspace(self.path)
+                try:
+                    for i in range(500):
+                        log_line(conn, name, f'objtype:{name}', 'edited', after={'i': i})
+                finally:
+                    conn.close()
+            except BaseException as exc:
+                failures.append(f'{name}: {type(exc).__name__}: {exc}')
         threads = [threading.Thread(target=write, args=(n,)) for n in ('a', 'b')]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+        self.assertEqual(failures, [])
         got = self.check()
         self.assertEqual((got['lines'], got['first_break']), (1 + 1000, None))
         self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT hash) FROM log').fetchone()[0], 1 + 1000)
+
+    def test_an_append_inside_the_callers_transaction_commits_nothing_itself(self):
+        self.conn.execute('BEGIN IMMEDIATE')
+        rowid = log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertTrue(self.conn.in_transaction)
+        self.conn.execute('ROLLBACK')
+        self.assertIsNone(self.conn.execute('SELECT 1 FROM log WHERE rowid = ?', (rowid,)).fetchone())   # the line went with the change
+        self.assertIsNone(self.check()['first_break'])
+
+    def test_a_failed_append_outside_a_transaction_leaves_none_open_and_no_line(self):
+        before = self.conn.execute('SELECT COUNT(*) FROM log').fetchone()[0]
+        with mock.patch.object(log_chain, 'link', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM log').fetchone()[0], before)
+
+    def test_an_append_waits_for_another_writers_lock_then_writes(self):
+        rival = sqlite3.connect(str(self.path), timeout=0, isolation_level=None, check_same_thread=False)
+        self.addCleanup(rival.close)
+        rival.execute('BEGIN IMMEDIATE')
+        releaser = threading.Timer(0.3, lambda: rival.execute('COMMIT'))
+        self.conn.execute('PRAGMA busy_timeout = 10000')
+        releaser.start()
+        self.addCleanup(releaser.join)
+        rowid = log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertIsNotNone(self.conn.execute('SELECT 1 FROM log WHERE rowid = ?', (rowid,)).fetchone())
+
+    def test_a_head_that_moves_under_every_read_never_loses_the_line(self):
+        """Deterministic, no timing: another connection appends a line right after each read of the head, as a busy writer would, more times than TRIES."""
+        with moving_head(self.path, moves=log_chain.TRIES * 3) as moved:
+            rowid = log_chain.append(self.conn, '2026-12-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7)
+        self.assertEqual(self.conn.execute('SELECT who FROM log WHERE rowid = ?', (rowid,)).fetchone(), ('Ann',))
+        self.assertEqual(self.check()['first_break'], None)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM log WHERE who = 'rival'").fetchone()[0], len(moved))
+
+    def test_a_setting_that_is_saved_keeps_its_audit_line_when_the_log_is_busy(self):
+        """notice_email.set_smtp saves the setting in one autocommit statement and logs it in the next: a log that moves under the line must not leave the setting
+        saved without its line."""
+        with moving_head(self.path, moves=log_chain.TRIES * 3):
+            try:
+                notice_email.set_smtp(self.conn, {'host': 'mail.example.com', 'port': 587, 'from_address': 'noreply@example.com', 'tls': 'starttls'}, 'Ann')
+                refused = None
+            except sqlite3.OperationalError as exc:
+                refused = str(exc)
+        saved = self.conn.execute("SELECT COUNT(*) FROM setting WHERE key = 'smtp'").fetchone()[0]
+        logged = self.conn.execute("SELECT COUNT(*) FROM log WHERE element_id = 'setting:smtp' AND change = 'setting_changed'").fetchone()[0]
+        self.assertEqual((saved, logged, refused), (1, 1, None))
 
     def test_ip_erasure_keeps_the_chain(self):
         old = [log_chain.append(self.conn, '2020-01-01T00:00:00+00:00', 'Ann', 'objtype:t', 'edited', None, None, 7, token=3, ip='203.0.113.9') for _ in range(2)]

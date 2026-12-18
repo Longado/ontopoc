@@ -113,7 +113,6 @@ export default {
   "tool.export_forms": "Export CSV from the object forms",
   "tool.export_mermaid": "Export an org chart (Mermaid)",
   "tool.export_ttl": "Export Turtle in the W3C standard",
-  "tool.export_pipeline_spec": "Produce the processing spec to hand to whoever builds the pipeline",
   "tool.data_layout": "Every uploaded table: rows, column types, empties",
   "tool.data_check": "Data health check: whether the seven checks pass",
   "tool.ask_question": "Answer a business question from the data; calls the model, slow and costs money",

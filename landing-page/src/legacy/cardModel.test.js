@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  CARD_PIPELINE_NOTE, CARD_VOCAB, ITEM_CHOICES, PIPELINE_EXPORT, answeredRows, blankLine, cardBody, cardCells, cardEmptyText, cardEvidence, changedCells,
-  confirmedCells, draftOf, editBasis, editCell, itemChoices, linkedHint, noiseLine, pipelineUrl, readAnswerer, rememberAnswerer,
+  CARD_VOCAB, ITEM_CHOICES, answeredRows, blankLine, cardBody, cardCells, cardEmptyText, cardEvidence, changedCells,
+  confirmedCells, draftOf, editBasis, editCell, itemChoices, linkedHint, noiseLine, readAnswerer, rememberAnswerer,
   saveProblem, saysOf, stampLine, uniqueLine,
 } from "./cardModel.js";
 
@@ -271,21 +271,10 @@ test("a number column written with thousands separators or placeholders says wha
   assert.equal(noiseLine(undefined), "");   // a strict number column carries no noise
 });
 
-test("the pipeline requirements export has one name, one hint and one address, and the card page points at it by that name", () => {
-  assert.equal(PIPELINE_EXPORT.label, "⤓ 编排需求单");
-  assert.equal(PIPELINE_EXPORT.title, "交给搭数据管道的人：每张表要做的清洗、关联、按期取数和校验，来自体检和客户答复");
-  assert.equal(pipelineUrl("20261027-ab12"), "/api/ontology/runs/20261027-ab12/export/pipeline");
-  assert.equal(CARD_PIPELINE_NOTE, "填好的答复会写进编排需求单（页头 ⤓ 编排需求单）");
-});
-
-test("the export sits beside 表单 for a saved table run that passed verification only, and the card page shows the noise line and points at the export", () => {
+test("the card page shows the noise line, and nothing on the header or the card page links a pipeline requirements sheet any more", () => {
   const studio = readFileSync(new URL("./OntologyStudio.jsx", import.meta.url), "utf8");
   const section = readFileSync(new URL("./CardSection.jsx", import.meta.url), "utf8");
-  const link = studio.split("\n").find((line) => line.includes("pipelineUrl("));
-  assert.ok(link, "the header links the export");
-  assert.match(link, /run\.saved_as && !isDocument\(run\) && run\.ontology\.status === "auto_built_verified"/);   // ⤓ 表单's condition, and the one the card and open items are fetched under: the route answers 400 for the rest, which a download link cannot show
-  assert.match(link, /PIPELINE_EXPORT\.title/);
-  assert.ok(studio.indexOf("export/forms") < studio.indexOf("pipelineUrl(") && studio.indexOf("pipelineUrl(") < studio.indexOf("export/ttl"));
   assert.match(section, /noiseLine\(a\.noise\)/);
-  assert.match(section, /CARD_PIPELINE_NOTE/);
+  assert.ok(studio.includes("export/forms") && studio.includes("export/ttl"));
+  assert.doesNotMatch(studio + section, /export\/pipeline|pipelineUrl|PIPELINE_EXPORT|CARD_PIPELINE_NOTE/);
 });

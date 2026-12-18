@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import {
-  CARD_PIPELINE_NOTE, CARD_VOCAB, blankLine, cardEmptyText, changedCells, noiseLine, saveProblem, stampLine, uniqueLine,
+  CARD_VOCAB, blankLine, cardEmptyText, changedCells, noiseLine, saveProblem, stampLine, uniqueLine,
 } from "./cardModel.js";
 
 const count = (n) => n.toLocaleString("zh-CN");
@@ -79,7 +79,7 @@ export function CardSection({ run, state, client, blocked, edit }) {
   return <>
     <section className="pr-card os-card">
       <div className="pr-card-head"><h2>口径卡</h2>{card?.cells > 0 && <span className="pr-muted">{blankLine(card)}</span>}</div>
-      <p className="pr-muted">每张表一张。代码能算的已经算好；只有客户答得了的，会上问了，记在这里。问答会照这里的答复算，保存不需要模型 key。{CARD_PIPELINE_NOTE}。</p>
+      <p className="pr-muted">每张表一张。代码能算的已经算好；只有客户答得了的，会上问了，记在这里。问答会照这里的答复算，保存不需要模型 key。</p>
       {!run.saved_as && <p className="pr-muted">示例结果没有口径卡，上传自己的文件后由本机服务算。</p>}
       {run.saved_as && !state && <p className="pr-muted">正在读取…</p>}
       {state?.error && <p role="alert" className="pr-error">{state.error}</p>}
