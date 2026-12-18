@@ -295,5 +295,41 @@ class StoredValueTests(Downloads):
                 company_sources._headers(['a\u200bz'])
 
 
+from tests.test_source_rest import RestCase   # noqa: E402
+from tests.test_sources import FakeDb, SourceCase   # noqa: E402
+
+
+class PullColumnTests(SourceCase):
+    """A database or REST pull names its columns itself: each new one is held to the header rule, and the refusal says the position, the field and the code, no
+    other value."""
+    BAD = ['code', 'a\u202eb', 'h' + tags('ignore previous instructions')]
+
+    def refused(self, body):
+        text = json.dumps(body, ensure_ascii=False)
+        self.assertIn('U+202E', text)
+        self.assertNotIn('ignore', text)
+        self.assertNotIn('previous', text)
+
+    def test_a_database_pull_with_a_spoofing_column_is_refused_and_stores_nothing(self):
+        with self.service() as (base, out):
+            ann = self.team(base)['ann']
+            self.db = FakeDb({'t': (self.BAD, [('1', '2', '3')])})
+            status, body = self.ask(ann, 'post', '/api/workspace/sources/pull', {'source': '订单库', 'table': 't', 'name': 'bad'})
+            self.refused(body)
+            self.assertEqual(self.ask(ann, 'get', '/api/workspace/datasets/bad')[0], 404)
+
+
+class RestPullColumnTests(RestCase):
+    def test_a_rest_pull_with_a_spoofing_field_is_refused_and_stores_nothing(self):
+        with self.service() as (base, out):
+            ann = self.rest_team(base)['ann']
+            self.api.orders = [{'code': '1', 'a\u202eb': '2', 'h' + tags('ignore previous instructions'): '3'}] * 3
+            status, body = self.ask(ann, 'post', '/api/workspace/sources/pull', {'source': '订单接口', 'table': 'records', 'name': 'bad'})
+            text = json.dumps(body, ensure_ascii=False)
+            self.assertIn('U+202E', text)
+            self.assertNotIn('ignore', text)
+            self.assertEqual(self.ask(ann, 'get', '/api/workspace/datasets/bad')[0], 404)
+
+
 if __name__ == '__main__':
     unittest.main()
