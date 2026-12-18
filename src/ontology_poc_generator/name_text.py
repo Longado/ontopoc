@@ -13,6 +13,8 @@ bidi class (the Trojan-source class) and tag characters outside those three flag
 U+XXXX and the field."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import unicodedata
 
 from ontology_poc_generator.lang import tr
@@ -25,12 +27,16 @@ KEYCAP_BASES = frozenset('0123456789#*')
 FLAG_BASE, TAG_END = '\U0001f3f4', '\U000e007f'
 RGI_FLAGS = ('gbeng', 'gbsct', 'gbwls')   # England, Scotland, Wales: the only tag sequences the emoji standard lists
 
-# Scripts whose words use the zero-width (non-)joiner, by Unicode block (the standard library has no script property).
-JOINING_SCRIPTS = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x0870, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x0700, 0x074F), (0x0860, 0x086F), (0x07C0, 0x07FF),
-                   (0x1800, 0x18AF), (0x0900, 0x0DFF), (0x0F00, 0x0FFF), (0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F), (0x1780, 0x17FF), (0x19E0, 0x19FF),
-                   (0xA8E0, 0xA8FF), (0x1CD0, 0x1CFF), (0x1B00, 0x1BBF), (0xA980, 0xA9DF), (0xAA00, 0xAA5F), (0x10A00, 0x10A5F), (0x11000, 0x110FF),
-                   (0x11100, 0x111FF), (0x11300, 0x1137F), (0x11400, 0x1147F), (0x11580, 0x115FF), (0x11600, 0x1167F), (0x11A00, 0x11AFF), (0x11C00, 0x11CBF),
-                   (0x10D00, 0x10D3F), (0x1E900, 0x1E95F))
+# Scripts whose words use the zero-width (non-)joiner, as groups of Unicode blocks (the standard library has no script property): a joiner needs a letter of the
+# same group on both sides. The Indic blocks are one group each (a block of 128 code points holds one script).
+JOINING_GROUPS = (('arabic', ((0x0600, 0x06FF), (0x0750, 0x077F), (0x0870, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF))), ('syriac', ((0x0700, 0x074F), (0x0860, 0x086F))),
+                  ('nko', ((0x07C0, 0x07FF),)), ('mongolian', ((0x1800, 0x18AF),)), ('tibetan', ((0x0F00, 0x0FFF),)),
+                  ('myanmar', ((0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F))), ('khmer', ((0x1780, 0x17FF), (0x19E0, 0x19FF))),
+                  ('vedic', ((0xA8E0, 0xA8FF), (0x1CD0, 0x1CFF))), ('balinese', ((0x1B00, 0x1B7F),)), ('sundanese', ((0x1B80, 0x1BBF),)), ('javanese', ((0xA980, 0xA9DF),)),
+                  ('cham', ((0xAA00, 0xAA5F),)), ('kharoshthi', ((0x10A00, 0x10A5F),)), ('brahmi', ((0x11000, 0x1107F),)), ('kaithi', ((0x11080, 0x110CF),)),
+                  ('sharada', ((0x11180, 0x111DF),)), ('grantha', ((0x11300, 0x1137F),)), ('newa', ((0x11400, 0x1147F),)), ('siddham', ((0x11580, 0x115FF),)),
+                  ('modi', ((0x11600, 0x1165F),)), ('hanifi', ((0x10D00, 0x10D3F),)), ('adlam', ((0x1E900, 0x1E95F),)))
+INDIC = (0x0900, 0x0DFF)   # Devanagari to Sinhala: one script to a block of 128
 # Pictographs (Extended_Pictographic, as ranges): the base of a VS16 and the two sides of an emoji ZWJ.
 PICTOGRAPHS = ((0xA9, 0xA9), (0xAE, 0xAE), (0x203C, 0x203C), (0x2049, 0x2049), (0x2122, 0x2122), (0x2139, 0x2139), (0x2194, 0x2199), (0x21A9, 0x21AA),
                (0x231A, 0x231B), (0x2328, 0x2328), (0x2388, 0x2388), (0x23CF, 0x23CF), (0x23E9, 0x23F3), (0x23F8, 0x23FA), (0x24C2, 0x24C2), (0x25AA, 0x25AB),
@@ -43,6 +49,34 @@ PICTOGRAPHS = ((0xA9, 0xA9), (0xAE, 0xAE), (0x203C, 0x203C), (0x2049, 0x2049), (
                (0x1F23C, 0x1F23F), (0x1F249, 0x1F3FA), (0x1F400, 0x1FAFF), (0x1FC00, 0x1FFFD))
 HAN = ((0x2E80, 0x2FDF), (0x3005, 0x3007), (0x3021, 0x3029), (0x3038, 0x303B), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x323AF))
 MODIFIERS = (0x1F3FB, 0x1F3FF)   # skin tones
+
+
+_KEPT: contextvars.ContextVar = contextvars.ContextVar('name_text_kept', default=frozenset())
+
+
+def _strings(thing, out: set) -> None:
+    if isinstance(thing, str):
+        out.add(thing)
+    elif isinstance(thing, dict):
+        for value in thing.values():
+            _strings(value, out)
+    elif isinstance(thing, (list, tuple, set, frozenset)):
+        for value in thing:
+            _strings(value, out)
+
+
+@contextlib.contextmanager
+def keeping(*stored):
+    """While it runs, a text that equals a string already stored (the old definition, the dataset's present columns) is let through unchanged: a person who edits
+    a description is not stopped by a name written before the rule. A new or changed text is checked as ever."""
+    found: set = set(_KEPT.get())
+    for thing in stored:
+        _strings(thing, found)
+    token = _KEPT.set(frozenset(found))
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
 
 
 def _in(c: str, ranges) -> bool:
@@ -86,9 +120,21 @@ def _pictograph_before(text: str, i: int) -> bool:
     return j >= 0 and _in(text[j], PICTOGRAPHS)
 
 
+def _joining_group(c: str) -> str | None:
+    """The joining-script group of a letter (L*), or None."""
+    if not unicodedata.category(c).startswith('L'):
+        return None
+    n = ord(c)
+    if INDIC[0] <= n <= INDIC[1]:
+        return f'indic{n >> 7}'
+    return next((name for name, ranges in JOINING_GROUPS if any(low <= n <= high for low, high in ranges)), None)
+
+
 def _joiner_ok(text: str, i: int) -> bool:
-    base = _letter_before(text, i)
-    if base is not None and unicodedata.category(base).startswith('L') and _in(base, JOINING_SCRIPTS):
+    """A joiner stands between two letters of one joining script (past combining marks on the left), or between two pictographs for a ZWJ."""
+    left = _letter_before(text, i)
+    group = _joining_group(left) if left is not None else None
+    if group is not None and i + 1 < len(text) and _joining_group(text[i + 1]) == group:
         return True
     return text[i] == '\u200d' and _pictograph_before(text, i) and i + 1 < len(text) and _in(text[i + 1], PICTOGRAPHS)
 
@@ -105,11 +151,13 @@ def _name_refused(text: str, i: int, tags: set[int]) -> bool:
         return not (i > 0 and _in(text[i - 1], HAN))
     if _tag(c):
         return i not in tags
-    return (unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
+    return (unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
 
 
 def refused_in_name(text: str) -> str | None:
     """The first character a name may not hold, as 'U+XXXX', or None."""
+    if text in _KEPT.get():
+        return None
     tags = _flag_tags(text)
     bad = next((c for i, c in enumerate(text) if _name_refused(text, i, tags)), None)
     return None if bad is None else f'U+{ord(bad):04X}'
@@ -118,9 +166,18 @@ def refused_in_name(text: str) -> str | None:
 def refused_in_prose(text: str) -> str | None:
     """The first character prose may not hold (a control character but a tab or a line break, a bidi embedding, override or isolate, a tag character outside a
     flag sequence), as 'U+XXXX', or None."""
+    if text in _KEPT.get():
+        return None
     tags = _flag_tags(text)
-    bad = next((c for i, c in enumerate(text) if _control(c, '\t\n') or c in BIDI or (_tag(c) and i not in tags)), None)
+    bad = next((c for i, c in enumerate(text) if _control(c, '\t\n') or unicodedata.category(c) == 'Cs' or c in BIDI or (_tag(c) and i not in tags)), None)
     return None if bad is None else f'U+{ord(bad):04X}'
+
+
+def header_refusal(label: str) -> str | None:
+    """A column header's first refused character as 'U+XXXX', or None: a leading byte-order mark is ignored and a line break, CR or tab inside it is what the file
+    wrote (Excel wraps long headers); the rest is held to the name rule. A header the dataset already holds passes (keeping)."""
+    text = label.lstrip('\ufeff').replace('\n', ' ').replace('\r', ' ')
+    return None if label in _KEPT.get() or label.lstrip('\ufeff').strip() in _KEPT.get() else refused_in_name(text)
 
 
 def refusal(what: str, code: str, prose: bool = False) -> str:

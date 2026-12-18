@@ -21,6 +21,7 @@ is the same idea over the workspace's elements, picked by rows in code (answer_c
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import keeping
 import functools
 import hashlib
 import json
@@ -395,7 +396,8 @@ def update_view(conn, payload: dict, who: str | None, user: dict | None) -> dict
     if payload.get('version') != row['version']:
         raise TypeRefused(tr('这个视图在你打开之后被改了，请刷新后再改', 'This view was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
-    content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
     if 'other_names' not in payload:   # an edit that does not say them keeps the other names on file
         content = other_names.put(content, other_names.of(old))
     others = other_names.of(old) != other_names.of(content)

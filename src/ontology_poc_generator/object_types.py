@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose
 import contextlib
 import contextvars
@@ -537,7 +538,8 @@ def update_type(conn, payload: dict, who: str | None, user: dict | None = None) 
         raise TypeRefused(tr('这个对象类型在你打开之后被改了，请刷新后再改', 'This object type was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     kept = {} if payload.get('rules') is not None else {'rules': old.get('rules', [])}   # a request that says nothing of the rules keeps them; [] takes them away
-    content, posted, warnings, key_check = check_definition(conn, keep_other_names({**payload, **kept, 'english_name': old['english_name']}, old), old['english_name'], user)   # and nothing of the other names, keeps those
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content, posted, warnings, key_check = check_definition(conn, keep_other_names({**payload, **kept, 'english_name': old['english_name']}, old), old['english_name'], user)   # and nothing of the other names, keeps those
     check_names_free(conn, content)
     dataset = current_dataset(conn, content['dataset'])
     cols = dataset_columns(conn, dataset['id'])

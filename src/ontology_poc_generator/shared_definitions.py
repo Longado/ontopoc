@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from ontology_poc_generator import other_names, value_types
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, MAX_DESCRIPTION, MAX_NAME, TYPE_NAME, TypeRefused, _content, _flag_readers, _rule_pass, _text, _visible, current_dataset,
     dataset_columns, element_row, held_note, type_id, write_confirmation, write_elements)
@@ -163,6 +164,12 @@ def _narrowing(conn, content: dict) -> list[str]:
 
 
 def _check(conn, payload: dict, prefix: str, old: dict | None = None) -> dict:
+    """The definition as written, checked; what an edit already holds (its old name and description) is not refused again by a newer rule."""
+    with keeping(old):
+        return _check_body(conn, payload, prefix, old)
+
+
+def _check_body(conn, payload: dict, prefix: str, old: dict | None = None) -> dict:
     """The definition as written (an edit: what it does not say is kept), checked. Unknown fields are refused."""
     allowed = {*FIELDS[prefix], 'kind', 'who', *(('id', 'version') if old is not None else ())}
     extra = sorted(set(payload) - allowed)

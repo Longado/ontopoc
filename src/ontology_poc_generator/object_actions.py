@@ -51,6 +51,7 @@ nor approve a chain (agent_requests; access.PERSON_ONLY_POSTS), and a chain cann
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import keeping
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -715,7 +716,8 @@ def update_action(conn, payload: dict, who: str | None, user: dict | None) -> di
     old = _content(row)
     if 'form' not in payload and old.get('form'):   # a save that leaves the form settings out keeps them
         payload = {**payload, 'form': old['form']}
-    content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
     if old.get('writeback'):   # set on its own route (writeback.save); an edit here keeps it, and is refused when it would leave a reference naming nothing
         from ontology_poc_generator.writeback import carry
         content = carry(conn, old, content)

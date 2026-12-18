@@ -42,6 +42,7 @@ from ontology_poc_generator.workspace_store import (
     DRAFTED_BY_MODEL, DRAFTED_MODEL_COLUMNS, SelfConfirmation, StaleElement, apply_upload, current_dataset, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 
 PREVIEW_ROWS = 100
 TRIAL_ROWS = 100
@@ -382,7 +383,8 @@ def update_pipeline(conn, payload: dict, who: str | None, user: dict | None, eng
         raise TypeRefused(tr('这条管道在你打开之后被改了，请刷新后再改', 'This pipeline was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     refuse_token_python(user, old['spec'], payload.get('spec', old['spec']))
-    found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
     try:
         _may_write(conn, [*_outputs(old['spec']), *found['outputs']], user)   # what it wrote and what it will write
         new, element_id = found['content'], row['element_id']

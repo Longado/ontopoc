@@ -64,6 +64,7 @@ from ontology_poc_generator.row_rules import restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.sql_names import free_name, table_row
 
 KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})   # the kinds the form of a derived property writes
@@ -1049,8 +1050,9 @@ def update_derived(conn, payload: dict, who: str | None, user: dict | None, mode
     if ai_properties.is_ai(old) != ai:
         raise TypeRefused(tr('AI 生成的派生属性要由本人登录页面来改（POST /api/workspace/types/derived/ai/update）', 'An AI-generated derived property is changed by a person signed in to the page (POST /api/workspace/types/derived/ai/update)') if not ai
                           else tr('这不是 AI 生成的派生属性', 'This is not an AI-generated derived property'))
-    content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
-                               model=model, ai=ai)
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
+                                   model=model, ai=ai)
     check_names_free(conn, content)
     others = other_names.of(old) != other_names.of(content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']), others)

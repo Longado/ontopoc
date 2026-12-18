@@ -31,6 +31,7 @@ import json
 from ontology_poc_generator import other_names, value_types
 from ontology_poc_generator.derived_properties import DERIVED_PREFIX, derived_id, derived_visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.name_checks import claim_of
 from ontology_poc_generator.named_views import ORDERED_TEXT
 from ontology_poc_generator.object_types import (
@@ -171,6 +172,12 @@ def _layered(content: dict, cols: dict) -> str | None:
 
 
 def _check(conn, payload: dict, user: dict | None, old: dict | None = None) -> dict:
+    """The definition as written, checked; what an edit already holds (its old name and description) is not refused again by a newer rule."""
+    with keeping(old):
+        return _check_body(conn, payload, user, old)
+
+
+def _check_body(conn, payload: dict, user: dict | None, old: dict | None = None) -> dict:
     """The definition as written (an edit: what it does not say is kept), checked. Unknown fields are refused."""
     allowed = {*FIELDS, 'who', *(('id', 'version') if old is not None else ())}
     extra = sorted(set(payload) - allowed)

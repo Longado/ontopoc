@@ -43,6 +43,7 @@ from __future__ import annotations
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import keeping
 import json
 import re
 import unicodedata
@@ -761,7 +762,8 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
         raise TypeRefused(tr('这个关系在你打开之后被改了，请刷新后再改', 'This relation was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     said = _keep_unsaid_definition(keep_unsaid(payload, old), old)
-    content = check_definition(conn, said, user, old['english_name'])
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, said, user, old['english_name'])
     check_names_free(conn, content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description'], old.get('link_default')) != (content['name'], content['description'], content.get('link_default')))   # a default changes what answers say: a confirmed relation is put forward again for another person to confirm
     if reset or row['state'] in ('proposed', 'rejected'):
