@@ -391,14 +391,20 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
         limiter.refund(conn, name, client)   # nothing was checked, so nothing failed
         raise
     if row and good and stored and not row[4]:
-        limiter.refund(conn, name, client)
         rehashed = hash_password(password) if needs_rehash(stored) else None   # the slow part, before the write lock is taken
         with log_chain.atomic(conn):   # the sign-in line, the time and a stronger hash: all or none
-            _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
-            conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
-            if rehashed:
-                conn.execute('UPDATE user SET password_hash = ? WHERE id = ?', (rehashed, row[0]))
-        return _public(row[:-1])
+            if conn.execute('SELECT password_hash FROM user WHERE id = ?', (row[0],)).fetchone() == (stored,):   # a reset since the password was checked ends this sign-in
+                _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
+                conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
+                if rehashed:
+                    conn.execute('UPDATE user SET password_hash = ? WHERE id = ? AND password_hash = ?', (rehashed, row[0], stored))
+                signed_in = True
+            else:
+                signed_in = False
+        if signed_in:
+            limiter.refund(conn, name, client)
+            return _public(row[:-1])
+        # the password was changed under this sign-in: what was typed is not the password any more, so it fails as a wrong one (and stays counted)
     if row and good and stored and row[4]:
         limiter.refund(conn, name, client)   # the password was right: not a failed try, and the person is told why they cannot come in
         raise AccountError(disabled_failure(), 403)
@@ -448,9 +454,10 @@ def set_role(conn, actor: dict, user_id, role) -> dict:
         raise AccountError(tr('角色要从 查看者、建设者、管理员 里选', 'The role must be viewer, builder or admin'))
     if target['id'] == actor['id']:
         raise AccountError(tr('不能改自己的角色，请另一位管理员来改', 'You cannot change your own role. Ask another admin'))
-    if target['role'] == 'admin' and role != 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
-        raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
-    with log_chain.atomic(conn):   # the role, what it ends and its lines: all or none
+    with log_chain.atomic(conn):   # the last-admin check, the role, what it ends and its lines: all or none (the check under the write lock, or two admins could demote each other)
+        target = _target(conn, user_id)   # read again under the lock: what the check sees is what is written over
+        if target['role'] == 'admin' and role != 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
+            raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
         conn.execute('UPDATE user SET role = ? WHERE id = ?', (role, target['id']))
         if role != target['role'] and target.get('custom_role'):   # a custom role narrows the role it was made from: another role leaves it behind (rights.assign gives a new one after)
             conn.execute('UPDATE user SET custom_role_id = NULL WHERE id = ?', (target['id'],))
@@ -476,9 +483,10 @@ def set_disabled(conn, actor: dict, user_id, disabled) -> dict:
         raise AccountError(tr('要写明停用还是启用（true 或 false）', 'Say whether to disable or enable (true or false)'))
     if disabled and target['id'] == actor['id']:
         raise AccountError(tr('不能停用自己', 'You cannot disable yourself'))
-    if disabled and target['role'] == 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
-        raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
-    with log_chain.atomic(conn):   # the flag, the sessions and tokens it ends and its line: all or none
+    with log_chain.atomic(conn):   # the last-admin check, the flag, the sessions and tokens it ends and its line: all or none (the check under the write lock)
+        target = _target(conn, user_id)   # read again under the lock: what the check sees is what is written over
+        if disabled and target['role'] == 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
+            raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
         conn.execute('UPDATE user SET disabled = ? WHERE id = ?', (int(disabled), target['id']))
         if disabled:
             end_sessions(conn, target['id'])
