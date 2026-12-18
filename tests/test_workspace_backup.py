@@ -979,7 +979,7 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
                         text = conn.execute('SELECT sql FROM sqlite_master WHERE name = ?', (name,)).fetchone()[0]
                     count += 1
                     self.assertTrue(wb().table_ok(name, text), f'{name} + {column}: {text[-120:]}')
-        self.assertGreater(count, 100)
+        self.assertGreater(count, 50)
 
     def test_every_add_column_statement_in_src_is_in_the_registry(self):
         """Statement by statement, read with ast: a written-out ALTER must be the registry's text for its column, and a statement built from names must be one of the

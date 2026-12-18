@@ -27,7 +27,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import __version__, audit_log, lang, log_chain, schema_version, source_vault, sql_shape
+from ontology_poc_generator import __version__, audit_log, lang, log_chain, schema_version, source_vault, sql_shape, table_forms
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.schema_version import SchemaError, SchemaTooNew
 
@@ -111,11 +111,7 @@ SEALED_BY_MODULE = {'workspace_sources.py': (('data_source', 'secret'),), 'outsi
                     'notice_email.py': (('setting', 'value'),)}   # setting 'smtp': a JSON text with the sealed 'secret'
 SEALED = tuple(sorted({pair for pairs in SEALED_BY_MODULE.values() for pair in pairs}))
 
-# What the build makes on first use (CREATE ... IF NOT EXISTS in a module, not in the schema a new file gets): a test fails when src makes a name not on a list.
-FIRST_USE_TABLES = frozenset('''agent_request ai_value app_page ask_budget ask_schedule ask_schedule_read ask_schedule_sub ask_task case_check_run case_draft_set case_template_file dashboard
-dashboard_last demo_guest doc_clause_change doc_figure doc_passage doc_passage_kept doc_removed doc_terms_all doc_terms_builders doc_terms_waiting draft_receipt function_ask_call
-function_run memory_item memory_log memory_setting notify_attempt notify_delivery notify_run outside_call outside_mcp_server profile_link profile_link_use qa_thread qa_thread_turn
-question_record report_template rule_conflict_note skill_run type_group type_group_member watch watch_subscriber writeback_attempt writeback_secret writeback_send'''.split())
+# What the build makes on first use besides tables (a test fails when src makes an index or trigger that is not named here).
 FIRST_USE_INDEXES = frozenset('''agent_request_idem agent_request_record agent_request_token ask_budget_who doc_passage_element function_ask_call_user notify_attempt_delivery
 notify_delivery_run outside_call_token outside_call_user writeback_send_action'''.split())
 APPEND_ONLY = ('agent_request', 'function_ask_call', 'outside_call')   # each with <table>_no_update and <table>_no_delete
@@ -150,43 +146,93 @@ def known_objects() -> dict:
     """Every table, index and trigger name this build makes: a new file's, and what is made on first use."""
     fresh = _fresh()
     out = {kind: {n for (t, n) in fresh if t == kind} for kind in ('table', 'index', 'trigger', 'view')}
-    out['table'] |= set(FIRST_USE_TABLES) | set(FTS_SHADOWS)
+    out['table'] |= set(table_forms.FORMS) | set(FTS) | set(FTS_SHADOWS)
     out['index'] |= set(FIRST_USE_INDEXES)
     out['trigger'] |= {f'{t}_no_{k}' for t in APPEND_ONLY for k in ('update', 'delete')}
     return out
 
 
+MAX_TABLE_TEXT = 65536   # a table's text is never longer than this
+CONSTRAINT_STARTS = {('k', 'primary'), ('k', 'unique'), ('k', 'foreign'), ('k', 'check'), ('k', 'constraint')}   # an item that starts so is a table constraint, not a column
+STAGED_TABLE = re.compile(r'^ontopoc_staged_[0-9a-f]{16}$')   # the table a copy in pieces fills (import_staging), left behind by an import that stopped
+
+
 @functools.lru_cache(maxsize=1)
-def _reference() -> tuple[dict, dict]:
-    """({table: its parsed text} in a new file, {(table, column): (type, default)} for each column an upgrade adds to an older file): what a known table is compared with."""
+def _shipped() -> dict:
+    """{table: [(items, tail)]}: every text of the table this repo has shipped (table_forms), the text a new file has now, and each of them as an upgrade rebuilds it."""
+    from ontology_poc_generator.workspace_store import form_changes
+    texts: dict = {}
+    for name, forms in table_forms.FORMS.items():
+        texts.setdefault(name, []).extend(forms)
+    for (kind, name), sql in _fresh().items():
+        if kind == 'table' and not name.startswith('sqlite_'):
+            texts.setdefault(name, []).append(sql)
+    out: dict = {}
+    for name, forms in texts.items():
+        for form in forms:
+            for text in [form] + [change(form) for change in form_changes().get(name, ())]:
+                _, _, items, tail = sql_shape.parse(text)
+                out.setdefault(name, set()).add((items, tail))
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def _extras() -> dict:
+    """{table: {column: its canonical item}}: the columns an upgrade appends to a table's text, as the registry (workspace_store.added_columns) declares them."""
     from ontology_poc_generator.workspace_store import added_columns
-    tables = {name: sql_shape.parse_table(sql) for (kind, name), sql in _fresh().items() if kind == 'table' and not name.startswith('sqlite_')}
-    return tables, {key: sql_shape.column_form(declared) for key, declared in added_columns().items()}
+    out: dict = {}
+    for (table, column), declared in added_columns().items():
+        out.setdefault(table, {})[column] = sql_shape.item(f'{column} {declared}')
+    return out
 
 
-def table_ok(name: str, sql: str, kind: str | None = None) -> bool:
-    """Whether a table's text is one this build could have made: it reads under sql_shape's grammar (no call, no generated column, no CHECK but column IN (literals)),
-    and, kind 'fresh' (a table of a new file), every column is one the new file has or an upgrade adds, with that column's type and default; 'first_use' (made on first
-    use) any plain column; 'data' (a dataset's rows) plain columns of a type and nothing else. A column an older file lacks is fine."""
-    tables, altered = _reference()
-    kind = kind or ('fresh' if name in tables else 'first_use')
+@functools.lru_cache(maxsize=1)
+def _fts_reference() -> dict:
+    """{name: parsed text} of the fts5 tables and their shadow tables as the build's own statements make them (document_answers), in a memory database."""
+    from ontology_poc_generator import document_answers
+    conn = sqlite3.connect(':memory:')
     try:
-        table = sql_shape.parse_table(sql)
+        conn.executescript(document_answers._SCHEMA)
+        return {n: sql_shape.parse(sql) for n, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'doc_terms%'").fetchall()}
+    except sqlite3.DatabaseError:   # this SQLite has no fts5: such a table cannot be vouched for
+        return {}
+    finally:
+        conn.close()
+
+
+def table_ok(name: str, sql: str, datasets=()) -> bool:
+    """Whether a table's stored text is exactly one this build could have made; nothing about what the text might do is judged.
+    - a table with shipped forms (table_forms, today's new file, and the rebuilds an upgrade makes): its items start with exactly the items of one of them, and each item
+      after is a column an upgrade appends (workspace_store.added_columns), none twice;
+    - the fts5 tables and their shadow tables: equal to what the build's own statement makes in a memory database;
+    - a dataset's rows (ds_<n>, a table the file's dataset rows name, or a staged copy): exactly one name TEXT item for each column, as the build writes them.
+    Anything longer than MAX_TABLE_TEXT, or not readable as one CREATE TABLE, is refused."""
+    if len(sql) > MAX_TABLE_TEXT:
+        return False
+    try:
+        kind, parsed_name, items, tail = sql_shape.parse(sql)
     except sql_shape.Refused:
         return False
-    if any(column not in table.columns for column, _ in table.checks):
+    if name in FTS or name in FTS_SHADOWS:
+        return _fts_reference().get(name) == (kind, parsed_name, items, tail)
+    if kind != 'table' or parsed_name != name.lower():
         return False
-    if kind == 'data':
-        return not (table.checks or table.constraints) and all(c.default is None and c.collate is None and not c.constraints for c in table.columns.values())
-    for column, col in table.columns.items():
-        if kind == 'first_use':
-            if col.collate not in (None, 'binary', 'nocase', 'rtrim'):
-                return False
-            continue
-        ref = tables[name].columns.get(column)
-        if ref is None or (col.type, col.default) not in ((ref.type, ref.default), altered.get((name, column))) or col.collate not in (None, ref.collate):
+    shipped = _shipped().get(name)
+    if shipped is None:
+        if not (DATASET_TABLE.match(name) or STAGED_TABLE.match(name) or name in datasets):
             return False
-    return True
+        columns = [it[0][1] for it in items if len(it) == 2 and it[0][0] == 'n']
+        return not tail and len(columns) == len(items) == len(set(columns)) and all(it[1] == ('n', 'text') for it in items)
+    extras = _extras().get(name, {})
+    for form, form_tail in shipped:
+        cut = next((i for i, it in enumerate(form) if it[0] in CONSTRAINT_STARTS), len(form))   # the form's columns, then its table constraints
+        columns, constraints = form[:cut], form[cut:]
+        # SQLite writes an added column into the text after the last column and before the table constraints
+        rest = items[len(columns):len(items) - len(constraints)]
+        if (tail == form_tail and len(items) >= len(form) and items[:len(columns)] == columns and items[len(items) - len(constraints):] == constraints
+                and all(it and it[0][0] == 'n' and extras.get(it[0][1]) == it for it in rest) and len({it[0] for it in rest}) == len(rest)):
+            return True
+    return False
 
 
 def schema_problems(conn) -> tuple[dict, list[str]]:
@@ -214,11 +260,7 @@ def schema_problems(conn) -> tuple[dict, list[str]]:
         elif kind == 'index':
             ok = name in known['index'] and (PLAIN_INDEX.match(sql) is not None or _flat(fresh.get((kind, name))) == sql)
         elif kind == 'table':
-            if re.match(r'CREATE VIRTUAL TABLE', sql, re.I):
-                ok = name in FTS and 'USING fts5' in sql
-            else:
-                data = DATASET_TABLE.match(name) is not None or name in datasets
-                ok = (name in known['table'] or data) and table_ok(name, raw, 'fresh' if ('table', name) in fresh else 'data' if data else 'first_use')
+            ok = table_ok(name, raw, datasets)
         else:
             ok = False
         if not ok:
@@ -912,9 +954,18 @@ def backup(data_dir, to, keep: int | None = None, rehearse: bool = False) -> dic
         raise _err('--keep 要写 1 或更大的整数。', '--keep must be a whole number of 1 or more.', UsageError)
     data_dir = Path(data_dir)
     db = data_dir / DB
-    if not data_dir.is_dir() or not db.is_file():
-        raise _err('数据文件夹里没有 workspace.sqlite。', 'There is no workspace.sqlite in the data folder.')
-    root_fd, root_path = _open_root(to, data_dir)
+    data_fd = _open_user_dir(str(data_dir))   # a link as the data folder is refused (exit 4), as every other link is
+    try:
+        if not stat.S_ISREG(os.lstat(DB, dir_fd=data_fd).st_mode):
+            raise FileNotFoundError
+    except OSError:
+        os.close(data_fd)
+        raise _err('数据文件夹里没有 workspace.sqlite。', 'There is no workspace.sqlite in the data folder.') from None
+    try:
+        root_fd, root_path = _open_root(to, data_dir)
+    except BaseException:
+        os.close(data_fd)
+        raise
     try:
         warnings: list = []
         if os.fstat(root_fd).st_dev == os.stat(data_dir).st_dev:
@@ -949,12 +1000,10 @@ def backup(data_dir, to, keep: int | None = None, rehearse: bool = False) -> dic
                 lines = conn.execute('SELECT COUNT(*) FROM log').fetchone()[0] if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'log'").fetchone() else 0
             files: dict = {}
             skipped: list = []
-            data_fd = _open_dir(str(data_dir))
             files_fd = _mkdir(temp_fd, 'files')
             try:
                 _copy_run_files(data_fd, files_fd, files, warnings, skipped)
             finally:
-                os.close(data_fd)
                 os.close(files_fd)
             manifest = {'format': FORMAT, 'created': _now(), 'app_version': __version__, 'schema_version': copied_version, 'files': {DB: None, **files},
                         'counts': {'tables': tables, 'log_lines': lines, 'files': len(files)},
@@ -986,6 +1035,7 @@ def backup(data_dir, to, keep: int | None = None, rehearse: bool = False) -> dic
         return report
     finally:
         os.close(root_fd)
+        os.close(data_fd)
 
 
 # --- restore -------------------------------------------------------------------------------------------------------------------------------------------------
