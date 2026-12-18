@@ -165,9 +165,12 @@ class _Actions:
     def __init__(self, client: 'Client'):
         self._client = client
 
-    def request(self, action: str, key: dict, params: dict | None = None, reason: str | None = None, profile: str | None = None) -> dict:
-        """An action request: a pending record a person approves ({'request', 'record', 'state': 'waiting'})."""
-        body = {'action': action, 'key': key, **({'params': params} if params else {}), **({'reason': reason} if reason else {}), **({'profile': profile} if profile else {})}
+    def request(self, action: str, key: dict, params: dict | None = None, reason: str | None = None, profile: str | None = None, idempotency_key: str | None = None) -> dict:
+        """An action request: a pending record a person approves ({'request', 'record', 'state': 'waiting'}). `idempotency_key`: one key per attempt (not the object
+        key): the same key and request sent again answers the first with 'replayed': True and makes no second record; another request under it raises Refused
+        (code idempotency_conflict). A request that was rejected answers 'rejected' under its key for ever: a rerun is a new key."""
+        body = {'action': action, 'key': key, **({'params': params} if params else {}), **({'reason': reason} if reason else {}), **({'profile': profile} if profile else {}),
+                **({'idempotency_key': idempotency_key} if idempotency_key is not None else {})}
         return self._client._send('POST', '/actions/request', body)['data']
 
     def requests(self) -> dict:

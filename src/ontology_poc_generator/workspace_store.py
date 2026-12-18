@@ -216,6 +216,7 @@ def open_workspace(path) -> sqlite3.Connection:
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of", "batch_id") or column.endswith("user_id") else "TEXT"}')
     conn.execute('CREATE INDEX IF NOT EXISTS action_record_batch ON action_record(batch_id)')   # a batch's children (action_batches), once the column is there
+    _add_column_once(conn, 'notice', 'run_id', 'INTEGER')   # the notify_run a notice was told by: two runs of one record (received, approved) are read apart
     _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
     log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one

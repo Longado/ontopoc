@@ -28,6 +28,10 @@ read (the text never holds a column kept from them), or, for an aggregate, every
 are shown only to a person who may read every column and row it reads (condition_readable); anyone else sees "a condition you can't see" and no outcomes, and
 may not change the notice. Watchers (watches.py) record their runs and deliveries the same way.
 
+An action's notice also says WHEN it goes (`when`): `approved` (the default: an action that never said keeps exactly what it always did), `received` (when an agent's
+request is waiting: said as reported and not approved yet, to people who may read what it quotes, never to the token's own person) or `both` (two runs, told apart
+by their `trigger`, which every reader of a run or a notice that goes by the record reads with it).
+
 A notice may carry a template (stage 1, item 1.5): a subject and a body that insert, by {{name}}, a property of the object, the recipient ({{recipient}}) and the
 operator who approved it ({{operator}}), and an optional link button to the object. The conditions above are its recipient filter. An unknown or unfinished
 placeholder is refused when the notice is saved. The text is rendered once for each person, under that person's own access: a property kept from them is blank in
@@ -60,6 +64,7 @@ CHANNELS = ('in_app', 'email', 'both')
 AGGREGATE_FNS = ('count', 'sum', 'avg', 'min', 'max')
 AGGREGATE_OPS = ('eq', 'ne', 'gt', 'ge', 'lt', 'le')
 SKIP_REASONS = ('no_access', 'no_address', 'approver', 'no_mail_server')
+WHENS = ('approved', 'received', 'both')
 
 
 # Made the first time something is recorded (ensure_schema), so a workspace that never told anyone keeps the tables it had: what reads them checks first (has_schema).
@@ -98,12 +103,14 @@ def has_schema(conn) -> bool:
 
 
 def spec_of(conn, action_element_id: str) -> dict:
-    """{recipients, channel, conditions, template} of an action's notice. A list on file (before A14) is its recipients, in-app, with no condition and no template."""
+    """{recipients, channel, conditions, template, when} of an action's notice. A list on file (before A14) is its recipients, in-app, with no condition and no template;
+    a setting that never said `when` goes at approval."""
     row = conn.execute('SELECT spec_json FROM action_notify WHERE action_id = ?', (action_element_id,)).fetchone()
     raw = json.loads(row[0]) if row else []
     if isinstance(raw, list):
-        return {'recipients': raw, 'channel': 'in_app', 'conditions': [], 'template': None}
-    return {'recipients': raw.get('recipients') or [], 'channel': raw.get('channel') or 'in_app', 'conditions': raw.get('conditions') or [], 'template': raw.get('template') or None}
+        return {'recipients': raw, 'channel': 'in_app', 'conditions': [], 'template': None, 'when': 'approved'}
+    return {'recipients': raw.get('recipients') or [], 'channel': raw.get('channel') or 'in_app', 'conditions': raw.get('conditions') or [], 'template': raw.get('template') or None,
+            'when': raw.get('when') or 'approved'}
 
 
 def recipients_of(conn, action_element_id: str) -> list[dict]:
@@ -141,7 +148,7 @@ def lines(conn, recipients: list[dict], type_name: str) -> list[str]:
 
 def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     """{action, recipients, channel?, conditions?}: replace who the action tells, how, and when (a missing channel is in-app, missing conditions none).
-    Returns {'recipients', 'lines', 'channel', 'conditions', 'condition_lines'}."""
+    `when` (approved, received or both; a save that sends none keeps the one on file). Returns {'recipients', 'lines', 'channel', 'conditions', 'condition_lines', 'when'}."""
     from ontology_poc_generator.object_actions import _action_row, action_id   # object_actions tells people through this module
     row = _action_row(conn, payload.get('action'), user)
     content = _content(row)
@@ -186,29 +193,39 @@ def set_notify(conn, payload: dict, who: str | None, user: dict | None) -> dict:
     conditions = _check_notice_conditions(conn, t, payload.get('conditions'), user)
     before = spec_of(conn, row['element_id'])
     template = _check_template(t, payload['template']) if 'template' in payload else before['template']   # a save with none (the page before templates) keeps the one on file
-    spec = {'recipients': clean, 'channel': channel, 'conditions': conditions, 'template': template}
+    when = payload['when'] if 'when' in payload else before['when']   # a save with none (the page before `when`) keeps the one on file
+    if when not in WHENS:
+        raise TypeRefused(tr('通知的时机只能是 approved（批准后）、received（收到请求时）或 both（两次都通知）', 'When to notify must be approved, received or both'))
+    spec = {'recipients': clean, 'channel': channel, 'conditions': conditions, 'template': template, 'when': when}
     if not conditions_readable(conn, content['type'], [*before['conditions'], *conditions], user) or not template_readable(conn, content['type'], [before['template'], template], user):   # what they cannot read, they cannot replace or set
         raise TypeRefused(tr('这个通知的条件或文字读到你看不到的列或行，只有能看全的人可以改', 'A condition or the text of this notice reads columns or rows you cannot see: only someone who can read all of it may change the notice'), 403)
     if spec != before:
         conn.execute('BEGIN IMMEDIATE')
         try:
             conn.execute('DELETE FROM action_notify WHERE action_id = ?', (row['element_id'],))
-            if clean or conditions or template or channel != 'in_app':   # recipients only, in-app, no condition, no template: kept as the plain list it was before A14
-                stored = clean if channel == 'in_app' and not conditions and not template else {k: v for k, v in spec.items() if k != 'template' or v}
+            if clean or conditions or template or channel != 'in_app' or when != 'approved':   # recipients only, in-app, no condition, no template: kept as the plain list it was before A14
+                stored = clean if channel == 'in_app' and not conditions and not template and when == 'approved' else {k: v for k, v in spec.items() if (k != 'template' or v) and (k != 'when' or v != 'approved')}
                 conn.execute('INSERT INTO action_notify(action_id, spec_json) VALUES (?, ?)', (row['element_id'], json.dumps(stored, ensure_ascii=False)))
             said = lines(conn, clean, content['type'])
             how = _how_text(channel, condition_lines(conn, content['type'], conditions))
+            if when != before['when']:
+                how += tr('；通知时机：', '; when: ') + _when_words(when)
             if template != before['template']:   # said without a placeholder: the log goes to everyone who may see the action
                 how += tr('；通知文字已设置' if template else '；通知文字已清除', '; notice text set' if template else '; notice text cleared')
             log_line(conn, who or tr('未署名', 'unsigned'), row['element_id'], 'notify_changed', before={'lines': lines(conn, before['recipients'], content['type'])},
-                     after={'lines': said, 'channel': channel, 'conditions': conditions,
+                     after={'lines': said, 'channel': channel, 'conditions': conditions, 'when': when,
                             'summary': tr('批准后通知：' + (tr('；', '; ').join(said) or '不通知任何人'), 'Notify after approval: ' + ('; '.join(said) or 'nobody')) + how})
             conn.execute('COMMIT')
         except BaseException:
             conn.execute('ROLLBACK')
             raise
     return {'recipients': clean, 'lines': lines(conn, clean, content['type']), 'channel': channel, 'conditions': conditions,
-            'condition_lines': condition_lines(conn, content['type'], conditions), 'template': template}
+            'condition_lines': condition_lines(conn, content['type'], conditions), 'template': template, 'when': when}
+
+
+def _when_words(when: str) -> str:
+    return {'approved': tr('批准后', 'after approval'), 'received': tr('收到请求时（还没批准）', 'when the request is received (not approved yet)'),
+            'both': tr('收到请求时和批准后', 'when received and after approval')}[when]
 
 
 # --- templates ---------------------------------------------------------------------------------------------------------------------------------------
@@ -506,20 +523,23 @@ def in_language(text: str) -> str:
     return en if en and current() == 'en' else zh
 
 
-def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None, readable=None) -> int:
+def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: dict | None, columns: list[str] | None = None, readable=None, trigger: str = 'approved',
+            requester: dict | None = None) -> int:
     """Tell the people the action names that this change (to `row`, as it is after the change) was approved, when its conditions hold. Runs inside the approval's
     write: in-app notices are written, e-mails queued (the service's sender sends them once the write is committed: notice_email.wake). `columns`: the properties the text quotes (the
     key besides). `readable`: a further check of each person (a chain's: every object its steps reached; object_actions.chain_readable), failing which they are
-    skipped as no access. Records the run and each person's outcome, and logs the run. Returns how many were told."""
+    skipped as no access. Records the run and each person's outcome, and logs the run. Returns how many were told. `trigger`: `approved`, or `received` for an agent's
+    request that is waiting (`row` is then the object as the request would leave it, `requester` the token's person, skipped as the approver is): a run is made only
+    when the action's `when` names that trigger."""
     spec = spec_of(conn, action_row['element_id'])
     recipients = spec['recipients']
-    if not recipients:
+    if not recipients or spec['when'] not in (trigger, 'both'):
         return 0
     content = _content(action_row)
     type_row = element_row(conn, type_id(content['type']))
     t = _content(type_row)
     props = {p['column']: p for p in t['properties']}
-    run_id = open_run(conn, 'action', action_row['element_id'], record_id, 'approved')
+    run_id = open_run(conn, 'action', action_row['element_id'], record_id, trigger)
     flags: list[dict] = []   # the doubled-sum flags of the aggregate conditions: kept on the run, and said in the notice
     for cond in spec['conditions']:
         holds, problem = _condition_holds(conn, content['type'], props, cond, row, flags)
@@ -563,7 +583,7 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
               else set(t['key']) | set(columns if columns is not None else content.get('properties') or []) | {c['column'] for c in spec['conditions'] if 'aggregate' not in c})
     told = 0
     for person in found.values():
-        if approver is not None and person['id'] == approver.get('id'):
+        if (approver is not None and person['id'] == approver.get('id')) or (requester is not None and person['id'] == requester.get('id')):
             skip(conn, run_id, person['id'], 'approver')
             continue
         limit = restriction(conn, type_row['element_id'], person)
@@ -575,18 +595,33 @@ def deliver(conn, action_row: dict, record_id: int, row: dict, text, approver: d
         if template:   # this person's own text: what they may not read is blank in it
             made = render(t, template, row, hidden_columns(conn, type_row['element_id'], person), person['display_name'], (approver or {}).get('display_name') or (approver or {}).get('username') or '')
             link = _link_line(link_of(template, content['type'], t, row))
-            mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')
+            if trigger == 'received':   # a fixed line first in the body and the subject, whatever the template says: reported, not approved when it was reported
+                made = {**made, 'subject': _received_prefix() + made['subject'], 'body': _received_line() + ('\n\n' + made['body'] if made['body'].strip() else '')}
+            mail = made['body'] + (('\n\n' if made['body'] else '') + link if link else '')   # after the line: the plain text, the HTML and the in-app text all carry it
             if model_text.ENABLED:
-                model_text.check('record', 'notice/approved', {'text': _in_app_text(made)})
+                model_text.check('record', f'notice/{trigger}', {'text': _in_app_text(made)})
             told += send(conn, run_id, person, spec['channel'], content['name'], record_id, _in_app_text(made), made['subject'], email_text=mail,
-                         page=notice_email.html_of(made['subject'], made['body'], link), columns=made['columns'])
+                         page=notice_email.html_of(made['subject'], made['body'], link), columns=made['columns'], run=run_id)
             continue
         if model_text.ENABLED:   # tests only: a notice is read by the person later (model_text.py)
-            model_text.check('record', 'notice/approved', {'text': text})
-        told += send(conn, run_id, person, spec['channel'], content['name'], record_id, text, f'OntoPoc: {content["name"]}')
+            model_text.check('record', f'notice/{trigger}', {'text': text})
+        told += send(conn, run_id, person, spec['channel'], content['name'], record_id, text, f'OntoPoc: {content["name"]}' + (_received_subject() if trigger == 'received' else ''), run=run_id)
     outcome = close_run(conn, run_id, detail={'doubled': flags} if flags else None)
     _log_run(conn, action_row['element_id'], record_id, run_id, outcome, None)
     return told
+
+
+def _received_prefix() -> str:
+    return tr('已报告，发出时未批准：', 'Reported, not approved when sent: ')
+
+
+def _received_subject() -> str:
+    return tr('（已报告，发出时未批准）', ' (reported, not approved when sent)')
+
+
+def _received_line() -> str:
+    """The line a notice at receipt always opens with, which a template cannot take out: what it says was true when it was sent; the state now is shown with the notice."""
+    return tr('已报告，报告时还没批准（这条通知旁边显示的状态才是现在的状态）。', 'Reported, not approved when it was reported (the state shown with this notice is the current one).')
 
 
 def _aggregates_readable(conn, english: str, conditions: list[dict], person: dict) -> bool:
@@ -627,13 +662,13 @@ def skip(conn, run_id: int, user_id: int, reason: str, channel: str | None = Non
 
 
 def send(conn, run_id: int, person: dict, channel: str, name: str, record_id: int | None, text: str, subject: str, email_text: str | None = None,
-         page: str | None = None, columns: list[str] | None = None) -> int:
+         page: str | None = None, columns: list[str] | None = None, run: int | None = None) -> int:
     """Tell one person on the channel(s): an in-app notice (named `name`: an action's name, or watch:<id>), and/or an e-mail queued to their address. 1 when
     anything reached them or was queued for them. A template's notice sends its own e-mail text and HTML part, and records the properties it inserted (`columns`)."""
     reached = 0
     shown = json.dumps(columns, ensure_ascii=False) if columns is not None else None
     if channel in ('in_app', 'both'):
-        conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text) VALUES (?, ?, ?, ?, ?)', (person['id'], now_text(), name, record_id, text))
+        conn.execute('INSERT INTO notice(user_id, at, action_name, record_id, text, run_id) VALUES (?, ?, ?, ?, ?, ?)', (person['id'], now_text(), name, record_id, text, run))
         conn.execute("INSERT INTO notify_delivery(run_id, user_id, channel, outcome, columns_json, at) VALUES (?, ?, 'in_app', 'sent', ?, ?)", (run_id, person['id'], shown, now_text()))
         reached = 1
     if channel in ('email', 'both'):
@@ -711,8 +746,8 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
     told = counts_readable(conn, english, spec_of(conn, action_row['element_id']), user)   # how many it reached: only to who reads every row they were found over
     people = {u['id']: u for u in list_users(conn)}
     caches: dict = {}
-    for run_id, at, record_id, outcome, reason, detail in conn.execute(   # another person's test send is not a run of this person's, before the limit counts it
-            "SELECT id, at, record_id, outcome, reason, detail_json FROM notify_run WHERE kind = 'action' AND subject = ? "
+    for run_id, at, record_id, outcome, reason, detail, trigger in conn.execute(   # another person's test send is not a run of this person's, before the limit counts it
+            "SELECT id, at, record_id, outcome, reason, detail_json, trigger FROM notify_run WHERE kind = 'action' AND subject = ? "
             "AND (detail_json IS NULL OR json_extract(detail_json, '$.test') IS NOT 1 OR json_extract(detail_json, '$.by') IS ?) ORDER BY id DESC LIMIT ?",
             (action_row['element_id'], user.get('id') if user else None, MAX_SCANNED)):
         if len(out) >= RUNS_SHOWN:   # the limit counts the runs this person is shown, not the ones skipped for them
@@ -727,7 +762,7 @@ def action_runs(conn, action_row: dict, user: dict | None) -> list[dict]:
             doubled = info.get('doubled') or []
             seen = [f for f in doubled if user is None or _aggregates_readable(conn, english, [{'aggregate': {'relation': f['relation'], 'column': f['column']}}], user)]   # what it says of the far rows: to whoever may read them all
             shown = outcome if told or test or outcome not in REACHED else None   # sent or nobody says whether anyone was reached: as the counts, only to who reads what they were found over
-            out.append({'id': run_id, 'at': at, 'record': record_id, 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id, user)} if told or test else {}),
+            out.append({'id': run_id, 'at': at, 'record': record_id, 'trigger': trigger or 'approved', 'outcome': shown, 'reason': reason, **({'counts': run_counts(conn, run_id, user)} if told or test else {}),
                         **({'doubled': seen} if seen else {}), **({'test': True} if test else {}),
                         **({'deliveries': _deliveries(conn, run_id, action_row, user, people, caches)} if (told or test) and _migrated(conn) else {})})
     return out
@@ -826,12 +861,12 @@ def counts_readable(conn, english: str, spec: dict, person: dict | None) -> bool
     return conditions_readable(conn, english, spec['conditions'], person) and _via_readable(conn, english, spec['recipients'], person)
 
 
-def email_queued(conn, record_id: int) -> int:
-    """How many e-mails the notice of this approved change queued."""
+def email_queued(conn, record_id: int, trigger: str = 'approved') -> int:
+    """How many e-mails the notice of this record queued at this trigger (the approval's by default: a notice at receipt is a run of its own)."""
     if not has_schema(conn):
         return 0
     return conn.execute("SELECT COUNT(*) FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.kind = 'action' AND r.record_id = ? AND d.channel = 'email' "
-                        "AND d.outcome = 'queued'", (record_id,)).fetchone()[0]
+                        "AND d.outcome = 'queued' AND COALESCE(r.trigger, 'approved') = ?", (record_id, trigger)).fetchone()[0]
 
 
 def notify_line_readable(conn, element_id: str, after: dict, user: dict | None) -> bool:
@@ -852,7 +887,7 @@ def notify_view(conn, action_row: dict, user: dict | None) -> dict:
     t = _content(element_row(conn, type_id(english)))
     kept = hidden_columns(conn, type_id(english), user) if user is not None else set()
     template_shown = template_readable(conn, english, [spec['template']], user)
-    return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'],
+    return {'recipients': spec['recipients'], 'lines': lines(conn, spec['recipients'], english), 'channel': spec['channel'], 'when': spec['when'],
             'template': (spec['template'] if template_shown else {'hidden': True}) if spec['template'] else None,
             'placeholders': {'properties': [{'column': p['column'], 'name': p.get('name') or p['column']} for p in t['properties'] if p['column'] not in kept], 'fixed': list(FIXED_PLACEHOLDERS)},
             'conditions': [c if ok else {'hidden': True} for c, ok in zip(spec['conditions'], readable)],
@@ -886,9 +921,10 @@ def _still_readable(conn, record_id: int | None, user: dict, cache: dict | None 
     return tuple(_canonical(wanted.get(c)) for c in key) in kept
 
 
-def _inserted_readable(conn, record_id: int, user: dict, cache: dict) -> bool:
+def _inserted_readable(conn, record_id: int, user: dict, cache: dict, run: int | None = None) -> bool:
     """Whether this person may still read every property the notice about this record inserted (its in-app delivery's columns_json): one kept from them since
-    takes the notice with it, as an e-mail is not sent again for it (_resend_problem)."""
+    takes the notice with it, as an e-mail is not sent again for it (_resend_problem). A notice of one run (`run`) is read by that run's columns only: a record told
+    at receipt and again at approval has two runs, and what one inserted says nothing of the other."""
     if not has_schema(conn) or not _migrated(conn):
         return True
     rec = conn.execute('SELECT type_id FROM action_record WHERE id = ?', (record_id,)).fetchone()
@@ -900,8 +936,19 @@ def _inserted_readable(conn, record_id: int, user: dict, cache: dict) -> bool:
     if not kept:
         return True
     return not any(set(json.loads(c)) & kept for (c,) in conn.execute(
-        "SELECT d.columns_json FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.record_id = ? AND r.kind = 'action' AND d.user_id = ? AND d.channel = 'in_app' AND d.columns_json IS NOT NULL",
-        (record_id, user['id'])))
+        "SELECT d.columns_json FROM notify_delivery d JOIN notify_run r ON r.id = d.run_id WHERE r.record_id = ? AND r.kind = 'action' AND d.user_id = ? AND d.channel = 'in_app' AND d.columns_json IS NOT NULL"
+        + (' AND r.id = ?' if run is not None else ''), (record_id, user['id']) + ((run,) if run is not None else ())))
+
+
+def _received_state(conn, run: int | None, record_id: int) -> dict:
+    """A notice told at receipt carries the record's state as it is now (pending, approved, rejected ...), so a later decision is on the same line."""
+    if run is None or not has_schema(conn):
+        return {}
+    told = conn.execute('SELECT trigger FROM notify_run WHERE id = ?', (run,)).fetchone()
+    if told is None or told[0] != 'received':
+        return {}
+    state = conn.execute('SELECT state FROM action_record WHERE id = ?', (record_id,)).fetchone()
+    return {} if state is None else {'trigger': 'received', 'state': state[0]}
 
 
 def _object_link(conn, record_id: int, cache: dict) -> dict:
@@ -922,10 +969,10 @@ def list_notices(conn, user: dict | None) -> dict:
     access taken away since (the type, a column, a row rule) takes the notice with it."""
     if user is None or user.get('id') is None:
         return {'notices': [], 'unread': 0}
-    rows = conn.execute('SELECT id, at, action_name, record_id, text, read_at FROM notice WHERE user_id = ? ORDER BY id DESC LIMIT ?', (user['id'], LISTED)).fetchall()
+    rows = conn.execute('SELECT id, at, action_name, record_id, text, read_at, run_id FROM notice WHERE user_id = ? ORDER BY id DESC LIMIT ?', (user['id'], LISTED)).fetchall()
     cache: dict = {}
     shown = []
-    for i, at, a, r, t, read in rows:
+    for i, at, a, r, t, read, run in rows:
         if r is None and a.startswith('watch:'):   # a watcher's: shown while the person may still read what it watches
             from ontology_poc_generator.watches import notice_link   # watches reads this module
             watch = notice_link(conn, a, user)
@@ -945,8 +992,8 @@ def list_notices(conn, user: dict | None) -> dict:
             definition = _definition_link(conn, a, user)
             if definition is not None:
                 shown.append({'id': i, 'at': at, 'action': None, 'record': None, 'text': in_language(t), 'read': read is not None, 'definition': definition})
-        elif _still_readable(conn, r, user, cache) and _inserted_readable(conn, r, user, cache):
-            shown.append({'id': i, 'at': at, 'action': a, 'record': r, 'text': in_language(t), 'read': read is not None, **_object_link(conn, r, cache)})
+        elif _still_readable(conn, r, user, cache) and _inserted_readable(conn, r, user, cache, run):
+            shown.append({'id': i, 'at': at, 'action': a, 'record': r, 'text': in_language(t), 'read': read is not None, **_object_link(conn, r, cache), **_received_state(conn, run, r)})
     return {'notices': shown, 'unread': sum(1 for n in shown if not n['read'])}
 
 

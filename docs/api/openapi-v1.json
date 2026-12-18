@@ -7,6 +7,12 @@
           "action": {
             "type": "string"
           },
+          "idempotency_key": {
+            "description": "Optional. One key per ATTEMPT, never the object key or the run id: the same key with the same request again answers the first request as it stands, with replayed: true, and makes no second pending record; the same key with another request is 409 idempotency_conflict. A key is the caller's own, scoped by token and action. A refused call does not hold its key. A request that was rejected, withdrawn or expired still answers its own state under its key for ever, so a rerun of the same object is a new key (for example CUBE-0412#2). One line, 1 to 64 characters.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
           "key": {
             "additionalProperties": true,
             "type": "object"
@@ -33,6 +39,9 @@
         "properties": {
           "record": {
             "type": "integer"
+          },
+          "replayed": {
+            "type": "boolean"
           },
           "request": {
             "type": "integer"

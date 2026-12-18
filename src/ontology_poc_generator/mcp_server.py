@@ -637,7 +637,7 @@ AGENT_REQUESTS = '/api/workspace/agent-requests'
 
 def request_action(s, a):
     body = {'action': _text(a.get('action'), 'action')}
-    for k in ('key', 'params', 'reason', 'profile'):
+    for k in ('key', 'params', 'reason', 'idempotency_key', 'profile'):
         if a.get(k) is not None:
             body[k] = a[k]
     try:
@@ -838,9 +838,12 @@ TOOLS = [
     _tool(request_action, '把一次行为请求交进团队的待批准队列：用已确认的行为（action，来自行为的页面）改一个对象，key 是主键列 → 取值，params 是行为要写的每个属性 → 新值，reason 写为什么。'
           '它只是请求，什么都不改：人在页面上批准之后才写进数据、才触发写回；令牌本身和令牌的主人都不能批准。检查和人在页面上提交一样（行为已确认、对象看得到、值合规、条件满足、有要改的）。'
           '给 profile 就经这个智能体配置请求：行为的对象类型要在它的范围里。不能写你看不到的列。同一个令牌同时等批准的请求有上限。'
-          '成功返回 {request, record, state: waiting}；被拒绝返回 {state: refused, code, reason, request}：code 是原因代码，reason 原样转告人，不要换写法绕过。每次调用都记进请求日志，不要为了重试反复提交。',
+          '成功返回 {request, record, state: waiting}；被拒绝返回 {state: refused, code, reason, request}：code 是原因代码，reason 原样转告人，不要换写法绕过。每次调用都记进请求日志。'
+          '要重试（超时、不知道成没成）就带上同一个 idempotency_key：同一个键、同一个请求再发一次，得到第一次的结果并带 replayed: true，不会多出一条待批准；同一个键换了请求是 idempotency_conflict。'
+          '键是一次尝试，不是对象编号：被驳回、撤回或过期的请求用原来的键只会得到它的状态，要重做就换一个新键（例如 CUBE-0412#2）。',
           {'action': {'type': 'string', 'description': '行为的名字'}, 'key': {'type': 'object', 'description': '主键列 → 取值，例如 {"订单号": "DD20260004"}'},
            'params': {'type': 'object', 'description': '行为要写的属性 → 新值；删除行为不写'}, 'reason': {'type': 'string', 'maxLength': 300, 'description': '为什么要这样改（删除必须写）'},
+           'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 64, 'description': '可选：这一次尝试的键（一行，1 到 64 个字），重试时原样带上；一次尝试一个键，不是对象编号'},
            'profile': {'type': 'string', 'description': '经哪个已确认的智能体配置请求（英文名）；不写就不经配置'}}, ('action', 'key')),
     _tool(list_functions, '团队已发布的函数：每个的名字、说明、输入（读哪些已确认的对象类型、视图、规则条目或代码含义）、输出的列和发布的版本。只列令牌的主人能读到全部输入的、已经发布的函数。'
           '令牌要通过一个写明了这个函数的已确认智能体配置才能调用它（智能体配置的 functions）。只是读，可以重试。'),
