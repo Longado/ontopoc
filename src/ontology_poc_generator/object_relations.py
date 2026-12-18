@@ -600,7 +600,7 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if english.casefold() == 'new':
         raise TypeRefused(tr('英文名不能叫 new：页面的“新建”用了这个地址', 'The English name cannot be "new": the New page uses that address'))
     name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
     for end in ('from', 'to'):
         row = element_row(conn, type_id(str(payload.get(end))))
         if row is None or not _visible(conn, row, user):

@@ -268,7 +268,7 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
     """The content of a view as a person wrote it: a name, the type (which this person may see), conditions on its code columns using meanings that are
     written, and/or a latest rule on columns of its dataset that can be put in order. TypeRefused says what is wrong."""
     name = _text(payload.get('name') if name is None else name, tr('视图的名字', 'The view name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
     type_row = whole_type_row(conn, payload.get('type'), user)
     type_content = _content(type_row)
     dataset = current_dataset(conn, type_content['dataset'])

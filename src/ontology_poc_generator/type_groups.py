@@ -22,6 +22,7 @@ import re
 import unicodedata
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.object_types import TYPE_PREFIX, _visible, element_row, type_id, waiting_for_viewer
 from ontology_poc_generator.workspace_store import TYPE_GROUP_TABLES, log_line
 
@@ -109,12 +110,14 @@ def name_seen(conn, group: int | None, seen: list[str]) -> str | None:
     return _names(conn).get(group) if seen else None
 
 
-UNSEEN = ('Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')   # control, format (zero-width, direction marks, soft hyphen), lone surrogates, private use, unassigned, line breaks
+UNSEEN = ('Cc', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')   # control, lone surrogates, private use, unassigned, line breaks; the format characters that spoof a name are name_text's, the joiners scripts need pass
 
 
 def _name(value, field: str) -> str:
     """A group name as kept: NFC, every run of spaces (of any width) one space, trimmed. A character one cannot see or that turns the text around is refused,
     so two groups never look alike, and a name written decomposed is the same group as the one written composed."""
+    if isinstance(value, str) and (code := refused_in_name(value)):
+        raise GroupRefused(refusal(field, code))
     if not isinstance(value, str) or any(unicodedata.category(c) in UNSEEN for c in value):
         raise GroupRefused(tr(f'{field} 里有看不见或改变文字方向的字符', f'{field} holds a character that cannot be seen or that changes the text direction'))
     text = ' '.join(unicodedata.normalize('NFC', value).split())

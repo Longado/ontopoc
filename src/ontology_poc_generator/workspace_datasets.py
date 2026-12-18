@@ -508,7 +508,7 @@ def _name(value) -> str:
     if not text or len(text) > MAX_NAME:
         raise ValueError(tr(f'数据集名字要写 1 到 {MAX_NAME} 个字', f'The dataset name must be 1 to {MAX_NAME} characters'))
     if has_control(text):
-        raise ValueError(control_refusal(tr('数据集名字', 'The dataset name')))
+        raise ValueError(control_refusal(tr('数据集名字', 'The dataset name'), text))
     return text
 
 

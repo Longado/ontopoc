@@ -848,7 +848,7 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'An English name can only use letters, digits and underscores, start with a letter, and be at most 40 characters'))
     name = _text(payload.get('name'), tr('名称', 'Name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False)
+    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False, prose=True)
     owner_row = whole_type_row(conn, payload.get('type'), user)
     owner = _content(owner_row)
     dataset = current_dataset(conn, owner['dataset'])

@@ -25,6 +25,7 @@ Visibility: the owner and admins always; `everyone` is every signed-in person; `
 """
 from __future__ import annotations
 
+from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.lang import TrMap, tr
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -219,6 +220,8 @@ def _clean_name(value, what: str, limit: int) -> str:
     text = value.strip() if isinstance(value, str) else ''
     if not text or len(text) > limit or '\n' in text:
         raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
+    if (code := refused_in_name(text)):
+        raise DashboardRefused(refusal(what, code))
     return text
 
 

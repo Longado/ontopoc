@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
-from ontology_poc_generator.marker_text import PASSING, hidden
+from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose
 import contextlib
 import contextvars
 import json
@@ -96,24 +96,26 @@ def dataset_columns(conn, dataset_id: int) -> dict[str, dict]:
 
 
 def has_control(text: str) -> bool:
-    """Whether a name holds a control character (Unicode Cc; a tab is let through) or an invisible format character (Cf, and the default-ignorable code points
-    marker_text.hidden reads: the bidi overrides and isolates, zero-width spaces and joiners, tag characters; the emoji joiner and the presentation selectors pass,
-    as marker_text lets them). A control character breaks the sheet title of a download and garbles its file name; a format character makes a name read otherwise
-    than it is stored (U+202E), in the page and in the logs. So a new name with one is refused (_text, and a dataset's name: workspace_datasets._name). A name
-    stored before is read as it is: a download leaves the characters out of its file name and sheet title (workspace_datasets.plain_name)."""
-    return any(c != '\t' and unicodedata.category(c) == 'Cc' for c in text) or any(unicodedata.category(c) == 'Cf' and c not in PASSING for c in text) or hidden(text)
+    """Whether a name holds a character it may not (name_text.refused_in_name): a control character (a tab is let through), a bidi embedding, override or isolate,
+    or an invisible spacer. A control character breaks the sheet title of a download and garbles its file name; a bidi override makes a name read otherwise than
+    it is stored (U+202E), in the page and in the logs. What scripts and emoji need (ZWNJ, ZWJ, LRM, RLM, variation selectors, tags) passes. So a new name with one
+    is refused (_text, and a dataset's name: workspace_datasets._name). A name stored before is read as it is: a download leaves the characters out of its file
+    name and sheet title (workspace_datasets.plain_name)."""
+    return refused_in_name(text) is not None
 
 
-def control_refusal(what: str) -> str:
-    return tr(f'{what}里有控制字符或不可见的格式字符，请删掉', f'{what} holds a control character or an invisible format character; take it out')
+def control_refusal(what: str, text: str = '', prose: bool = False) -> str:
+    code = (refused_in_prose if prose else refused_in_name)(text) or 'U+0000'
+    return refusal(what, code, prose)
 
 
-def _text(value, what: str, limit: int, required: bool = True) -> str:
+def _text(value, what: str, limit: int, required: bool = True, prose: bool = False) -> str:
+    """A name (prose=False) or a description (prose=True) as kept, trimmed, on one line."""
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > limit or '\n' in text:
         raise TypeRefused(tr(f'{what}要写 1 到 {limit} 个字，不能换行', f'{what} must be 1 to {limit} characters, on one line') if required else tr(f'{what}最多 {limit} 个字，不能换行', f'{what} must be at most {limit} characters, on one line'))
-    if has_control(text):
-        raise TypeRefused(control_refusal(what))
+    if (refused_in_prose if prose else refused_in_name)(text):
+        raise TypeRefused(control_refusal(what, text, prose))
     return text
 
 
@@ -255,7 +257,7 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
     if english.casefold() == 'new':
         raise TypeRefused(tr('英文名不能叫 new：页面的“新建”用了这个地址', 'The English name cannot be "new": the New page uses that address'))
     name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
     also = other_names.clean(payload.get('other_names'), tr(f'对象类型“{name}”', f'the object type "{name}"'))
     dataset = _readable_dataset(conn, payload.get('dataset'), user)
     if dataset is None:
