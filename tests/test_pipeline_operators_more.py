@@ -431,8 +431,9 @@ class WorkerAnswerTests(unittest.TestCase):
             def close(self):
                 pass
 
-        with pattern_scope(0.5) as scope:
+        with pattern_scope(30.0) as scope:   # a roomy budget for the worker to start in: its start-up counts in the budget, and a loaded machine spawns slowly
             scope.run([('x', 0, ['x'])])
+            scope.budget = scope.left = 0.5   # the step's budget from here on: what the worker that dies late is measured against
             scope.pipe.close()
             scope.pipe = DiesLate(scope)
             with self.assertRaises(PatternTooSlow) as caught:
