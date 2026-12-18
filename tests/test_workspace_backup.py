@@ -1213,6 +1213,43 @@ class TriggerPresenceTests(Base):   # round 6: every trigger the build expects m
         self.refused(self.with_table('agent_request') + 'DROP TRIGGER agent_request_no_update; DROP TRIGGER agent_request_no_delete;')
 
 
+class VersionAwarePresenceTests(Base):   # round 7: what must be there depends on the file's own version
+    LATER = ("CREATE TABLE IF NOT EXISTS zz_later (a TEXT)",
+             "CREATE TRIGGER zz_later_no_update BEFORE UPDATE ON zz_later BEGIN SELECT RAISE(ABORT, 'zz_later is append-only'); END")
+
+    def later_step(self):
+        """A stand-in for _fresh: this build's new-file objects plus a table and trigger a later schema step would add (as the record of model calls does at step 2)."""
+        fresh = dict(wb()._fresh())
+        fresh[('table', 'zz_later')], fresh[('trigger', 'zz_later_no_update')] = self.LATER
+        return lambda: fresh
+
+    def test_an_older_file_without_a_later_table_is_not_asked_for_its_trigger(self):
+        raw(self.data / 'workspace.sqlite', FIXTURE.read_text()).close()   # schema 0: made before any later step
+        os.chmod(self.data / 'workspace.sqlite', 0o600)
+        with closing(raw(self.data / 'workspace.sqlite')) as conn, mock.patch.object(wb(), '_fresh', self.later_step()):
+            bad, _ = wb().schema_problems(conn)
+        self.assertNotIn('missing trigger', bad)
+
+    def test_a_file_at_this_version_must_hold_every_new_file_table_and_trigger(self):
+        folder = self.made()
+        with closing(raw(folder / 'workspace.sqlite')) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], sv.current())
+            with mock.patch.object(wb(), '_fresh', self.later_step()):
+                bad, _ = wb().schema_problems(conn)
+        self.assertEqual(bad.get('missing table'), 1)
+        self.assertEqual(bad.get('missing trigger'), 1)
+
+    def test_a_new_file_table_dropped_from_a_file_at_this_version_is_refused(self):
+        fresh_tables = sorted(n for k, n in wb()._fresh() if k == 'table')
+        with closing(raw(self.tampered('SELECT 1;') / 'workspace.sqlite')) as conn:
+            referenced = {r[2] for t in fresh_tables for r in conn.execute(f'PRAGMA foreign_key_list("{t}")')}
+        leaf = next(t for t in fresh_tables if t not in referenced)
+        folder = self.tampered(f'DROP TABLE "{leaf}";')
+        self.both_languages(wb().verify, folder)
+        self.both_languages(wb().restore, folder, self.base / 'new')
+        self.assertFalse((self.base / 'new').exists() and os.listdir(self.base / 'new'))
+
+
 class HarvestScopeTests(unittest.TestCase):   # round 6: only what main shipped becomes an accepted form
     def test_a_form_only_a_side_branch_commit_held_is_not_harvested(self):
         import importlib.util
