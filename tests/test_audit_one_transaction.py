@@ -136,6 +136,36 @@ class AccountSites(AccountTestCase):
         self.assertEqual(lines(self.conn, 'password_reset'), 1)
         self.assertTrue(accounts.verify_password('another long password', self.conn.execute('SELECT password_hash FROM user WHERE id = ?', (self.bob['id'],)).fetchone()[0]))
 
+    def test_set_attrs_and_its_line_are_one_write(self):
+        with failing_append(), self.assertRaises(sqlite3.OperationalError):
+            accounts.set_attrs(self.conn, self.admin, self.bob['id'], {'region': 'east'})
+        self.assertEqual(accounts.get_user(self.conn, self.bob['id'])['attrs'], {})
+        self.assertEqual(lines(self.conn, 'user_attrs_changed'), 0)
+
+    def test_set_attrs_normal_path_writes_both(self):
+        self.assertEqual(accounts.set_attrs(self.conn, self.admin, self.bob['id'], {'region': 'east'}) and accounts.get_user(self.conn, self.bob['id'])['attrs'], {'region': 'east'})
+        self.assertEqual(lines(self.conn, 'user_attrs_changed'), 1)
+
+    def test_set_two_person_and_its_line_are_one_write(self):
+        with failing_append(), self.assertRaises(sqlite3.OperationalError):
+            accounts.set_two_person(self.conn, False, 'root')
+        self.assertTrue(accounts.two_person(self.conn)['enabled'])
+        self.assertEqual(lines(self.conn, 'setting_changed'), 0)
+
+    def test_set_two_person_normal_path_writes_both(self):
+        self.assertFalse(accounts.set_two_person(self.conn, False, 'root')['enabled'])
+        self.assertEqual(lines(self.conn, 'setting_changed'), 1)
+
+    def test_set_display_name_and_its_line_are_one_write(self):
+        with failing_append(), self.assertRaises(sqlite3.OperationalError):
+            accounts.set_display_name(self.conn, self.admin, self.bob['id'], 'Bobby')
+        self.assertEqual(accounts.get_user(self.conn, self.bob['id'])['display_name'], 'bob')
+        self.assertEqual(lines(self.conn, 'display_name_changed'), 0)
+
+    def test_set_display_name_normal_path_writes_both(self):
+        self.assertEqual(accounts.set_display_name(self.conn, self.admin, self.bob['id'], 'Bobby')['display_name'], 'Bobby')
+        self.assertEqual(lines(self.conn, 'display_name_changed'), 1)
+
     def test_a_sign_in_whose_line_cannot_be_written_leaves_no_trace_of_the_sign_in(self):
         with failing_append('login'), self.assertRaises(sqlite3.OperationalError):
             self.sign_in('bob')
