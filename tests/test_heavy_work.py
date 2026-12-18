@@ -442,7 +442,11 @@ class BusyReads(BoardCase):
             gate.leave()
             status, body = bob.post('/api/workspace/explore/table', {'query': {'type': 'order', 'view': '有效订单'}, 'page': 1})
             self.assertEqual(status, 200, body)
-            self.assertEqual(gate.running(), 0)   # given back when the request ended
+            # given back when the request ended: the server's thread leaves the gate just after it wrote the reply, so the client can read the reply first
+            deadline = time.monotonic() + 2.0
+            while gate.running() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(gate.running(), 0)
 
 
 def load_tests(loader, standard, pattern):   # BusyService and OneReadPerAnswer borrow QuestionTests' world, not its tests
