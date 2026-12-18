@@ -38,7 +38,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import __version__, log_chain
+from ontology_poc_generator import __version__, log_chain, model_ledger
 from ontology_poc_generator.lang import tr, use, _LANG
 
 ACTOR = 'OntoPoc'   # as the log's own other lines (log_chain.seal_old_lines); never 'system', a name the accounts reserve for watches and expiry
@@ -78,7 +78,7 @@ def _legacy(conn) -> None:
     workspace_store.legacy_open(conn)
 
 
-STEPS = [(1, 'legacy_open', _legacy)]   # (number, name, fn(conn)); append only (rule 1)
+STEPS = [(1, 'legacy_open', _legacy), (2, 'model_ledger', model_ledger.step_two)]   # (number, name, fn(conn)); append only (rule 1)
 
 
 def current() -> int:

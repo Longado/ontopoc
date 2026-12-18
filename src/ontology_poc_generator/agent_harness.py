@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import heavy_work, model_text
+from ontology_poc_generator import heavy_work, model_ledger, model_text
 from ontology_poc_generator.recognition import RecognitionError
 
 AGENTS = {
@@ -47,6 +47,7 @@ class Judgement:
     finish_reason: str | None = None   # why the provider stopped ("length": at the output limit), when the gateway said
     usage: dict | None = None          # the provider's token counts, when the gateway said
     settings: dict | None = None       # the call's own max_tokens and reasoning: as the gateway says it sent them, else as asked
+    status: int | None = None          # the HTTP status a refusal to call (nobody known to ask, the record not writable) goes out under: 503; None for a call that was made
 
     @property
     def account_empty(self) -> bool:
@@ -73,11 +74,14 @@ def calls_here() -> int:
 
 
 def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, request: dict, timeout_seconds: float | None = None,
-              max_tokens: int | None = None, reasoning: dict | None = None, images: list[dict] | None = None) -> Judgement:
+              max_tokens: int | None = None, reasoning: dict | None = None, images: list[dict] | None = None, sent: model_ledger.Sent | None = None) -> Judgement:
     """One judgement. `timeout_seconds`: this call's own limit on the model's answer, when it should not be the gateway's; `max_tokens`: this call's own
     limit on the reply's length, thinking included; `reasoning`: a cap on the thinking (the gateway sends it where it knows how); `images`: figures
     ([{id, mime, data}]) for a gateway that reads_images, never another. Each passed only when given; the log line and the judgement keep the settings
-    the call went out with (of the images, their count)."""
+    the call went out with (of the images, their count).
+    `sent` (model_ledger.Sent): which column names and what kind of content this call's request holds, as the site says; the record of the call is made from the request as
+    built as well, so a name the site did not declare is recorded too. A gateway that records (the service's) is asked first (`reserve`): when nobody is known to be asking, or
+    the record cannot be written, the model is not called and the judgement is a failed request (`status` 503, never counted as a call of this thread)."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
     if images and not reads_images(gateway, agent):
@@ -85,12 +89,24 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     asked = {k: v for k, v in (('max_tokens', max_tokens), ('reasoning', reasoning), ('images', len(images or ()))) if v}
     limits = {**({'timeout_seconds': timeout_seconds} if timeout_seconds else {}), **{k: v for k, v in asked.items() if k != 'images'},
               **({'images': images} if images else {})}
+    user_prompt = json.dumps(request, ensure_ascii=False)
+    estimate = len(system_prompt) + len(user_prompt) + (max_tokens or 8192) + 3000 * len(images or ())   # one token to a character: an upper bound for either language
+    reserve = getattr(gateway, 'reserve', None)
+    ticket = reserve(estimate) if reserve else None
+    log = getattr(gateway, 'log_call', None)
+    if ticket is not None and ticket.refusal is not None:   # nothing goes out; the refusal is a row of its own where one can be written
+        judgement = Judgement(None, None, 'request', ticket.refusal.message, status=ticket.refusal.status)
+        if log and ticket.refusal.outcome:
+            log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label, 'prompt_version': prompt_version, 'model': None,
+                 'ms': int((time.monotonic() - started) * 1000), 'outcome': ticket.refusal.outcome, 'error': '',
+                 'ledger': {'ticket': ticket, 'sent': None, 'kinds': [], 'error_code': ticket.refusal.code}})
+        return judgement
     _ASKED.n = calls_here() + 1
     heavy_work.before_model()   # a slot a read of this request took is not held while the model answers
     _ASKED.agent = agent   # the gateway uses the model an admin chose for this place (model_choice)
     try:
         try:
-            completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=json.dumps(request, ensure_ascii=False), **limits)
+            completion = gateway.complete_json(system_prompt=system_prompt, user_prompt=user_prompt, **limits)
         finally:
             _ASKED.agent = None
     except RecognitionError as exc:
@@ -109,12 +125,15 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
             judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
         if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
-    log = getattr(gateway, 'log_call', None)
     if log:
-        log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,
-             'prompt_version': prompt_version, 'model': judgement.model, 'ms': int((time.monotonic() - started) * 1000),
-             'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
-             **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}})
+        record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,
+                  'prompt_version': prompt_version, 'model': judgement.model, 'ms': int((time.monotonic() - started) * 1000),
+                  'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
+                  **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}}
+        if ticket is not None:   # the record of the call: its code, never the provider's words, and the columns the built request holds
+            sent_json, kinds = model_ledger.canonical((sent or model_ledger.NONE).plus('images') if images else sent, model_ledger.names_in(request))   # figures go as images, beside the request
+            record['ledger'] = {'ticket': ticket, 'sent': sent_json, 'kinds': kinds, 'error_code': model_ledger.error_code(judgement.failure, judgement.message)}
+        log(record)
     return judgement   # the log line never holds the body itself
 
 
@@ -179,12 +198,14 @@ def tokens_of(usage) -> tuple[int | None, int | None]:
 
 
 class LoggedGateway:
-    """The service's gateway: the same calls, each one appended as a line to a local file: when, which agent, prompt version, model, time, outcome, the
-    provider's token counts and the cost estimate at the operator's prices (EIP_MODEL_PRICE_IN/OUT per million tokens; null when none were given). A line
-    holds no prompt, reply, user text or key. The file is cut back to its newest KEEP_LINES lines now and then."""
+    """The service's gateway: the same calls, each one recorded: when, which agent, prompt version, model, time, outcome, the provider's token counts and the cost
+    estimate at the operator's prices (EIP_MODEL_PRICE_IN/OUT per million tokens; null when none were given), appended as a line to a local file that is cut back to its newest
+    KEEP_LINES lines now and then. With a `ledger` (the service's) each call is also a row in the workspace file with who asked and which columns went out (model_ledger), the door
+    asks `reserve` first, and the Model page reads the rows. A record holds no prompt, reply, user text or key."""
 
-    def __init__(self, gateway, path: Path, price_in: float | None = None, price_out: float | None = None, keep: int = KEEP_LINES):
+    def __init__(self, gateway, path: Path, price_in: float | None = None, price_out: float | None = None, keep: int = KEEP_LINES, ledger: model_ledger.Ledger | None = None):
         self._gateway, self._path, self._lock = gateway, path, threading.Lock()
+        self.ledger = ledger   # the record in the workspace file (model_ledger); with it every call is also a row of the workspace file, and the Model page reads the rows
         self.price_in, self.price_out, self._keep = price_in, price_out, keep
         self.models: list[dict] = []   # the list an admin may choose from (model_choice.parse_models); empty: the one model
         self._choice: dict[str, str] = {}   # place -> the model chosen for it
@@ -252,12 +273,20 @@ class LoggedGateway:
             return None
         return round((tokens_in * price_in + tokens_out * price_out) / 1_000_000, 6)
 
+    def reserve(self, estimate: int):
+        """Before a call (agent_harness.ask_model): the actor and the record, or the reason the call is refused. None without a ledger."""
+        return None if self.ledger is None else self.ledger.reserve(estimate)
+
     def log_call(self, record: dict) -> None:
         tokens_in, tokens_out = tokens_of(record.get('usage'))
         if isinstance(record.get('model'), str):
             record = {**record, 'model': record['model'][:MODEL_NAME_MAX]}
-        record = {**record, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': self.cost(tokens_in, tokens_out, getattr(_ASKED, 'used', None))}
+        used = getattr(_ASKED, 'used', None)
         _ASKED.used = None
+        cost = self.cost(tokens_in, tokens_out, used)
+        if self.ledger is not None:
+            self._settle(record, tokens_in, tokens_out, cost, used)
+        record = {**{k: v for k, v in record.items() if k != 'ledger'}, 'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': cost}   # the call file's line is as it was: nothing of the record in it
         line = json.dumps(record, ensure_ascii=False) + '\n'
         with self._lock:   # three builds run side by side; their lines must not interleave
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -268,6 +297,21 @@ class LoggedGateway:
             self._lines += 1
             if self._lines > self._keep + max(1, self._keep // 10):
                 self._prune()
+
+    def _settle(self, record: dict, tokens_in, tokens_out, cost, used) -> None:
+        """The call as a row. A write that fails now (the call has gone out) is counted and said, and the answer stands."""
+        info = record.get('ledger') or {}
+        ticket = info.get('ticket')
+        try:
+            if ticket is None:   # a wrapper that did not ask first: who is known now, the columns are not
+                found, (job_kind, job_id) = model_ledger.who_is(self.ledger.sign_in), model_ledger.current_job()
+                ticket = model_ledger.Ticket(found, job_kind, job_id, 0)
+            price_in, price_out = self.prices_for(used)
+            self.ledger.settle(ticket, surface=record['agent'], outcome=record['outcome'], model=record.get('model'), prompt_version=record.get('prompt_version'), ms=record.get('ms'),
+                               tokens_in=tokens_in, tokens_out=tokens_out, cost=cost, price_in=price_in, price_out=price_out, error_code=info.get('error_code'),
+                               sent_json=info.get('sent'), kinds=info.get('kinds') or ())
+        except Exception as exc:
+            self.ledger.failed(exc)
 
     def _line_count(self) -> int:
         try:
@@ -287,7 +331,9 @@ class LoggedGateway:
             pass   # the next write tries again
 
     def records(self) -> list[dict]:
-        """Every line kept, oldest first; a line that does not read is left out."""
+        """Every call kept, oldest first (the newest KEEP_LINES from the record's table when there is one); a line of the file that does not read is left out."""
+        if self.ledger is not None:
+            return self.ledger.records(self._keep)
         with self._lock:
             try:
                 text = self._path.read_text(encoding='utf-8')
