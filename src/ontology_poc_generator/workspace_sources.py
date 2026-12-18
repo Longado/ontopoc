@@ -28,7 +28,7 @@ from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import recheck_after_write
 from ontology_poc_generator.source_connect import (
     DEFAULT_PORTS, generic_failure, KINDS, TLS_MODES, SourceError, check_ca, connect, describe, screen_host)
-from ontology_poc_generator import heavy_work, import_limits, import_staging, rights, source_connect, source_rest
+from ontology_poc_generator import heavy_work, import_limits, import_staging, log_chain, rights, source_connect, source_rest
 from ontology_poc_generator.source_vault import seal, unseal
 from ontology_poc_generator.type_access import dataset_hidden
 from ontology_poc_generator.workspace_store import (
@@ -243,12 +243,14 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
     if _name_taken(conn, name):
         raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"'))
     stamp, signer = now_text(), str(who or '').strip() or tr('未署名', 'unsigned')
-    try:
-        conn.execute('INSERT INTO data_source(name, kind, host, port, database, username, secret, tls, ca_pem, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                     (name, kind, fields['host'], fields['port'], fields['database'], fields['username'], seal(_directory(conn), password), tls, ca, signer, stamp, stamp))
-    except sqlite3.IntegrityError:   # another request made the same name between the check and the write
-        raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"')) from None
-    log_write(conn, signer, f'source:{name}', 'created', {'kind': kind, 'host': fields['host'], 'port': fields['port'], 'database': fields['database'], 'tls': tls, 'custom_ca': bool(ca)})
+    sealed = seal(_directory(conn), password)   # (it may make the key file beside the workspace) before the write lock is taken
+    with log_chain.atomic(conn):   # the source with its sealed password and its line: both or neither
+        try:
+            conn.execute('INSERT INTO data_source(name, kind, host, port, database, username, secret, tls, ca_pem, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                         (name, kind, fields['host'], fields['port'], fields['database'], fields['username'], sealed, tls, ca, signer, stamp, stamp))
+        except sqlite3.IntegrityError:   # another request made the same name between the check and the write
+            raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"')) from None
+        log_write(conn, signer, f'source:{name}', 'created', {'kind': kind, 'host': fields['host'], 'port': fields['port'], 'database': fields['database'], 'tls': tls, 'custom_ca': bool(ca)})
     return public_source(conn, _row(conn, name), None)
 
 
@@ -272,13 +274,15 @@ def _create_rest(conn, name: str, payload: dict, who: str | None) -> dict:
     if _name_taken(conn, name):
         raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"'))
     stamp, signer = now_text(), str(who or '').strip() or tr('未署名', 'unsigned')
-    try:
-        conn.execute('INSERT INTO data_source(name, kind, host, port, database, username, secret, tls, ca_pem, created_by, created_at, updated_at, rest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                     (name, 'rest', host, port, '', '', seal(_directory(conn), secret), 'required' if scheme == 'https' else 'none', None, signer, stamp, stamp,
-                      json.dumps(config, ensure_ascii=False)))
-    except sqlite3.IntegrityError:
-        raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"')) from None
-    log_write(conn, signer, f'source:{name}', 'created', {'kind': 'rest', 'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode']})
+    sealed = seal(_directory(conn), secret)   # before the write lock is taken
+    with log_chain.atomic(conn):   # the source with its sealed token and its line: both or neither
+        try:
+            conn.execute('INSERT INTO data_source(name, kind, host, port, database, username, secret, tls, ca_pem, created_by, created_at, updated_at, rest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                         (name, 'rest', host, port, '', '', sealed, 'required' if scheme == 'https' else 'none', None, signer, stamp, stamp,
+                          json.dumps(config, ensure_ascii=False)))
+        except sqlite3.IntegrityError:
+            raise ValueError(tr(f'已经有叫“{name}”的数据源', f'There is already a source named "{name}"')) from None
+        log_write(conn, signer, f'source:{name}', 'created', {'kind': 'rest', 'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode']})
     return public_source(conn, _row(conn, name), None)
 
 
@@ -301,9 +305,10 @@ def _update_rest(conn, row: dict, payload: dict, who: str | None) -> dict:
     else:
         sealed = row['secret']
     signer = str(who or '').strip() or tr('未署名', 'unsigned')
-    conn.execute("UPDATE data_source SET host = ?, port = ?, secret = ?, tls = ?, rest_json = ?, status = 'untested', status_at = NULL, status_note = NULL, updated_at = ? WHERE id = ?",
-                 (host, port, sealed, 'required' if scheme == 'https' else 'none', json.dumps(config, ensure_ascii=False), now_text(), row['id']))
-    log_write(conn, signer, f'source:{row["name"]}', 'updated', {'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode'], 'secret_changed': bool(secret)})
+    with log_chain.atomic(conn):   # the change and its line: both or neither
+        conn.execute("UPDATE data_source SET host = ?, port = ?, secret = ?, tls = ?, rest_json = ?, status = 'untested', status_at = NULL, status_note = NULL, updated_at = ? WHERE id = ?",
+                     (host, port, sealed, 'required' if scheme == 'https' else 'none', json.dumps(config, ensure_ascii=False), now_text(), row['id']))
+        log_write(conn, signer, f'source:{row["name"]}', 'updated', {'url': config['url'], 'auth': config['auth'], 'paging': config['paging']['mode'], 'secret_changed': bool(secret)})
     return public_source(conn, _row(conn, row['name']), None)
 
 
@@ -328,10 +333,11 @@ def update_source(conn, payload: dict, who: str | None) -> dict:
     ca = _ca(payload, tls, row.get('ca_pem'))
     secret = seal(_directory(conn), password) if password else row['secret']
     signer = str(who or '').strip() or tr('未署名', 'unsigned')
-    conn.execute("UPDATE data_source SET host = ?, port = ?, database = ?, username = ?, secret = ?, tls = ?, ca_pem = ?, status = 'untested', status_at = NULL, status_note = NULL, "
-                 'can_write = NULL, write_note = NULL, updated_at = ? WHERE id = ?', (fields['host'], fields['port'], fields['database'], fields['username'], secret, tls, ca, now_text(), row['id']))
-    _table_cache.pop(row['name'], None)
-    log_write(conn, signer, f'source:{row["name"]}', 'updated', {'host': fields['host'], 'port': fields['port'], 'database': fields['database'], 'tls': tls, 'custom_ca': bool(ca), 'password_changed': bool(password)})
+    with log_chain.atomic(conn):   # the change and its line: both or neither
+        conn.execute("UPDATE data_source SET host = ?, port = ?, database = ?, username = ?, secret = ?, tls = ?, ca_pem = ?, status = 'untested', status_at = NULL, status_note = NULL, "
+                     'can_write = NULL, write_note = NULL, updated_at = ? WHERE id = ?', (fields['host'], fields['port'], fields['database'], fields['username'], secret, tls, ca, now_text(), row['id']))
+        log_write(conn, signer, f'source:{row["name"]}', 'updated', {'host': fields['host'], 'port': fields['port'], 'database': fields['database'], 'tls': tls, 'custom_ca': bool(ca), 'password_changed': bool(password)})
+    _table_cache.pop(row['name'], None)   # after the commit: a cache is not part of the write
     return public_source(conn, _row(conn, row['name']), None)
 
 
@@ -340,19 +346,14 @@ def delete_source(conn, name: str, who: str | None) -> dict:
     finishes in between cannot leave a dataset pointing at a source that is gone. Returns {'name', 'schedules'}."""
     row = _row(conn, name)   # KeyError: no such source
     signer = str(who or '').strip() or tr('未署名', 'unsigned')
-    conn.execute('BEGIN IMMEDIATE')
-    try:
+    with log_chain.atomic(conn):   # the check, the delete and its line: all or none
         bound = [d for (d,) in conn.execute('SELECT dataset FROM source_table WHERE source_id = ? ORDER BY dataset', (row['id'],))]
         if bound:
             raise ValueError(tr(f'有 {len(bound)} 个数据集来自“{row["name"]}”：' + tr('、', ', ').join(f'「{d}」' for d in bound) + '。先删掉它们，再删数据源', f'{len(bound)} datasets come from "{row["name"]}": ' + ', '.join(f'"{d}"' for d in bound) + '. Delete them first, then delete the source'))
         gone = conn.execute("DELETE FROM schedule WHERE kind = 'source' AND target = ?", (row['name'],)).rowcount
         conn.execute('DELETE FROM data_source WHERE id = ?', (row['id'],))
-        conn.execute('COMMIT')
-    except BaseException:
-        conn.execute('ROLLBACK')
-        raise
-    _table_cache.pop(row['name'], None)
-    log_write(conn, signer, f'source:{row["name"]}', 'deleted', {'schedules': gone})
+        log_write(conn, signer, f'source:{row["name"]}', 'deleted', {'schedules': gone})
+    _table_cache.pop(row['name'], None)   # after the commit
     return {'name': row['name'], 'schedules': gone}
 
 

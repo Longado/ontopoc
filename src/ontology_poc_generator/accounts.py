@@ -359,12 +359,14 @@ def create_user(conn, username, display_name, role, password, by: str, must_chan
         problem = password_problem(password, username)
         if problem:
             raise AccountError(problem)
-    try:
-        cursor = conn.execute('INSERT INTO user(username, display_name, role, password_hash, must_change, created_at, provider) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                              (username, display_name, role, hash_password(password) if provider == 'local' else None, int(must_change), _stamp(_now()), provider))
-    except sqlite3.IntegrityError:
-        raise AccountError(tr(f'已经有叫“{username}”的账号', f'There is already an account named "{username}"'), 409) from None
-    _log(conn, by, f'user:{cursor.lastrowid}', 'user_created', {'username': username, 'role': role})
+    hashed = hash_password(password) if provider == 'local' else None   # the slow part, before the write lock is taken
+    with log_chain.atomic(conn):   # the account and its line: both or neither
+        try:
+            cursor = conn.execute('INSERT INTO user(username, display_name, role, password_hash, must_change, created_at, provider) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                                  (username, display_name, role, hashed, int(must_change), _stamp(_now()), provider))
+        except sqlite3.IntegrityError:
+            raise AccountError(tr(f'已经有叫“{username}”的账号', f'There is already an account named "{username}"'), 409) from None
+        _log(conn, by, f'user:{cursor.lastrowid}', 'user_created', {'username': username, 'role': role})
     return get_user(conn, cursor.lastrowid)
 
 
@@ -390,10 +392,12 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
         raise
     if row and good and stored and not row[4]:
         limiter.refund(conn, name, client)
-        _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
-        conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
-        if needs_rehash(stored):
-            conn.execute('UPDATE user SET password_hash = ? WHERE id = ?', (hash_password(password), row[0]))
+        rehashed = hash_password(password) if needs_rehash(stored) else None   # the slow part, before the write lock is taken
+        with log_chain.atomic(conn):   # the sign-in line, the time and a stronger hash: all or none
+            _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
+            conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
+            if rehashed:
+                conn.execute('UPDATE user SET password_hash = ? WHERE id = ?', (rehashed, row[0]))
         return _public(row[:-1])
     if row and good and stored and row[4]:
         limiter.refund(conn, name, client)   # the password was right: not a failed try, and the person is told why they cannot come in
@@ -446,13 +450,14 @@ def set_role(conn, actor: dict, user_id, role) -> dict:
         raise AccountError(tr('不能改自己的角色，请另一位管理员来改', 'You cannot change your own role. Ask another admin'))
     if target['role'] == 'admin' and role != 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
         raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
-    conn.execute('UPDATE user SET role = ? WHERE id = ?', (role, target['id']))
-    if role != target['role'] and target.get('custom_role'):   # a custom role narrows the role it was made from: another role leaves it behind (rights.assign gives a new one after)
-        conn.execute('UPDATE user SET custom_role_id = NULL WHERE id = ?', (target['id'],))
-        _log(conn, actor['username'], f'user:{target["id"]}', 'custom_role_assigned', {'from': target['custom_role']['name'], 'to': None})
-    end_sessions(conn, target['id'])   # the person signs in again, and tokens are made again: nothing issued under the old role survives
-    revoke_tokens(conn, target['id'])
-    _log(conn, actor['username'], f'user:{target["id"]}', 'role_changed', {'from': target['role'], 'to': role})
+    with log_chain.atomic(conn):   # the role, what it ends and its lines: all or none
+        conn.execute('UPDATE user SET role = ? WHERE id = ?', (role, target['id']))
+        if role != target['role'] and target.get('custom_role'):   # a custom role narrows the role it was made from: another role leaves it behind (rights.assign gives a new one after)
+            conn.execute('UPDATE user SET custom_role_id = NULL WHERE id = ?', (target['id'],))
+            _log(conn, actor['username'], f'user:{target["id"]}', 'custom_role_assigned', {'from': target['custom_role']['name'], 'to': None})
+        end_sessions(conn, target['id'])   # the person signs in again, and tokens are made again: nothing issued under the old role survives
+        revoke_tokens(conn, target['id'])
+        _log(conn, actor['username'], f'user:{target["id"]}', 'role_changed', {'from': target['role'], 'to': role})
     return get_user(conn, target['id'])
 
 
@@ -472,11 +477,12 @@ def set_disabled(conn, actor: dict, user_id, disabled) -> dict:
         raise AccountError(tr('不能停用自己', 'You cannot disable yourself'))
     if disabled and target['role'] == 'admin' and not target['disabled'] and _active_admins(conn) <= 1:
         raise AccountError(tr('至少要留一位启用的管理员', 'At least one admin must stay enabled'))
-    conn.execute('UPDATE user SET disabled = ? WHERE id = ?', (int(disabled), target['id']))
-    if disabled:
-        end_sessions(conn, target['id'])
-        revoke_tokens(conn, target['id'])
-    _log(conn, actor['username'], f'user:{target["id"]}', 'user_disabled' if disabled else 'user_enabled')
+    with log_chain.atomic(conn):   # the flag, the sessions and tokens it ends and its line: all or none
+        conn.execute('UPDATE user SET disabled = ? WHERE id = ?', (int(disabled), target['id']))
+        if disabled:
+            end_sessions(conn, target['id'])
+            revoke_tokens(conn, target['id'])
+        _log(conn, actor['username'], f'user:{target["id"]}', 'user_disabled' if disabled else 'user_enabled')
     return get_user(conn, target['id'])
 
 
@@ -519,12 +525,14 @@ def reset_password(conn, actor_name: str, user_id: int, password, must_change: b
     problem = password_problem(password, target['username'])
     if problem:
         raise AccountError(problem)
-    conn.execute('UPDATE user SET password_hash = ?, must_change = ? WHERE id = ?', (hash_password(password), int(must_change), user_id))
-    end_sessions(conn, user_id)
-    revoke_tokens(conn, user_id)
-    LoginLimiter.forget(conn, fold(target['username']))   # a locked-out person who was given a new password is let in
-    LoginLimiter.forget(conn, f'pw:{user_id}')   # and may change it at once
-    _log(conn, actor_name, f'user:{user_id}', 'password_reset')
+    hashed = hash_password(password)   # the slow part, before the write lock is taken
+    with log_chain.atomic(conn):   # the new password, what it ends and its line: all or none
+        conn.execute('UPDATE user SET password_hash = ?, must_change = ? WHERE id = ?', (hashed, int(must_change), user_id))
+        end_sessions(conn, user_id)
+        revoke_tokens(conn, user_id)
+        LoginLimiter.forget(conn, fold(target['username']))   # a locked-out person who was given a new password is let in
+        LoginLimiter.forget(conn, f'pw:{user_id}')   # and may change it at once
+        _log(conn, actor_name, f'user:{user_id}', 'password_reset')
     return get_user(conn, user_id)
 
 
@@ -657,9 +665,10 @@ def create_token(conn, user: dict, label, now: datetime | None = None, by: dict 
     if working >= MAX_TOKENS:
         raise AccountError(tr(f'这个账号已经有 {MAX_TOKENS} 个在用的令牌：先撤销一个不用的', f'This account already has {MAX_TOKENS} working tokens: revoke one that is not used first'), 409)
     expires = None if days is None else _stamp(made + timedelta(days=days))
-    cursor = conn.execute('INSERT INTO api_token(token_hash, user_id, label, created_at, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-                          (_digest(token), user['id'], label, _stamp(made), scope, expires))
-    _log(conn, (by or user)['username'], f'user:{user["id"]}', 'token_created', {'label': label, 'scope': scope, 'expires_at': expires, **({'for': user['username']} if by else {})})
+    with log_chain.atomic(conn):   # the token and its line: both or neither
+        cursor = conn.execute('INSERT INTO api_token(token_hash, user_id, label, created_at, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+                              (_digest(token), user['id'], label, _stamp(made), scope, expires))
+        _log(conn, (by or user)['username'], f'user:{user["id"]}', 'token_created', {'label': label, 'scope': scope, 'expires_at': expires, **({'for': user['username']} if by else {})})
     return {'id': cursor.lastrowid, 'label': label, 'scope': scope, 'expires_at': expires}, token
 
 
@@ -687,10 +696,11 @@ def list_all_tokens(conn) -> list[dict]:
 
 
 def revoke_any_token(conn, admin: dict, token_id) -> None:
-    done = conn.execute('UPDATE api_token SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', (_stamp(_now()), token_id))
-    if not done.rowcount:
-        raise AccountError(tr('没有这个令牌', 'There is no such token'), 404)
-    _log(conn, admin['username'], f'token:{token_id}', 'token_revoked')
+    with log_chain.atomic(conn):   # the revocation and its line: both or neither
+        done = conn.execute('UPDATE api_token SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', (_stamp(_now()), token_id))
+        if not done.rowcount:
+            raise AccountError(tr('没有这个令牌', 'There is no such token'), 404)
+        _log(conn, admin['username'], f'token:{token_id}', 'token_revoked')
 
 
 def token_user(conn, token: str | None, now: datetime | None = None) -> dict | None:
