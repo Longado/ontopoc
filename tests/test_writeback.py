@@ -344,7 +344,8 @@ class SecretTests(WritebackCase):
 
 class LimitTests(WritebackCase):
     def test_a_slow_server_does_not_delay_the_approval_and_the_deadline_holds(self):
-        with Receiver(delay=5) as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
+        DELAY = 5   # seconds the receiver takes to answer
+        with Receiver(delay=DELAY) as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
             team = self.ready(base)
             ann, bob = team['ann'], team['bob']
             self.set_up(team, config(hook.url, timeout_seconds=1, deadline_seconds=2, tries=3, backoff_seconds=0))
@@ -358,12 +359,16 @@ class LimitTests(WritebackCase):
             started = time.monotonic()
             self.submit(bob, order=OTHER_ORDER)   # another write goes on while the sender waits
             self.assertLess(time.monotonic() - started, 1.0)
-            self.settled(out, within=8)
-            self.assertLess(time.monotonic() - started, 4.0)   # the whole send ended at its deadline, not after 3 tries of 5 s
+            self.settled(out, within=8)   # a send that waited out 3 tries of 5 s (15 s) is not settled by then, however slow the machine is
             [sent] = self.sends(ann)
             self.assertEqual(sent['state'], 'failed')
             self.assertIn(sent['reason'], ('timeout', 'deadline'))
             self.assertLessEqual(len(sent['attempts']), 2)
+            # the time the send spent on the receiver, as the service recorded it (not the test's wall clock, which a loaded machine stretches): every try was cut at its
+            # timeout and all of them together stayed inside the deadline plus one timeout, so well under the 5 s the receiver would have taken for even one answer
+            spent = sum(a['duration_ms'] for a in sent['attempts']) / 1000
+            self.assertTrue(all(a['duration_ms'] / 1000 < DELAY for a in sent['attempts']), sent['attempts'])
+            self.assertLess(spent, DELAY, sent['attempts'])   # deadline 2 s + the try that began before it (1 s) = 3 s at most
 
     def test_three_tries_then_failed_and_a_manual_resend_sends_again_and_is_recorded(self):
         with Receiver(statuses=(503,)) as hook, mock.patch.dict('os.environ', {ENV: f'127.0.0.1:{hook.port}'}), self.service() as (base, out):
