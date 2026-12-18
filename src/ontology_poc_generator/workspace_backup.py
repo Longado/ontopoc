@@ -8,7 +8,7 @@ names are left out; any other name in the data folder is left out with a warning
 The checks (the security review's S1 to S9, tests/test_workspace_backup.py): a file from a backup is never trusted (its sqlite_master and every known table's shape
 are compared with what this build makes, then it is opened with trusted_schema OFF); nothing runs as root; the backup root is opened once by descriptor; names are
 never taken from the manifest; retention (--keep N, N >= 1) removes only our own folders, never the new one, never after a failure.
-Exit codes: 0 done, 1 a check failed, 2 usage or a path that is not there, 3 the file is newer than this build."""
+Exit codes: 0 done, 1 a check failed, 2 usage or a path that is not there, 3 the file is newer than this build, 4 a link where a folder was named."""
 from __future__ import annotations
 
 import argparse
@@ -27,7 +27,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ontology_poc_generator import __version__, audit_log, lang, log_chain, schema_version, source_vault
+from ontology_poc_generator import __version__, audit_log, lang, log_chain, schema_version, source_vault, sql_shape
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.schema_version import SchemaError, SchemaTooNew
 
@@ -137,11 +137,11 @@ def _trigger_sql(table: str, kind: str) -> str:
 
 @functools.lru_cache(maxsize=1)
 def _fresh() -> dict:
-    """What this build makes in a new workspace: {(type, name): sql}."""
+    """What this build makes in a new workspace: {(type, name): its text as SQLite stores it}."""
     from ontology_poc_generator.workspace_store import open_workspace
     conn = open_workspace(':memory:')
     try:
-        return {(t, n): _flat(s) for t, n, s in conn.execute('SELECT type, name, sql FROM sqlite_master')}
+        return {(t, n): s or '' for t, n, s in conn.execute('SELECT type, name, sql FROM sqlite_master')}
     finally:
         conn.close()
 
@@ -156,44 +156,35 @@ def known_objects() -> dict:
     return out
 
 
-_HEADER = re.compile(r'^CREATE\s+TABLE\s+(?:IF NOT EXISTS\s+)?(?:\w+|\'[^\']*\'|"(?:[^"]|"")*")\s*(?=\()', re.I)
-_LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
-_REFERENCES = re.compile(r'REFERENCES\s+\w+\s*\(', re.I)
-_CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
-_PLAIN_DEFAULT = re.compile(r"^(?:NULL|-?\d+(?:\.\d+)?|'(?:[^']|'')*'|CURRENT_(?:TIME|DATE|TIMESTAMP))$", re.I)
-_KEYWORDS = {'in', 'unique', 'key', 'check', 'default', 'as', 'on', 'not', 'null', 'primary', 'foreign', 'constraint', 'and', 'or', 'references'}
-
-
-def _calls(sql: str) -> set:
-    """The names that are followed by a bracket in a table's text, with its header, REFERENCES x( and quoted text taken out: keywords and any function it calls."""
-    sql = _REFERENCES.sub('REFERENCES ', _HEADER.sub('', sql, count=1))
-    return {n.lower() for n in _CALL.findall(_LITERAL.sub("''", sql))}
-
-
 @functools.lru_cache(maxsize=1)
-def _reference() -> tuple[dict, set]:
-    """({table: {column: (type, default)}} of a new file, the calls its text makes): what a known table is compared with."""
-    from ontology_poc_generator.workspace_store import open_workspace
-    conn = open_workspace(':memory:')
+def _reference() -> tuple[dict, dict]:
+    """({table: its parsed text} in a new file, {(table, column): (type, default)} for each column an upgrade adds to an older file): what a known table is compared with."""
+    from ontology_poc_generator.workspace_store import added_columns
+    tables = {name: sql_shape.parse_table(sql) for (kind, name), sql in _fresh().items() if kind == 'table' and not name.startswith('sqlite_')}
+    return tables, {key: sql_shape.column_form(declared) for key, declared in added_columns().items()}
+
+
+def table_ok(name: str, sql: str, kind: str | None = None) -> bool:
+    """Whether a table's text is one this build could have made: it reads under sql_shape's grammar (no call, no generated column, no CHECK but column IN (literals)),
+    and, kind 'fresh' (a table of a new file), every column is one the new file has or an upgrade adds, with that column's type and default; 'first_use' (made on first
+    use) any plain column; 'data' (a dataset's rows) plain columns of a type and nothing else. A column an older file lacks is fine."""
+    tables, altered = _reference()
+    kind = kind or ('fresh' if name in tables else 'first_use')
     try:
-        columns = {t: {r[1]: (r[2].upper(), r[4]) for r in conn.execute(f'PRAGMA table_xinfo("{t}")')} for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
-        calls = set().union(*(_calls(_flat(sql)) for t, n, sql in conn.execute('SELECT type, name, sql FROM sqlite_master').fetchall() if t == 'table' and sql))
-    finally:
-        conn.close()
-    return columns, calls | _KEYWORDS
-
-
-def _table_ok(conn, name: str, sql: str, kind: str) -> bool:
-    """A table the build knows by name is also compared by shape: no hidden or generated column, only plain literal defaults, no function in its text that the
-    build's own tables do not use, and (a table of a new file) the same type and default for every column it has; columns an older file lacks are fine. kind: 'fresh',
-    'first_use' (made on first use: the rules, not the columns) or 'data' (a dataset's rows: no default at all)."""
-    columns, allowed = _reference()
-    if not _calls(sql) <= allowed:
+        table = sql_shape.parse_table(sql)
+    except sql_shape.Refused:
         return False
-    for _, column, declared, _, default, _, hidden in conn.execute(f'PRAGMA table_xinfo("{name}")').fetchall():
-        if hidden or (default is not None and (kind == 'data' or not _PLAIN_DEFAULT.match(str(default)))):
-            return False
-        if kind == 'fresh' and columns.get(name, {}).get(column) != (declared.upper(), default):
+    if any(column not in table.columns for column, _ in table.checks):
+        return False
+    if kind == 'data':
+        return not (table.checks or table.constraints) and all(c.default is None and c.collate is None and not c.constraints for c in table.columns.values())
+    for column, col in table.columns.items():
+        if kind == 'first_use':
+            if col.collate not in (None, 'binary', 'nocase', 'rtrim'):
+                return False
+            continue
+        ref = tables[name].columns.get(column)
+        if ref is None or (col.type, col.default) not in ((ref.type, ref.default), altered.get((name, column))) or col.collate not in (None, ref.collate):
             return False
     return True
 
@@ -209,25 +200,25 @@ def schema_problems(conn) -> tuple[dict, list[str]]:
     bad: dict = {}
     run_views = []
     for kind, name, table, sql in conn.execute('SELECT type, name, tbl_name, sql FROM sqlite_master').fetchall():
-        sql = _flat(sql)
+        raw, sql = sql or '', _flat(re.sub(r'--[^\n]*', '', sql or ''))
         ok = True
         if name.startswith('sqlite_'):
             ok = kind in ('table', 'index')
         elif kind == 'trigger':
-            ok = (kind, name) in fresh and fresh[(kind, name)] == sql or wanted_triggers.get(name) == sql
+            ok = (kind, name) in fresh and _flat(fresh[(kind, name)]) == sql or wanted_triggers.get(name) == sql
         elif kind == 'view':
             if RUN_VIEW.search(name):
                 run_views.append(name)
             else:
                 ok = False
         elif kind == 'index':
-            ok = name in known['index'] and (PLAIN_INDEX.match(sql) is not None or fresh.get((kind, name)) == sql)
+            ok = name in known['index'] and (PLAIN_INDEX.match(sql) is not None or _flat(fresh.get((kind, name))) == sql)
         elif kind == 'table':
-            if 'VIRTUAL' in sql.upper():
+            if re.match(r'CREATE VIRTUAL TABLE', sql, re.I):
                 ok = name in FTS and 'USING fts5' in sql
             else:
                 data = DATASET_TABLE.match(name) is not None or name in datasets
-                ok = (name in known['table'] or data) and _table_ok(conn, name, sql, 'fresh' if ('table', name) in fresh else 'data' if data else 'first_use')
+                ok = (name in known['table'] or data) and table_ok(name, raw, 'fresh' if ('table', name) in fresh else 'data' if data else 'first_use')
         else:
             ok = False
         if not ok:
@@ -252,14 +243,25 @@ def _open_dir(path_or_name, dir_fd=None) -> int:
     return os.open(path_or_name, _dir_flags(), dir_fd=dir_fd)
 
 
+class LinkRefused(BackupError):
+    code = 4
+
+
 def _open_user_dir(path, dir_fd=None) -> int:
-    """A folder the user named, opened O_NOFOLLOW: a missing path or one that is not a folder is a usage error (exit 2), a link a refusal; never a traceback."""
+    """A folder the user named, opened O_NOFOLLOW. Looked at with lstat first (on macOS a link under O_NOFOLLOW | O_DIRECTORY reports ENOTDIR, not ELOOP): a missing
+    path or one that is not a folder is a usage error (exit 2), a link a refusal of its own (exit 4); never a traceback."""
+    try:
+        mode = os.lstat(path, dir_fd=dir_fd).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        raise _err('指定的备份或文件夹不存在。', 'The backup or folder you named does not exist.', UsageError) from None
+    if stat.S_ISLNK(mode):
+        raise _err('指定的备份或文件夹是一个链接，不会跟随它。请给出真实的路径。', 'The backup or folder you named is a link, and links are not followed. Give the real path.', LinkRefused)
+    if not stat.S_ISDIR(mode):
+        raise _err('指定的路径不是文件夹。', 'The path you named is not a folder.', UsageError)
     try:
         return _open_dir(path, dir_fd)
-    except (FileNotFoundError, NotADirectoryError):
-        raise _err('指定的备份或文件夹不存在，或不是文件夹。', 'The backup or folder you named does not exist or is not a folder.', UsageError) from None
     except OSError as exc:
-        raise _err(f'打不开指定的文件夹（{errno.errorcode.get(exc.errno, exc.errno)}），链接不会被跟随。', f'The folder you named cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)}); links are not followed.') from None
+        raise _err(f'打不开指定的文件夹（{errno.errorcode.get(exc.errno, exc.errno)}）。', f'The folder you named cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)}).') from None
 
 
 def _identity(info) -> tuple:
@@ -895,7 +897,11 @@ def _retention(root_fd: int, keep: int, new_name: str, warnings: list) -> list[s
             warnings.append(tr('备份文件夹里有一个名字像备份但不是我们的备份（链接、别人的或没有清单），没有删除它。', 'The backup folder holds a name that looks like a backup but is not one of ours (a link, someone else\'s, or no manifest); it was not removed.'))
             continue
         _remove_tree(root_fd, name)
-        removed.append(name)
+        try:
+            os.lstat(name, dir_fd=root_fd)   # swapped for a link (or otherwise not removable) after the check: it is still there, and is said so
+            warnings.append(tr('有一份旧备份在检查之后被换掉或删不掉，没有删除它。', 'An old backup was swapped or could not be removed after it was checked; it was not removed.'))
+        except FileNotFoundError:
+            removed.append(name)
     return removed
 
 

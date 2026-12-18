@@ -291,6 +291,6 @@ def parse_table(sql: str) -> Table:
 
 
 def column_form(declared: str) -> tuple:
-    """(type, default) of a column as an ALTER TABLE ... ADD COLUMN declares it, read by the same grammar: column_form('INTEGER NOT NULL DEFAULT 1')."""
+    """(type, default) of a column as the statement that adds a column to an older file declares it, read by the same grammar: column_form('INTEGER NOT NULL DEFAULT 1')."""
     col = parse_table(f'CREATE TABLE t (c {declared})').columns['c']
     return col.type, col.default

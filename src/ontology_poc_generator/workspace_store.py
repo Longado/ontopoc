@@ -238,24 +238,44 @@ def open_workspace_readonly(path) -> sqlite3.Connection:
     return conn
 
 
-def legacy_open(conn) -> None:
-    """Step 1 of schema_version: what opening a workspace did before it had a version, unchanged. Every part is safe to repeat and looks again under the write lock."""
-    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
-    for table, column in (('dataset', 'dropped_json'), ('dataset', 'who'), ('dataset', 'mode'), ('dataset', 'changes_json'), ('check_result', 'dataset_id'), ('check_result', 'null_key_rows'),
+LEGACY_COLUMNS = (('dataset', 'dropped_json'), ('dataset', 'who'), ('dataset', 'mode'), ('dataset', 'changes_json'), ('check_result', 'dataset_id'), ('check_result', 'null_key_rows'),
                           ('element_state', 'content_json'), ('element_state', 'anchors_json'), ('element_state', 'proposed_by'), ('element_state', 'reason'),
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
                           ('element_state', 'cause'), ('element_state', 'via'), ('confirmation', 'snapshot_json'), ('llm_review', 'distinct_rows'), ('llm_review', 'detail_json'),
                           ('api_token', 'scope'), ('api_token', 'expires_at'), ('action_record', 'undo_of'), ('action_record', 'op'), ('action_record', 'steps_json'), ('action_record', 'batch_id'),
                           ('data_source', 'tls'), ('data_source', 'ca_pem'), ('data_source', 'rest_json'), ('refresh_run', 'error_public'), ('schedule', 'created_by_user_id'), ('user', 'attrs_json'), ('row_rule', 'user_attr'),
-                          ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin')):
+                          ('needed_question', 'expect_blocker'), ('needed_run', 'owner'), ('element_state', 'changed_json'), ('needed_question', 'changed_json'), ('column_fan', 'origin'))   # added by ALTER to a file made before them (legacy_open)
+ONCE_COLUMNS = (('notice', 'run_id', 'INTEGER'),   # the notify_run a notice was told by: two runs of one record (received, approved) are read apart
+                ('user', 'custom_role_id', 'INTEGER'))   # a custom role (rights) narrowing the person's role, which user.role keeps
+EXPECT_VERSION = 'INTEGER NOT NULL DEFAULT 1'   # needed_question.expect_version: counts each new expectation and each confirmation of one: a result belongs to one
+
+
+def _legacy_declared(column: str) -> str:
+    return 'INTEGER' if column in ('dataset_id', 'null_key_rows', 'distinct_rows', 'undo_of', 'batch_id') or column.endswith('user_id') else 'TEXT'
+
+
+def added_columns() -> dict:
+    """{(table, column): declared} of every column legacy_open adds to a file made before it, as it declares it (one source: workspace_backup compares a restored file's
+    columns with it, because an added column does not carry the default or the NOT NULL a new file's CREATE gives it)."""
+    out = {(t, c): _legacy_declared(c) for t, c in LEGACY_COLUMNS}
+    out.update({(t, c): d for t, c, d in ONCE_COLUMNS})
+    out[('needed_question', 'expect_version')] = EXPECT_VERSION
+    out.update({('log', c): d for c, d in log_chain.COLUMNS})
+    return out
+
+
+def legacy_open(conn) -> None:
+    """Step 1 of schema_version: what opening a workspace did before it had a version, unchanged. Every part is safe to repeat and looks again under the write lock."""
+    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
+    for table, column in LEGACY_COLUMNS:
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
-            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {"INTEGER" if column in ("dataset_id", "null_key_rows", "distinct_rows", "undo_of", "batch_id") or column.endswith("user_id") else "TEXT"}')
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {_legacy_declared(column)}')
     conn.execute('CREATE INDEX IF NOT EXISTS action_record_batch ON action_record(batch_id)')   # a batch's children (action_batches), once the column is there
-    _add_column_once(conn, 'notice', 'run_id', 'INTEGER')   # the notify_run a notice was told by: two runs of one record (received, approved) are read apart
-    _add_column_once(conn, 'user', 'custom_role_id', 'INTEGER')   # a custom role (rights) narrowing the person's role, which user.role keeps
+    for table, column, declared in ONCE_COLUMNS:
+        _add_column_once(conn, table, column, declared)
     log_chain.add_columns(conn)   # the log's token id, address and hash (V6), and its indexes
     if 'expect_version' not in {r[1] for r in conn.execute('PRAGMA table_info(needed_question)')}:   # counts each new expectation and each confirmation of one: a result belongs to one
-        conn.execute('ALTER TABLE needed_question ADD COLUMN expect_version INTEGER NOT NULL DEFAULT 1')
+        conn.execute(f'ALTER TABLE needed_question ADD COLUMN expect_version {EXPECT_VERSION}')
     _never_reuse_ids(conn)
     _group_ids(conn)
     _allow_needs_look(conn)

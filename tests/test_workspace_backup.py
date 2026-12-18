@@ -934,7 +934,7 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
         sql = wb()._fresh()[('table', 'session')]
         self.refused('DROP TABLE session; ' + sql.replace(' TEXT', ' TEXT COLLATE nocase', 1))
         self.refused(self.session_with("GENERATED ALWAYS AS (printf('%.*c', 9, 'x')) VIRTUAL"))
-        self.refused(self.session_with("AS (hex(randomblob(9)))"))
+        self.refused(self.session_with("AS (hex(token_hash))"))
 
     def test_a_check_on_a_dataset_table_is_refused_in_every_spelling(self):
         for form in CALL_FORMS:
@@ -1025,10 +1025,10 @@ class LinkAndRetentionReportTests(Base):   # round 3, the two LOWs
 
         def swap_after_check(fd):
             result = real(fd)
-            if not swapped:   # the first old folder checked is replaced by a link before it is removed
+            if not swapped:   # the first old folder checked (the newest of them) is replaced by a link before it is removed
                 swapped.append(1)
-                os.rename(self.root / names[1], self.base / 'moved-away')
-                os.symlink(elsewhere, self.root / names[1])
+                os.rename(self.root / names[2], self.base / 'moved-away')
+                os.symlink(elsewhere, self.root / names[2])
             return result
         with mock.patch.object(wb(), '_read_manifest', side_effect=swap_after_check):
             with mock.patch.object(wb(), '_stamp', return_value='20260101T000009Z'):
@@ -1037,9 +1037,9 @@ class LinkAndRetentionReportTests(Base):   # round 3, the two LOWs
         left = set(os.listdir(self.root))
         for name in report['removed']:
             self.assertNotIn(name, left, 'reported as removed but still there')
-        self.assertEqual(sorted(report['removed']), sorted({names[0], names[2]} & set(report['removed'])))
-        self.assertIn(names[1], left)
-        self.assertNotIn(names[1], report['removed'])
+        self.assertEqual(sorted(report['removed']), sorted([names[0], names[1]]))
+        self.assertIn(names[2], left)
+        self.assertNotIn(names[2], report['removed'])
         self.assertTrue(report['warnings'])
 
 
