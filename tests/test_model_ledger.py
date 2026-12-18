@@ -345,6 +345,41 @@ class ValuesAreNotNames(Base):
         self.assertTrue({'colB', 'colX', 'path', 'column', 'field', 'p_one'} <= names)
 
 
+class KindsSayWhenValuesLeave(Base):
+    """The row says what kind of content the request carried, from the request itself and whatever the site declared; never the values."""
+    V = ['SECRET-FOX-31', 'SECRET-ELK-32', 'SECRET-IBIS-33']
+
+    def kinds_of(self, request, sent=None):
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway()
+        ask_model(logged, 'question_writer', 'v', 's', request, sent=sent or ml().NONE)
+        self.assertTrue(any(v in inner.calls[0] for v in self.V))   # the value did go to the model
+        self.assertFalse(any(v in self.dump() for v in self.V))   # and is nowhere in the record
+        return json.loads(self.rows()[-1]['kinds_json'])
+
+    def test_a_replan_that_tells_the_closest_stored_values(self):
+        request = {'asked': 'q', 'replan': {'steps_left': 2, 'results': [{'step': 1, 'query': 'SELECT count(o) FROM (o:t)', 'result': 'not_in_data',
+                                                                         'absent': [{'field': 'o.c', 'value': self.V[0], 'closest': [self.V[1]]}]}]}}
+        self.assertIn('stored_values', self.kinds_of(request))
+
+    def test_category_values_in_a_catalog_or_in_facts(self):
+        self.assertIn('categories', self.kinds_of({'ontology': {'object_types': [{'key': 'k', 'attributes': [{'path': 'p', 'values': [self.V[0]]}]}]}}))
+        self.assertIn('categories', self.kinds_of({'task': 'filter', 'columns': [{'name': 'c', 'values_seen': [{'value': self.V[1]}]}]}))
+
+    def test_a_literal_inside_a_query_string(self):
+        self.assertIn('literals', self.kinds_of({'asked': 'q', 'board': {'tiles': [{'id': 1, 'query': f"SELECT count(o) FROM (o:t) WHERE o.c = '{self.V[2]}'"}]}}))
+        self.assertIn('literals', self.kinds_of({'replan': {'remaining': [{'step': 2, 'query': f"SELECT count(o) FROM (o:t) WHERE o.c = '{self.V[0]}'"}]}}))
+        self.assertNotIn('literals', self.kinds_of({'asked': 'q', 'replan': {'remaining': [{'step': 2, 'query': 'SELECT count(o) FROM (o:t)'}]}, 'x': self.V[0]}))
+
+    def test_rows(self):
+        self.assertIn('rows', self.kinds_of({'asked': 'q', 'rows': [{'a': self.V[0]}]}))
+        self.assertIn('rows', self.kinds_of({'task': 't', 'inputs': {'c': self.V[1]}}))
+        self.assertNotIn('rows', self.kinds_of({'asked': self.V[0], 'ontology': {'object_types': []}}))
+
+    def test_a_request_with_none_of_these_says_only_what_the_site_declared(self):
+        self.assertEqual(self.kinds_of({'asked': self.V[0]}, ml().Sent(kinds=('turns',))), ['turns'])
+
+
 class Images(Base):
     def test_figures_sent_as_images_are_a_kind_of_what_went_out(self):
         actor.set_actor(PERSON)
