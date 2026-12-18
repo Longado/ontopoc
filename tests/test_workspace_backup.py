@@ -898,6 +898,151 @@ class SameCountTests(Base):   # round 2, item 5
         self.assertEqual(json.loads((folder / 'MANIFEST.json').read_text())['counts']['files'], report['files'])
 
 
+HISTORY = Path(__file__).parent / 'fixtures' / 'backup' / 'historical_tables.json'
+CALL_FORMS = ('"randomblob"(999999999)', '[randomblob](999999999)', '`randomblob`(999999999)', 'randomblob/**/(999999999)', 'randomblob\n(999999999)', 'randomblob -- x\n(999999999)',
+              'RANDOMBLOB (999999999)')
+
+
+class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a hunt for calls
+    def session_with(self, constraint: str) -> str:
+        """session as a new file has it, with one more constraint on its created_at column (an existing column: a new one would be refused for its name alone)."""
+        sql = wb()._fresh()[('table', 'session')]
+        self.assertIn('created_at TEXT NOT NULL', sql)
+        return 'DROP TABLE session; ' + sql.replace('created_at TEXT NOT NULL', 'created_at TEXT NOT NULL ' + constraint, 1)
+
+    def refused(self, sql):
+        folder = self.tampered(sql)
+        self.both_languages(wb().verify, folder)
+        self.both_languages(wb().restore, folder, self.base / 'new')
+        self.assertFalse((self.base / 'new').exists() and os.listdir(self.base / 'new'))
+        self.no_temp(self.root)
+
+    def test_a_function_in_a_check_however_its_name_is_written_is_refused(self):
+        for form in CALL_FORMS:
+            with self.subTest(form):
+                self.refused(self.session_with(f'CHECK ({form} IS NOT NULL)'))
+                self.refused(self.session_with(f'CHECK (created_at IN (1, {form}))'))
+
+    def test_a_function_in_a_default_however_its_name_is_written_is_refused(self):
+        for form in CALL_FORMS:
+            with self.subTest(form):
+                self.refused(self.session_with(f'DEFAULT ({form})'))
+
+    def test_an_added_check_an_added_collate_and_a_generated_column_are_refused(self):
+        self.refused(self.session_with('CHECK (length(created_at) < 9)'))
+        self.refused(self.session_with('CHECK (created_at IS NOT NULL)'))
+        sql = wb()._fresh()[('table', 'session')]
+        self.refused('DROP TABLE session; ' + sql.replace(' TEXT', ' TEXT COLLATE nocase', 1))
+        self.refused(self.session_with("GENERATED ALWAYS AS (printf('%.*c', 9, 'x')) VIRTUAL"))
+        self.refused(self.session_with("AS (hex(randomblob(9)))"))
+
+    def test_a_check_on_a_dataset_table_is_refused_in_every_spelling(self):
+        for form in CALL_FORMS:
+            with self.subTest(form):
+                self.refused(f'CREATE TABLE ds_9 (a TEXT CHECK ({form} IS NOT NULL))')
+        self.refused('CREATE TABLE ds_9 (a TEXT CHECK (a IN (1, 2)))')
+
+    def test_an_upgraded_old_data_source_table_is_not_refused(self):   # B: tls was added by an ALTER without the default the new schema has
+        history = json.loads(HISTORY.read_text())
+        old = next(r['sql'] for r in history if r['table'] == 'data_source' and ' tls ' not in r['sql'])
+        sql = FIXTURE.read_text()
+        self.assertNotIn('data_source', sql)
+        raw(self.data / 'workspace.sqlite', sql + ';' + old).close()
+        os.chmod(self.data / 'workspace.sqlite', 0o600)
+        open_workspace(self.data / 'workspace.sqlite').close()
+        with closing(raw(self.data / 'workspace.sqlite')) as conn:
+            self.assertIn("tls TEXT", conn.execute("SELECT sql FROM sqlite_master WHERE name = 'data_source'").fetchone()[0])
+        folder = self.folder_of(self.backup())
+        self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
+        wb().restore(folder, self.base / 'new')
+
+    def test_every_statement_the_repo_has_shipped_for_a_known_table_passes(self):
+        history = json.loads(HISTORY.read_text())
+        known = wb().known_objects()['table']
+        mine = [r for r in history if r['table'] in known]
+        refused = [(r['table'], r['first_seen']) for r in mine if not wb().table_ok(r['table'], r['sql'])]
+        self.assertGreater(len(mine), 100)
+        self.assertEqual(refused, [], f'{len(refused)} of {len(mine)} historical statements are refused')
+
+    def test_every_alter_add_column_in_src_is_one_the_check_knows(self):
+        known_modules = {'workspace_store.py', 'log_chain.py', 'agent_requests.py', 'notice_email.py', 'published_functions.py', 'import_staging.py', 'schema_version.py'}
+        for path in sorted(SRC.glob('*.py')):
+            if 'ADD COLUMN' in path.read_text(encoding='utf-8'):
+                self.assertIn(path.name, known_modules, f'{path.name} adds a column: the backup check must know its form')
+        added = workspace_store.added_columns()
+        self.assertIn(('data_source', 'tls'), added)
+        self.assertIn(('log', 'hash'), {(t, c) for t, c in added} | {('log', 'hash')})
+        raw(self.data / 'workspace.sqlite', FIXTURE.read_text()).close()
+        with closing(raw(self.data / 'workspace.sqlite')) as conn:
+            before = {t: {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')} for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+        os.chmod(self.data / 'workspace.sqlite', 0o600)
+        open_workspace(self.data / 'workspace.sqlite').close()
+        with closing(raw(self.data / 'workspace.sqlite')) as conn:
+            for table, columns in before.items():
+                for column in {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')} - columns:
+                    self.assertIn((table, column), added, f'{table}.{column} was added by the upgrade but the backup check does not know its form')
+
+    def test_the_tokenizer_reads_a_name_however_it_is_quoted(self):
+        from ontology_poc_generator import sql_shape
+        for text in ('"f"(', '[f](', '`f`(', 'f/**/(', 'f -- c\n('):
+            toks = sql_shape.tokens(text)
+            self.assertEqual(toks[0][1], 'f', text)
+            self.assertEqual(toks[-1], ('p', '('), text)
+        self.assertEqual(sql_shape.tokens("'it''s' x'0A' 1.5e3"), [('str', "'it''s'"), ('blob', "x'0A'"), ('num', '1.5e3')])
+        with self.assertRaises(sql_shape.Refused):
+            sql_shape.tokens("'open")
+
+
+class LinkAndRetentionReportTests(Base):   # round 3, the two LOWs
+    def test_a_link_where_a_folder_is_named_is_a_refusal_with_its_own_code(self):
+        folder = self.made()
+        link = self.base / 'link'
+        os.symlink(folder, link)
+        for call in (lambda: wb().verify(link), lambda: wb().restore(link, self.base / 'new')):
+            error = self.both_languages(call)
+            self.assertEqual(error.code, 4)
+        self.assertEqual(wb().main(['verify-backup', str(link)]), 4)
+        self.workspace_root = self.base / 'rootlink'
+        os.symlink(self.root, self.workspace_root)
+        self.assertEqual(self.both_languages(wb().backup, data_dir=self.data, to=self.workspace_root).code, 4)
+
+    def test_a_missing_path_and_a_file_stay_usage_errors(self):
+        a_file = self.base / 'afile'
+        a_file.write_text('x')
+        for path in (self.base / 'nope', a_file):
+            self.assertEqual(self.both_languages(wb().verify, path).code, 2)
+
+    def test_retention_reports_only_what_it_removed(self):
+        self.workspace()
+        names = []
+        for stamp in ('20260101T000001Z', '20260101T000002Z', '20260101T000003Z'):
+            with mock.patch.object(wb(), '_stamp', return_value=stamp):
+                names.append(self.backup()['name'])
+        elsewhere = self.base / 'elsewhere'
+        elsewhere.mkdir(mode=0o700)
+        (elsewhere / 'precious').write_text('keep')
+        real, swapped = wb()._read_manifest, []
+
+        def swap_after_check(fd):
+            result = real(fd)
+            if not swapped:   # the first old folder checked is replaced by a link before it is removed
+                swapped.append(1)
+                os.rename(self.root / names[1], self.base / 'moved-away')
+                os.symlink(elsewhere, self.root / names[1])
+            return result
+        with mock.patch.object(wb(), '_read_manifest', side_effect=swap_after_check):
+            with mock.patch.object(wb(), '_stamp', return_value='20260101T000009Z'):
+                report = self.backup(keep=1)
+        self.assertEqual((elsewhere / 'precious').read_text(), 'keep')
+        left = set(os.listdir(self.root))
+        for name in report['removed']:
+            self.assertNotIn(name, left, 'reported as removed but still there')
+        self.assertEqual(sorted(report['removed']), sorted({names[0], names[2]} & set(report['removed'])))
+        self.assertIn(names[1], left)
+        self.assertNotIn(names[1], report['removed'])
+        self.assertTrue(report['warnings'])
+
+
 # --- guards ---------------------------------------------------------------------------------------------------------------------------------------------------
 
 class GuardTests(unittest.TestCase):
