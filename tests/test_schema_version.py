@@ -76,6 +76,14 @@ class Base(unittest.TestCase):
         return path
 
     def v1(self, path=None) -> Path:
+        """A file at version 1: made by the code as it was before step 2 (these tests stand a hypothetical next step on top of it)."""
+        path = Path(path or self.path)
+        with mock.patch.object(sv, 'STEPS', sv.STEPS[:1]):
+            open_workspace(path).close()
+        return path
+
+    def current_file(self, path=None) -> Path:
+        """A new file, at this build's version."""
         path = Path(path or self.path)
         open_workspace(path).close()
         return path
@@ -150,7 +158,7 @@ class OldFile(Base):
         self.assertEqual((ran, version_of(path)), ([1], 2))
 
     def test_fresh_and_upgraded_files_have_the_same_shape(self):   # card 6
-        fresh = self.v1(self.folder / 'fresh.sqlite')
+        fresh = self.current_file(self.folder / 'fresh.sqlite')
         old = self.v0(self.folder / 'old.sqlite')
         open_workspace(old).close()
 
@@ -162,7 +170,7 @@ class OldFile(Base):
         self.assertEqual(shape(fresh), shape(old))
 
     def test_a_new_file_is_stamped_with_a_chain_start_and_no_upgrade_line(self):   # card 7
-        self.v1()
+        self.current_file()
         self.assertEqual(version_of(self.path), sv.current())
         self.assertEqual(upgrade_lines(self.path), [])
         with closing(raw(self.path)) as conn:
@@ -553,7 +561,7 @@ class BackupSafety(Base):
         self.assertIn(str(self.folder), str(caught.exception))
         self.assertEqual(version_of(path), 0)
         os.chmod(self.folder, 0o770)
-        self.v1(self.folder / 'current.sqlite')   # a current file needs no backup: its folder is not judged
+        self.current_file(self.folder / 'current.sqlite')   # a current file needs no backup: its folder is not judged
         open_workspace(self.folder / 'current.sqlite').close()
 
     def test_the_backup_does_not_hold_the_key_file_and_no_route_serves_it(self):   # section 11 item 4
