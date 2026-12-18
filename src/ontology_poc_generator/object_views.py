@@ -21,7 +21,7 @@ is the same idea over the workspace's elements, picked by rows in code (answer_c
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import keeping
+from ontology_poc_generator.name_text import keeping, twin
 import functools
 import hashlib
 import json
@@ -340,11 +340,10 @@ def check_names_free(conn, content: dict) -> None:
     names clash with no name in their scope or a type's (other_names.check_view)."""
     mine = view_id(content['name'])
     for element_id, in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objview:%'"):
-        if element_id != mine and element_id.casefold() == mine.casefold():
+        if element_id != mine and twin(content['name'], [element_id[len(VIEW_PREFIX):]]) is not None:   # case apart, in another spelling, or reading as it (name_text.twin)
             raise TypeRefused(tr(f'已经有叫“{element_id[len(VIEW_PREFIX):]}”的视图（名字不分大小写）', f'There is already a view named "{element_id[len(VIEW_PREFIX):]}" (names ignore case)'), 409)
     for element_id, other in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'"):
-        names = {json.loads(other)['name'].casefold(), element_id[len(TYPE_PREFIX):].casefold()}
-        if content['name'].casefold() in names:
+        if twin(content['name'], [json.loads(other)['name'], element_id[len(TYPE_PREFIX):]]) is not None:
             raise TypeRefused(tr(f'已经有叫“{content["name"]}”的对象类型，视图换一个名字', f'There is already an object type named "{content["name"]}"; give the view another name'), 409)
     other_names.check_view(conn, content, mine, 'view')
 
