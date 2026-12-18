@@ -458,8 +458,12 @@ class Who(Base):
 
 class AppendOnly(Base):
     def insert(self, at, surface='row_judge'):
+        """A row as an old build or a restore could have left it: the guard against a back-dated insert is out of the way for this one statement, then put back."""
         with closing(sqlite3.connect(self.path, isolation_level=None)) as conn:
-            return conn.execute("INSERT INTO model_call(at, month, actor_kind, surface, outcome) VALUES (?, ?, 'person', ?, 'ok')", (at, at[:7], surface)).lastrowid
+            conn.execute('DROP TRIGGER IF EXISTS model_call_at_near_now')
+            row = conn.execute("INSERT INTO model_call(at, month, actor_kind, surface, outcome) VALUES (?, ?, 'person', ?, 'ok')", (at, at[:7], surface)).lastrowid
+            ml().step_two(conn)
+            return row
 
     def sql(self, statement, *args):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as conn:
@@ -469,6 +473,46 @@ class AppendOnly(Base):
     def ago(days):
         from datetime import datetime, timedelta, timezone
         return (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def test_insert_or_replace_over_a_recent_row_is_refused_and_the_row_is_as_it_was(self):
+        row = self.ago(0)
+        first = self.insert(row)
+        before = self.rows()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql(f"INSERT OR REPLACE INTO model_call(id, at, month, actor_kind, surface, outcome) VALUES ({first}, '2020-01-01T00:00:00Z', '2020-01', 'person', 'forged', 'ok')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql(f"REPLACE INTO model_call(id, at, month, actor_kind, surface, outcome) VALUES ({first}, ?, ?, 'person', 'forged', 'ok')", row, row[:7])
+        self.assertEqual(self.rows(), before)
+
+    def test_a_plain_insert_with_an_old_or_future_or_unreadable_time_is_refused(self):
+        for at in (self.ago(40), self.ago(2), '2020-01-01T00:00:00Z', 'yesterday', '', self.ago(-3)):
+            with self.assertRaises(sqlite3.IntegrityError, msg=at):
+                self.sql("INSERT INTO model_call(at, month, actor_kind, surface, outcome) VALUES (?, '2026-12', 'person', 'row_judge', 'ok')", at)
+        self.assertEqual(self.rows(), [])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql("INSERT INTO model_call_answer(job_id, answer_id, at) VALUES ('j', 1, ?)", self.ago(40))
+
+    def test_a_sent_set_or_an_answer_link_cannot_be_replaced_by_id_hash_or_job(self):
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as conn:
+            conn.execute("INSERT INTO model_sent(id, hash, json) VALUES (1, 'h1', '[]')")
+            conn.execute("INSERT INTO model_call_answer(job_id, answer_id, at) VALUES ('j', 1, ?)", (self.ago(0),))
+        for statement in ("INSERT OR REPLACE INTO model_sent(id, hash, json) VALUES (1, 'h2', '[1]')", "INSERT OR REPLACE INTO model_sent(hash, json) VALUES ('h1', '[1]')",
+                          "REPLACE INTO model_call_answer(job_id, answer_id, at) VALUES ('j', 2, ?)"):
+            with self.assertRaises(sqlite3.IntegrityError, msg=statement):
+                self.sql(statement, *([self.ago(0)] if '?' in statement else []))
+        self.assertEqual([(r['hash'], r['json']) for r in self.rows('SELECT * FROM model_sent')], [('h1', '[]')])
+        self.assertEqual([r['answer_id'] for r in self.rows('SELECT * FROM model_call_answer')], [1])
+
+    def test_the_door_still_writes_the_same_set_twice_and_an_answer_once(self):
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway()
+        for _ in range(2):
+            ask_model(logged, 'condition_parser', 'v', 's', {'columns': [{'name': 'a1'}]}, sent=ml().NONE)
+        self.assertEqual((len(self.rows()), len(self.sent_sets())), (2, 1))
+        with closing(open_workspace(self.path)) as conn:
+            ml().link_answer(conn, 'j', 4)
+            ml().link_answer(conn, 'j', 4)
+        self.assertEqual(len(self.rows('SELECT * FROM model_call_answer')), 1)
 
     def test_update_is_refused_on_every_ledger_table(self):
         row = self.insert(self.ago(0))
@@ -513,7 +557,9 @@ class AppendOnly(Base):
 
     def test_an_answer_link_follows_the_same_floor(self):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as conn:
+            conn.execute('DROP TRIGGER IF EXISTS model_call_answer_new_row')   # as a restored file could hold an old link: the guard against a back-dated insert is out of the way for this one statement
             conn.execute("INSERT INTO model_call_answer(job_id, answer_id, at) VALUES ('new', 1, ?), ('old', 2, ?)", (self.ago(1), self.ago(40)))
+            ml().step_two(conn)
         with self.assertRaises(sqlite3.IntegrityError):
             self.sql("DELETE FROM model_call_answer WHERE job_id = 'new'")
         self.assertEqual(self.sql("DELETE FROM model_call_answer WHERE job_id = 'old'"), 1)
