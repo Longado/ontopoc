@@ -8,6 +8,7 @@ confirmed is shown as unconfirmed. Where meanings are stored (element_state) and
 not decided here."""
 from __future__ import annotations
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.lang import tr
 import re
 
@@ -153,7 +154,8 @@ def draft_meanings(profiles: list[dict], gateway, purpose: str, timeout_seconds:
         {'id': p['id'], 'table': p['source'], 'column': p['column'], 'rows': p['rows'],
          'values': [{'value': v['value'], 'facts': v['facts']} for v in p['values']]} for p in profiles]}
     out = {'prompt_version': DESCRIBE_CODES_PROMPT_VERSION, 'model': None, 'columns': {}, 'rejected': [], 'error': None}
-    judgement = ask_model(gateway, 'field_describer', DESCRIBE_CODES_PROMPT_VERSION, DESCRIBE_CODES_SYSTEM_PROMPT, request, timeout_seconds)
+    judgement = ask_model(gateway, 'field_describer', DESCRIBE_CODES_PROMPT_VERSION, DESCRIBE_CODES_SYSTEM_PROMPT, request, timeout_seconds,
+                          sent=model_ledger.Sent.of((None, [p['column'] for p in profiles]), kinds=('names', 'categories')))
     out['model'] = judgement.model
     if judgement.failure == 'request':
         return {**out, 'error': model_failure_text(judgement.message)}

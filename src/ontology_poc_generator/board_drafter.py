@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import dashboards
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.derived_properties import confirmed_columns
@@ -424,7 +425,7 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
     fix: list[dict] = []
     while calls.made < calls.limit:
         calls.spend()
-        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, {**request, **({'fix': fix} if fix else {})})
+        judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, {**request, **({'fix': fix} if fix else {})}, sent=model_ledger.from_catalog(sent, sc['types']))
         model = judgement.model or model
         if judgement.failure == 'request':
             if not slots:

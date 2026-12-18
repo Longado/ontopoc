@@ -52,6 +52,7 @@ from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from urllib.parse import quote
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import case_check, change_walk, document_answers, model_text, rights, rule_items
 from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
 from ontology_poc_generator.grammars import plain
@@ -1196,7 +1197,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             system, prompt_version = system + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
             prompt_versions.add(prompt_version)
         judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
-                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None, sent=model_ledger.PASSAGES)   # clause text (and figures: images are not names)
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply

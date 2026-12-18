@@ -5,6 +5,7 @@ when the headers are English. One call, on request. Code keeps only what names a
 ontology and says why the rest was dropped; a person edits it before it goes anywhere."""
 from __future__ import annotations
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.public_ontology import normalize_proposal, resolve
@@ -58,7 +59,8 @@ def draft_descriptions(ontology: dict, bundle: dict, handover: dict, gateway, pu
                                                        'examples': _examples(bundle, sources.get(key, []), x['path'])} for x in f['fields']]}
         for key, f in forms.items()]}
     out = {'prompt_version': DESCRIBE_PROMPT_VERSION, 'model': None, 'types': {}, 'rejected': [], 'error': None}
-    judgement = ask_model(gateway, 'field_describer', DESCRIBE_PROMPT_VERSION, describe_prompt(), request)
+    judgement = ask_model(gateway, 'field_describer', DESCRIBE_PROMPT_VERSION, describe_prompt(), request,
+                          sent=model_ledger.Sent.of((None, [x['path'] for f in forms.values() for x in f['fields']]), kinds=('names', 'examples')))
     out['model'] = judgement.model
     if judgement.failure == 'request':
         return {**out, 'error': model_failure_text(judgement.message)}

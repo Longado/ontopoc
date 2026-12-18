@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.company_documents import MAX_CHUNKS, _squash, document_fit
 from ontology_poc_generator.ontology_confirm import without_wrong
@@ -71,7 +72,7 @@ def build_org_ontology(bundle: dict, gateway, progress=None) -> dict:
             progress('chunk', {'index': index, 'total': len(chunks)})
         request = {'purpose': bundle['decision'], 'text': chunk,
                    'known': [{'key': k, 'type': e['org_type'], 'name': e['label']} for k, e in entities.items()]}
-        judgement = ask_model(gateway, 'org_mapper', ORG_PROMPT_VERSION, ORG_SYSTEM_PROMPT, request)
+        judgement = ask_model(gateway, 'org_mapper', ORG_PROMPT_VERSION, ORG_SYSTEM_PROMPT, request, sent=model_ledger.PASSAGES)
         model = judgement.model or model
         if judgement.failure == 'request':
             errors.append({'code': 'model_request_failed', 'message': judgement.message})

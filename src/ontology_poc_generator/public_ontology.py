@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 
 ROLES = ('event', 'affected_object', 'mechanism', 'signal')
@@ -826,7 +827,8 @@ def auto_build_ontology(bundle: dict, gateway, profile: Profile | None = None, p
     report = progress or (lambda stage, detail: None)
     while True:
         report('propose', {'attempt': len(attempts) + 1})
-        judgement = ask_model(gateway, 'table_modeller', profile.prompt_version, profile.prompt, request)
+        judgement = ask_model(gateway, 'table_modeller', profile.prompt_version, profile.prompt, request,
+                              sent=model_ledger.Sent.of((None, [p for s in catalog.values() for p in s['fields']]), kinds=('names', 'examples', 'categories')))
         model = judgement.model or model
         candidate = judgement.reply
         if judgement.failure == 'request':
