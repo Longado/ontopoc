@@ -54,7 +54,7 @@ import time
 import types
 import unittest
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
@@ -62,7 +62,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from ontology_poc_generator import access, accounts, mcp_server, notice_email, ontology_server, rule_items, sources_http, use_layer
-from ontology_poc_generator import ask_steps
+from ontology_poc_generator import agent_access, ask_steps, dashboards, workspace_questions
 from ontology_poc_generator.ask_steps import STEPS_SYSTEM_PROMPT
 from ontology_poc_generator.recognition import ModelCompletion
 from tests import docx_fixture
@@ -131,6 +131,29 @@ VOLATILE = [
     (re.compile(r'"next_page_token": "[A-Za-z0-9+/=]+"'), '"next_page_token": "<sealed>"',
      'an /api/v1 page token: sealed with a fresh nonce under the key of each state\'s own data folder, so its bytes differ every time; its length is fixed (padded)'),
 ]
+
+# The day the whole run is pinned to. Two states are built minutes apart, and a full run can span midnight: agent_access writes today's date into a skill pack ('导出于
+# YYYY-MM-DD', 'exported'), so the two answers to GET /api/workspace/agent/skill would then differ for no reason of access. Pinning the date at its source (not
+# normalising the text) leaves every other byte compared. Every place the product reads the calendar day and a route in CALLS can show it:
+#   agent_access.date.today   GET /api/workspace/agent/skill and ?mode=live (the pack's 导出于 line, 'exported'), POST /api/workspace/agent/skill/live
+#   dashboards.date.today     whether a board's expires_at has passed (a day change could turn a board expired between the two states)
+#   workspace_questions._today  what `today` in a query stands for
+# Full timestamps (YYYY-MM-DDTHH:MM:SS) elsewhere are normalised by VOLATILE; no other route in CALLS carries a bare calendar day read from the clock.
+PINNED_DAY = date(2026, 6, 30)
+
+
+class _PinnedDate(date):
+    @classmethod
+    def today(cls):
+        return PINNED_DAY
+
+
+@contextlib.contextmanager
+def pinned_day():
+    with (mock.patch.object(agent_access, 'date', _PinnedDate), mock.patch.object(dashboards, 'date', _PinnedDate),
+          mock.patch.object(workspace_questions, '_today', lambda: (PINNED_DAY.isoformat(), 'UTC+00:00'))):
+        yield
+
 
 # Each variant: the state it is compared with, and the readers it keeps something from (a builder reads every document, so the documents are kept only from vera).
 VARIANTS = {'row': ('base', READERS), 'row_broken': ('base', READERS), 'type': ('base', READERS), 'doc': ('base', ('vera',)), 'pipeline': ('type', READERS),
@@ -816,7 +839,7 @@ def readout(variant: str) -> dict:
         held['server'] = make(*args, **kwargs)
         return held['server']
     with (mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), outside_server(variant) as fake, mock.patch.object(ontology_server, 'make_server', keep),
-          mock.patch.object(notice_email, 'TRIES', 1)):   # one try: nothing listens at the mail port, and a try again would wait a minute (retries: tests/test_notice_templates.py)
+          pinned_day(), mock.patch.object(notice_email, 'TRIES', 1)):   # one try: nothing listens at the mail port, and a try again would wait a minute (retries: tests/test_notice_templates.py)
         model = RecordingModel()
         with harness.service(gateway=model) as (base, out):
             team = harness.people(base, 'ann', 'bob', 'vera', 'lena', roles={'vera': 'viewer'})
@@ -2045,6 +2068,40 @@ class OneReplyTests(_Harness):
             if body and re.match(r'self\.\w+\(', body[-1]) and not body[-1].startswith('self.reply') and 'return' not in body and not ends_else:
                 found.append((i + 1, body[-1]))
         self.assertEqual(found, [])
+
+
+class DayChangeTests(_Harness):
+    """The compare must not depend on the calendar day staying the same between the two states (a run that spans midnight)."""
+
+    @staticmethod
+    def midnight_between_calls():
+        """A `date` whose today() is the next day at every call: the clock striking midnight between any two reads."""
+        days = iter(range(1, 400))
+
+        class Flipping(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 1, 1) + timedelta(days=next(days))
+        return Flipping
+
+    def skill_text(self, ann):
+        status, body = raw(ann, 'GET', '/api/workspace/agent/skill')
+        self.assertEqual(status, 200, body)
+        return body
+
+    def test_the_skill_pack_carries_the_day_so_a_changing_day_shows_in_the_answer(self):
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), self.service(gateway=RecordingModel()) as (base, _):
+            ann = self.people(base, 'ann')['ann']
+            with mock.patch.object(agent_access, 'date', self.midnight_between_calls()):
+                self.assertNotEqual(self.skill_text(ann), self.skill_text(ann))   # what a run over midnight would have seen without the pin
+
+    def test_pinned_day_holds_the_skill_pack_still_while_the_clock_changes_day(self):
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 10), self.service(gateway=RecordingModel()) as (base, _):
+            ann = self.people(base, 'ann')['ann']
+            with mock.patch.object(agent_access, 'date', self.midnight_between_calls()), pinned_day():
+                first, second = self.skill_text(ann), self.skill_text(ann)
+            self.assertEqual(first, second)
+            self.assertIn(PINNED_DAY.isoformat(), first)   # the day it says is the pinned one, not masked out of the text
 
 
 class TimingTests(unittest.TestCase):
