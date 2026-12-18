@@ -326,7 +326,7 @@ def _name(payload: dict, fallback: str) -> str:
     name = name.strip() if isinstance(name, str) else ''
     if not name or len(name) > MAX_NAME or not name.isprintable():
         raise _refused(tr(f'定时问题的名字要写 1 到 {MAX_NAME} 个字，不能换行', f'A scheduled question name must be 1 to {MAX_NAME} characters, on one line'))
-    if (code := refused_in_name(name)):
+    if (code := refused_in_name(name, 'name')):
         raise _refused(refusal(tr('定时问题的名字', 'The scheduled question name'), code))
     return name
 

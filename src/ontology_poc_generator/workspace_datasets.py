@@ -771,20 +771,20 @@ def prepare(conn, parts: list, user: dict | None, preview: bool = False) -> list
             if isinstance(part, dict):
                 part = {k: v for k, v in part.items() if k != '_parsed'}   # what the server reads a file into, never what a client sends
             if not (isinstance(part, dict) and 'staged' in part):
-                out.append(_base64_csv(conn, part, preview))
+                out.append(_base64_csv(conn, part, preview, user))
                 continue
             staged = part.get('staged')
             folder = import_staging.directory_of(conn)
             parsed = _Parsed(folder, staged, _staged_meta(folder, staged, user))
             out.append({**{k: v for k, v in part.items() if k not in ('staged', 'filename', 'content_base64')}, 'filename': parsed.filename, '_parsed': parsed})
-            _parse(conn, parsed, part, preview)
+            _parse(conn, parsed, part, preview, user)
         return out
     except BaseException:
         release(out)
         raise
 
 
-def _base64_csv(conn, part, preview: bool):
+def _base64_csv(conn, part, preview: bool, user: dict | None = None):
     """A CSV sent as base64, read now as a staged one is (_Parsed): the cell setting holds for it too. Any other part, or one whose content does not decode, as
     it came: _part_jobs reads it and says what is wrong in the same words as before."""
     if not (isinstance(part, dict) and PurePath(str(part.get('filename') or '')).suffix.lower() == '.csv'):
@@ -797,22 +797,24 @@ def _base64_csv(conn, part, preview: bool):
     rest = {k: v for k, v in part.items() if k != 'content_base64'}
     out = {**rest, 'filename': filename, '_parsed': parsed}
     try:
-        _parse(conn, parsed, part, preview)
+        _parse(conn, parsed, part, preview, user)
     except BaseException:
         parsed.close()
         raise
     return out
 
 
-def _held(conn, part) -> list[str]:
+def _held(conn, part, user: dict | None = None) -> list[str]:
     """The columns the dataset an upload updates holds now: a header already there is not refused again by a newer rule (name_text.keeping)."""
     target = part.get('target') if isinstance(part, dict) else None
-    held = current_dataset(conn, target) if isinstance(target, str) else None
+    if not isinstance(target, str) or dataset_hidden(conn, target, user) or not rights.may_write_dataset(conn, user, target).ok:   # only the dataset they may write, and no other
+        return []
+    held = current_dataset(conn, target)
     return [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else []
 
 
-def _parse(conn, parsed, part: dict, preview: bool) -> None:
-    with keeping(_held(conn, part)):
+def _parse(conn, parsed, part: dict, preview: bool, user: dict | None = None) -> None:
+    with keeping(column=_held(conn, part, user)):
         _parse_body(conn, parsed, part, preview)
 
 
@@ -873,7 +875,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
     if mode == 'update_by_key' and not part.get('key_columns'):
         raise ValueError(tr(f'{label}：按主键更新要先选出主键列（key_columns）', f'{label}: updating by key needs the key columns (key_columns) chosen first'))
     try:
-        with keeping(_held(conn, part)):
+        with keeping(column=_held(conn, part, user)):
             sources = parsed.sources() if parsed is not None else load_table_file(filename, data, places=True)['sources']
     except SourceFileError as exc:
         raise ValueError(tr(f'{label}：{exc}', f'{label}: {exc}')) from None

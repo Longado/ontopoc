@@ -51,32 +51,62 @@ HAN = ((0x2E80, 0x2FDF), (0x3005, 0x3007), (0x3021, 0x3029), (0x3038, 0x303B), (
 MODIFIERS = (0x1F3FB, 0x1F3FF)   # skin tones
 
 
-_KEPT: contextvars.ContextVar = contextvars.ContextVar('name_text_kept', default=frozenset())
+_KEPT: contextvars.ContextVar = contextvars.ContextVar('name_text_kept', default={})
 
 
-def _strings(thing, out: set) -> None:
-    if isinstance(thing, str):
-        out.add(thing)
-    elif isinstance(thing, dict):
-        for value in thing.values():
-            _strings(value, out)
-    elif isinstance(thing, (list, tuple, set, frozenset)):
-        for value in thing:
-            _strings(value, out)
+def _add(found: dict, field: str, value) -> None:
+    values = [value] if isinstance(value, str) else [v for v in value if isinstance(v, str)] if isinstance(value, (list, tuple, set, frozenset)) else []
+    if values:
+        found[field] = found.get(field, frozenset()) | frozenset(values)
+
+
+def fields_of(old) -> dict[str, frozenset]:
+    """The texts an old definition holds, by the field that holds each: 'name', 'description', 'reverse_name', 'other_names', for each property (by its column)
+    'property:<column>' and 'other_names:<column>', for each board component (by its id) 'title:<id>', for each filter 'filter_label:<field>' and
+    'filter_field:<field>', each parameter 'param:<name>', each report section 'heading:<id>'. A text passes unchanged only in the field it was stored in."""
+    found: dict[str, frozenset] = {}
+    if not isinstance(old, dict):
+        return found
+    for field in ('name', 'description', 'reverse_name', 'other_names'):
+        _add(found, field, old.get(field))
+    for p in old.get('properties') or []:
+        if isinstance(p, dict) and isinstance(p.get('column'), str):
+            _add(found, f"property:{p['column']}", p.get('name'))
+            _add(found, f"other_names:{p['column']}", p.get('other_names'))
+    spec = old.get('spec') if isinstance(old.get('spec'), dict) else {}
+    for c in spec.get('components') or []:
+        if isinstance(c, dict):
+            _add(found, f"title:{c.get('id')}", c.get('title'))
+    for f in spec.get('filters') or []:
+        if isinstance(f, dict):
+            _add(found, f"filter_label:{f.get('field')}", f.get('label'))
+            _add(found, f"filter_field:{f.get('field')}", f.get('field'))
+    for q in spec.get('params') or []:
+        if isinstance(q, dict):
+            _add(found, f"param:{q.get('name')}", q.get('label'))
+    for sec in spec.get('sections') or []:
+        if isinstance(sec, dict):
+            _add(found, f"heading:{sec.get('id')}", sec.get('heading'))
+    return found
 
 
 @contextlib.contextmanager
-def keeping(*stored):
-    """While it runs, a text that equals a string already stored (the old definition, the dataset's present columns) is let through unchanged: a person who edits
-    a description is not stopped by a name written before the rule. A new or changed text is checked as ever."""
-    found: set = set(_KEPT.get())
-    for thing in stored:
-        _strings(thing, found)
-    token = _KEPT.set(frozenset(found))
+def keeping(old=None, **fields):
+    """While it runs, a text that equals what the SAME field of the old definition holds (fields_of), or a header the dataset holds (column=[...]), is let through
+    unchanged: a person who edits a description is not stopped by a name written before the rule. A text stored in a looser field (a description) does not pass
+    in a stricter one (a name), and a new or changed text is checked as ever."""
+    found = dict(_KEPT.get())
+    for field, value in {**fields_of(old), **{k: frozenset(v) for k, v in fields.items()}}.items():
+        found[field] = found.get(field, frozenset()) | frozenset(value)
+    token = _KEPT.set(found)
     try:
         yield
     finally:
         _KEPT.reset(token)
+
+
+def _kept(text: str, field: str | None) -> bool:
+    return field is not None and text in _KEPT.get().get(field, ())
 
 
 def _in(c: str, ranges) -> bool:
@@ -154,19 +184,19 @@ def _name_refused(text: str, i: int, tags: set[int]) -> bool:
     return (unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
 
 
-def refused_in_name(text: str) -> str | None:
+def refused_in_name(text: str, field: str | None = None) -> str | None:
     """The first character a name may not hold, as 'U+XXXX', or None."""
-    if text in _KEPT.get():
+    if _kept(text, field):
         return None
     tags = _flag_tags(text)
     bad = next((c for i, c in enumerate(text) if _name_refused(text, i, tags)), None)
     return None if bad is None else f'U+{ord(bad):04X}'
 
 
-def refused_in_prose(text: str) -> str | None:
+def refused_in_prose(text: str, field: str | None = None) -> str | None:
     """The first character prose may not hold (a control character but a tab or a line break, a bidi embedding, override or isolate, a tag character outside a
     flag sequence), as 'U+XXXX', or None."""
-    if text in _KEPT.get():
+    if _kept(text, field):
         return None
     tags = _flag_tags(text)
     bad = next((c for i, c in enumerate(text) if _control(c, '\t\n') or unicodedata.category(c) == 'Cs' or c in BIDI or (_tag(c) and i not in tags)), None)
@@ -177,12 +207,12 @@ def header_refusal(label: str) -> str | None:
     """A column header's first refused character as 'U+XXXX', or None: a leading byte-order mark is ignored and a line break, CR or tab inside it is what the file
     wrote (Excel wraps long headers); the rest is held to the name rule. A header the dataset already holds passes (keeping)."""
     text = label.lstrip('\ufeff').replace('\n', ' ').replace('\r', ' ')
-    return None if label in _KEPT.get() or label.lstrip('\ufeff').strip() in _KEPT.get() else refused_in_name(text)
+    return None if _kept(label, 'column') or _kept(label.lstrip('\ufeff').strip(), 'column') else refused_in_name(text)
 
 
 def refused_column(columns, existing=()) -> tuple[int, str] | None:
     """(position from 1, 'U+XXXX') of the first column of a pull that the header rule refuses, or None. A column the dataset already holds is not asked again."""
-    with keeping(list(existing)):
+    with keeping(column=list(existing)):
         for i, column in enumerate(columns, start=1):
             if isinstance(column, str) and (code := header_refusal(column)):
                 return i, code

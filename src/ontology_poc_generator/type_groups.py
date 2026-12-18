@@ -113,6 +113,11 @@ def name_seen(conn, group: int | None, seen: list[str]) -> str | None:
 UNSEEN = ('Cc', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')   # control, lone surrogates, private use, unassigned, line breaks; the format characters that spoof a name are name_text's, the joiners scripts need pass
 
 
+def _same_name(value, stored: str) -> bool:
+    """Whether the text a person sent is the group's own stored name (as _name keeps one: NFC, runs of spaces one space)."""
+    return isinstance(value, str) and ' '.join(unicodedata.normalize('NFC', value).split()) == stored
+
+
 def _name(value, field: str) -> str:
     """A group name as kept: NFC, every run of spaces (of any width) one space, trimmed. A character one cannot see or that turns the text around is refused,
     so two groups never look alike, and a name written decomposed is the same group as the one written composed."""
@@ -150,7 +155,12 @@ def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     if (payload.get('group') is None) == (payload.get('name') is None):
         raise GroupRefused(tr('要写 group（已有分组的编号）或 name（新分组的名字），二者选一', 'Write group (the id of an existing group) or name (a new group\'s), one of them'))
     types = _types(payload.get('types'))
-    new_name = None if payload.get('new_name') is None else _name(payload.get('new_name'), 'new_name')
+    new_name, new_refused = None, None
+    if payload.get('new_name') is not None:
+        try:
+            new_name = _name(payload.get('new_name'), 'new_name')
+        except GroupRefused as exc:   # a name written before the rule passes when it is the group's own and unchanged: known only once the group is read
+            new_name, new_refused = payload.get('new_name'), exc
     if payload.get('name') is not None:
         name = _name(payload.get('name'), 'name')
         if new_name is not None or not types:
@@ -188,6 +198,10 @@ def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
             for t in [t for t, g in after.items() if g == target and t in shown and t not in types]:
                 del after[t]
             after.update({t: target for t in types})
+        if new_refused is not None:
+            if wanted is None or _same_name(new_name, names[target]) is False:
+                raise new_refused
+            new_name = names[target]   # the group's own stored name, sent back unchanged: no rename
         renaming = new_name is not None and new_name != names[target] and any(g == target and t in shown for t, g in after.items())
         if renaming and taken(new_name, after, but=target):
             raise GroupRefused(tr(f'已经有叫“{new_name}”的分组；要合在一起，请把对象类型移过去', f'There is already a group named "{new_name}"; to join them, move the object types into it'), 409)

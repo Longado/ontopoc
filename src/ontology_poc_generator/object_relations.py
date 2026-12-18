@@ -600,8 +600,8 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'The English name may use only letters, digits and underscores, must start with a letter, and is at most 40 characters'))
     if english.casefold() == 'new':
         raise TypeRefused(tr('英文名不能叫 new：页面的“新建”用了这个地址', 'The English name cannot be "new": the New page uses that address'))
-    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
+    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     for end in ('from', 'to'):
         row = element_row(conn, type_id(str(payload.get(end))))
         if row is None or not _visible(conn, row, user):
@@ -644,7 +644,7 @@ def _reverse_name(value) -> str:
         return ''
     if not isinstance(value, str):
         raise TypeRefused(tr('反向名称要写成文字', 'The reverse name must be text'))
-    text = _text(value, tr('反向名称', 'The reverse name'), MAX_NAME, required=False)
+    text = _text(value, tr('反向名称', 'The reverse name'), MAX_NAME, required=False, field='reverse_name')
     if any(unicodedata.category(c).startswith('C') for c in text) or _invisible(text):
         raise TypeRefused(tr('反向名称里不能有控制字符或看不见的字符', 'The reverse name may not hold control or invisible characters'))
     found = marker_found(text)

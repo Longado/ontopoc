@@ -110,12 +110,12 @@ def control_refusal(what: str, text: str = '', prose: bool = False) -> str:
     return refusal(what, code, prose)
 
 
-def _text(value, what: str, limit: int, required: bool = True, prose: bool = False) -> str:
+def _text(value, what: str, limit: int, required: bool = True, prose: bool = False, field: str | None = None) -> str:
     """A name (prose=False) or a description (prose=True) as kept, trimmed, on one line."""
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > limit or '\n' in text:
         raise TypeRefused(tr(f'{what}要写 1 到 {limit} 个字，不能换行', f'{what} must be 1 to {limit} characters, on one line') if required else tr(f'{what}最多 {limit} 个字，不能换行', f'{what} must be at most {limit} characters, on one line'))
-    if (refused_in_prose if prose else refused_in_name)(text):
+    if (refused_in_prose if prose else refused_in_name)(text, field):   # field: where an old definition kept this text (name_text.keeping): it passes unchanged there only
         raise TypeRefused(control_refusal(what, text, prose))
     return text
 
@@ -257,9 +257,9 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'The English name may use only letters, digits and underscores, must start with a letter, and is at most 40 characters'))
     if english.casefold() == 'new':
         raise TypeRefused(tr('英文名不能叫 new：页面的“新建”用了这个地址', 'The English name cannot be "new": the New page uses that address'))
-    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
-    also = other_names.clean(payload.get('other_names'), tr(f'对象类型“{name}”', f'the object type "{name}"'))
+    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
+    also = other_names.clean(payload.get('other_names'), tr(f'对象类型“{name}”', f'the object type "{name}"'), 'other_names')
     dataset = _readable_dataset(conn, payload.get('dataset'), user)
     if dataset is None:
         raise TypeRefused(tr(f'没有叫“{payload.get("dataset")}”的数据集', f'There is no dataset named "{payload.get("dataset")}"'), 404)
@@ -295,12 +295,12 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         enum = p.get('enum') is True
         if enum and (kind not in CODE_TYPES or not col['counts']):
             raise TypeRefused(tr(f'“{column}”不能当代码列：代码列要是整数或文本，而且取值不超过 20 个', f'"{column}" cannot be a code column: a code column must be integer or text, with at most 20 values'))
-        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME)
+        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME, field=f'property:{column}')
         if shown.casefold() in shown_names:
             raise TypeRefused(tr(f'属性名称“{shown}”重复了', f'The property name "{shown}" is repeated'))
         shown_names.add(shown.casefold())
         said = {'column': column, 'name': shown, 'type': kind, 'enum': enum, **(_use_key(use) if use else {})}   # the use is kept only when there is one
-        properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'))))
+        properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'), f'other_names:{column}')))
     other_names.check_properties(properties)
     content = other_names.put({'name': name, 'english_name': english, 'description': description, 'dataset': dataset['name'], 'key': list(key), 'properties': properties}, also)
     posted = payload.get('enums') or {}

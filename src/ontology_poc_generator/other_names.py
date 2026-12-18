@@ -37,7 +37,7 @@ def fold(text: str) -> str:
     return unicodedata.normalize('NFKC', text).casefold()
 
 
-def clean(raw, what: str) -> list[str] | None:
+def clean(raw, what: str, field: str | None = None) -> list[str] | None:
     """The other names a person wrote, trimmed, or None when none were given (an edit keeps the ones on file). TypeRefused (400) for more than MAX_COUNT, one longer
     than MAX_LENGTH or on two lines, or the same one twice."""
     if raw is None:
@@ -51,7 +51,7 @@ def clean(raw, what: str) -> list[str] | None:
     for n in names:
         if len(n) > MAX_LENGTH or '\n' in n or '\r' in n:
             raise _refused(tr(f'另称“{n}”要写 1 到 {MAX_LENGTH} 个字，不能换行', f'The other name "{n}" must be 1 to {MAX_LENGTH} characters, on one line'), 400)
-        if any(unicodedata.category(c) in ('Cc', 'Cs', 'Co', 'Cn') for c in n) or refused_in_name(n):   # a control, direction or spacing mark: a name nobody can type back
+        if any(unicodedata.category(c) in ('Cc', 'Cs', 'Co', 'Cn') for c in n) or refused_in_name(n, field):   # a control, direction or spacing mark: a name nobody can type back
             raise _refused(tr(f'另称“{n}”里有看不见的字符，请重新输入', f'The other name "{n}" holds an invisible character. Type it again'), 400)
         if fold(n) in seen:
             raise _refused(tr(f'另称“{n}”写了两次', f'The other name "{n}" is written twice'), 400)

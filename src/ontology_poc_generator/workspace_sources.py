@@ -583,7 +583,7 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                 import_staging.ensure_room(folder, min(import_limits.pull_max_bytes(), max(import_staging.GROWTH_FLOOR, (counted or 0) * import_staging.ROW_BYTES)),
                                            reserve=(counted or 0) > source_connect.MAX_PULL_ROWS)   # past the old row cap: the reserve holds too
                 columns, batches = live.stream(table, cap + 1)
-                held = current_dataset(conn, dataset)
+                held = current_dataset(conn, dataset) if not dataset_hidden(conn, dataset, user) and rights.may_write_dataset(conn, user, dataset).ok else None   # the one this person may write
                 found = refused_column(columns, [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else ())
                 if found:   # a column named so that it reads otherwise than it is stored: the pull stops before anything is staged or written, saying only where and what
                     getattr(batches, 'close', lambda: None)()

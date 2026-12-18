@@ -271,10 +271,10 @@ def check_definition(conn, engine, payload: dict, user: dict | None, name: str |
     """{'content' (name, description, spec), 'reads', 'outputs', 'versions', 'ctx', 'resolved'} for a pipeline as a person wrote it: its inputs may be used, every step
     and operator checks against the columns it reads (names and types), the outputs are free to write (unless `outputs_free` is off: a preview of a draft does not write).
     TypeRefused says what is wrong. The caller drops the temporary tables (drop_temporary) when done."""
-    name = _text(payload.get('name') if name is None else name, tr('管道的名字', 'the pipeline name'), MAX_NAME)
+    name = _text(payload.get('name') if name is None else name, tr('管道的名字', 'the pipeline name'), MAX_NAME, field='name')
     if ':' in name or '/' in name or '?' in name or '#' in name or name in ('options', 'new'):
         raise TypeRefused(tr('管道的名字不能有冒号、斜杠、问号、井号，也不能叫 options 或 new', 'A pipeline name cannot contain a colon, slash, question mark or hash, and cannot be called options or new'))
-    description = _text(payload.get('description') or '', tr('说明', 'description'), MAX_DESCRIPTION, required=False, prose=True)
+    description = _text(payload.get('description') or '', tr('说明', 'description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     spec = payload.get('spec')
     if not isinstance(spec, dict) or len(_canonical(spec)) > MAX_BODY_SPEC:
         raise TypeRefused(tr('管道要写成 {"steps": […]}，不能太大', 'A pipeline must be written as {"steps": [...]} and cannot be too big'))

@@ -268,8 +268,8 @@ def view_problems(conn, row: dict) -> list[str]:
 def check_definition(conn, payload: dict, user: dict | None, name: str | None = None) -> dict:
     """The content of a view as a person wrote it: a name, the type (which this person may see), conditions on its code columns using meanings that are
     written, and/or a latest rule on columns of its dataset that can be put in order. TypeRefused says what is wrong."""
-    name = _text(payload.get('name') if name is None else name, tr('视图的名字', 'The view name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
+    name = _text(payload.get('name') if name is None else name, tr('视图的名字', 'The view name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     type_row = whole_type_row(conn, payload.get('type'), user)
     type_content = _content(type_row)
     dataset = current_dataset(conn, type_content['dataset'])
@@ -305,7 +305,7 @@ def check_definition(conn, payload: dict, user: dict | None, name: str | None = 
     formulas = _formula_conditions(conn, type_content, payload.get('derived'), user, len(filters)) if workspace_questions.ROW_ANSWERS else []
     if not filters and latest is None and not formulas:
         raise TypeRefused(tr('视图要写至少一个条件，或者“每个编号只留最新的一行”', 'A view needs at least one condition, or "keep only the latest row per key"'))
-    also = other_names.clean(payload.get('other_names'), tr(f'视图“{name}”', f'the view "{name}"'))
+    also = other_names.clean(payload.get('other_names'), tr(f'视图“{name}”', f'the view "{name}"'), 'other_names')
     return other_names.put({'name': name, 'description': description, 'type': type_content['english_name'], 'filters': filters, 'latest': latest, **({'derived': formulas} if formulas else {})}, also)
 
 

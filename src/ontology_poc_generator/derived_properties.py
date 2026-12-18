@@ -848,8 +848,8 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     english = payload.get('english_name') if english_name is None else english_name
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'An English name can only use letters, digits and underscores, start with a letter, and be at most 40 characters'))
-    name = _text(payload.get('name'), tr('名称', 'Name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False, prose=True)
+    name = _text(payload.get('name'), tr('名称', 'Name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     owner_row = whole_type_row(conn, payload.get('type'), user)
     owner = _content(owner_row)
     dataset = current_dataset(conn, owner['dataset'])
@@ -862,7 +862,7 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if kind not in KINDS and kind != 'ai':
         raise TypeRefused(tr('种类要选函数或统计', 'Choose function or statistic as the kind'))
     base = other_names.put({'english_name': english, 'name': name, 'description': description, 'type': owner['english_name'], 'kind': kind},
-                           other_names.clean(payload.get('other_names'), tr(f'派生属性“{name}”', f'the derived property "{name}"')))
+                           other_names.clean(payload.get('other_names'), tr(f'派生属性“{name}”', f'the derived property "{name}"'), 'other_names'))
     if kind == 'ai':
         body = ai_properties.check_body(conn, payload, owner, cols, model)
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': [], 'expression': None}

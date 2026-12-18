@@ -181,9 +181,9 @@ def _check_body(conn, payload: dict, prefix: str, old: dict | None = None) -> di
     english = given.get('english_name')
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'The English name may use only letters, digits and underscores, must start with a letter, and is at most 40 characters'))
-    name = _text(given.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(given.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
-    also = other_names.clean(given.get('other_names'), tr(f'“{name}”', f'"{name}"'))
+    name = _text(given.get('name'), tr('名称', 'The name'), MAX_NAME, field='name')
+    description = _text(given.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
+    also = other_names.clean(given.get('other_names'), tr(f'“{name}”', f'"{name}"'), 'other_names')
     content = other_names.put({'name': name, 'english_name': english, 'description': description}, also)
     if prefix == VALUE_TYPE_PREFIX:
         base = given.get('base')

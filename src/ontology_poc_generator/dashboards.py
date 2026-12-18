@@ -217,11 +217,11 @@ def board_sources(conn, user: dict | None, dashboard_id: int) -> dict:
 
 # --- what a board is made of ---------------------------------------------------------------------------------------------------------------------------
 
-def _clean_name(value, what: str, limit: int) -> str:
+def _clean_name(value, what: str, limit: int, field: str | None = None) -> str:
     text = value.strip() if isinstance(value, str) else ''
     if not text or len(text) > limit or '\n' in text:
         raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
-    if (code := refused_in_name(text)):
+    if (code := refused_in_name(text, field)):   # field: where the board held this text before (name_text.keeping)
         raise DashboardRefused(refusal(what, code))
     return text
 
@@ -237,7 +237,8 @@ def normalize_spec(raw) -> dict:
     for i, c in enumerate(raw['components'], 1):
         if not isinstance(c, dict):
             raise DashboardRefused(tr('组件要写成对象', 'A component must be written as an object'))
-        title = _clean_name(c.get('title'), tr(f'第 {i} 个组件的标题', f'The title of component {i}'), MAX_TITLE)
+        title = _clean_name(c.get('title'), tr(f'第 {i} 个组件的标题', f'The title of component {i}'), MAX_TITLE,
+                            f"title:{c.get('id') if isinstance(c.get('id'), str) and re.fullmatch(r'[A-Za-z0-9_-]{1,20}', c['id']) else f'c{i}'}")
         raw_chart = c.get('chart')
         ident = c.get('id') if isinstance(c.get('id'), str) and re.fullmatch(r'[A-Za-z0-9_-]{1,20}', c['id']) else f'c{i}'
         if ident in seen:
@@ -256,7 +257,8 @@ def normalize_spec(raw) -> dict:
     bar = raw.get('filters') or []
     if not isinstance(bar, list) or len(bar) > MAX_BAR or not all(isinstance(f, dict) for f in bar):
         raise DashboardRefused(tr(f'筛选条最多 {MAX_BAR} 项', f'The filter bar can have at most {MAX_BAR} items'))
-    filters = [{'field': _clean_name(f.get('field'), tr('筛选项的字段', 'The filter field'), 60), 'label': _clean_name(f.get('label') or f.get('field'), tr('筛选项的名字', 'The filter name'), MAX_TITLE)} for f in bar]
+    filters = [{'field': _clean_name(f.get('field'), tr('筛选项的字段', 'The filter field'), 60, f"filter_field:{f.get('field')}"),
+                'label': _clean_name(f.get('label') or f.get('field'), tr('筛选项的名字', 'The filter name'), MAX_TITLE, f"filter_label:{f.get('field')}")} for f in bar]
     for raw_filter, normalized in zip(bar, filters):
         op = raw_filter.get('op', 'eq')
         if op not in ('eq', 'name_is'):
@@ -311,7 +313,7 @@ def _params(raw) -> list[dict]:
         if not default or len(default) > MAX_VALUE:
             raise DashboardRefused(tr(f'参数 ${name} 要写默认值，最多 {MAX_VALUE} 个字符：看板打开时先用它算', f'The parameter ${name} needs a default of at most {MAX_VALUE} characters: the board is computed with it when opened'))
         label = p['label'] if isinstance(p.get('label'), str) and p['label'].strip() else name
-        out.append({'name': name, 'label': _clean_name(label, tr(f'参数 ${name} 的名字', f'The name of parameter ${name}'), MAX_TITLE), 'default': default})
+        out.append({'name': name, 'label': _clean_name(label, tr(f'参数 ${name} 的名字', f'The name of parameter ${name}'), MAX_TITLE, f'param:{name}'), 'default': default})
     return out
 
 
@@ -359,7 +361,7 @@ def _publish(conn, payload: dict, kept=()) -> dict:
 
 
 def _checked(conn, user: dict | None, payload: dict, kept=()) -> tuple[str, dict, dict]:
-    name = _clean_name(payload.get('name'), tr('看板的名字', 'The board name'), MAX_NAME)
+    name = _clean_name(payload.get('name'), tr('看板的名字', 'The board name'), MAX_NAME, 'name')
     spec = normalize_spec(payload.get('spec'))
     problem = next((c for c in evaluate(conn, user, spec, {}, _defaults(spec)) if c['status'] != 'ok'), None)   # a component that cannot be worked out is refused here, not found out by the readers
     if problem:

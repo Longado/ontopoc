@@ -124,8 +124,8 @@ def conditions_of(content: dict) -> list[dict]:
 def check_definition(conn, payload: dict, user: dict | None, name: str | None = None) -> dict:
     """The content of an action as a person wrote it: a name, its kind, a type this person may see, the properties it writes (not the key), its conditions and
     who may submit it. TypeRefused says what is wrong."""
-    name = _text(payload.get('name') if name is None else name, tr('行为的名字', 'The action name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True)
+    name = _text(payload.get('name') if name is None else name, tr('行为的名字', 'The action name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     kind = payload.get('kind') or 'edit'
     if kind not in KINDS:
         raise TypeRefused(tr('kind 只能是 edit（改）、create（新建）、delete（删除）或 chain（链）', 'kind must be edit, create, delete or chain'))

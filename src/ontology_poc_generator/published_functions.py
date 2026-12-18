@@ -117,12 +117,12 @@ def _writing(conn):
     return _Write()
 
 
-def _line(value, most: int, zh: str, en: str, required: bool = True, prose: bool = False) -> str:
+def _line(value, most: int, zh: str, en: str, required: bool = True, prose: bool = False, field: str | None = None) -> str:
     """A name (prose=False: name_text.refused_in_name) or a description (prose=True: control and bidi characters only), on one line."""
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > most or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text):
         _refuse(f'{zh}要写{" 1 到" if required else "最多"} {most} 个字，不能换行', f'{en} must be {"1 to " if required else "at most "}{most} characters, on one line')
-    if (code := (refused_in_prose if prose else refused_in_name)(text)):
+    if (code := (refused_in_prose if prose else refused_in_name)(text, field)):
         raise FunctionRefused(refusal(tr(zh, en), code, prose), 400, None)
     return text
 
@@ -224,8 +224,8 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     model = _model_spec(given.get('model'), [c['name'] for c in columns])
     if model:
         _no_unsent(conn, user, specs)
-    return {'kind': KIND, 'english_name': english, 'name': _line(given.get('name') or english, MAX_NAME, '名称', 'The name'),
-            'description': _line(given.get('description') or '', MAX_DESCRIPTION, '说明', 'The description', required=False, prose=True), 'code': given['code'], 'inputs': specs,
+    return {'kind': KIND, 'english_name': english, 'name': _line(given.get('name') or english, MAX_NAME, '名称', 'The name', field='name'),
+            'description': _line(given.get('description') or '', MAX_DESCRIPTION, '说明', 'The description', required=False, prose=True, field='description'), 'code': given['code'], 'inputs': specs,
             'columns': columns, **({'model': model} if model else {})}
 
 

@@ -173,7 +173,7 @@ def _clean(conn, payload: dict, user: dict | None) -> tuple[str, dict]:
     name = payload.get('name').strip() if isinstance(payload.get('name'), str) else ''
     if not name or len(name) > MAX_NAME or not name.isprintable():
         raise TypeRefused(tr(f'提醒的名字要写 1 到 {MAX_NAME} 个字，不能换行', f'A watch name must be 1 to {MAX_NAME} characters, on one line'))
-    if (code := refused_in_name(name)):
+    if (code := refused_in_name(name, 'name')):
         raise TypeRefused(refusal(tr('提醒的名字', 'The watch name'), code))
     fn = payload.get('fn') or 'count'
     if fn not in FNS:
