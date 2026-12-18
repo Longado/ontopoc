@@ -30,7 +30,7 @@ from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.name_text import keeping
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, unchanged
 from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names
 from ontology_poc_generator.workspace_store import log_write
 
@@ -113,7 +113,7 @@ def _line(value, what: str, limit: int, name: bool = False, field: str | None = 
         raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
     if name and (code := refused_in_name(text, field)):
         raise DashboardRefused(refusal(what, code))
-    return text
+    return stored_form(text) if name and field == 'name' and not unchanged(text, field) else text   # a template's name is kept NFC with one space; the old name as it was written
 
 
 def _day(value, what: str) -> str:
