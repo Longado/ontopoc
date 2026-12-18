@@ -74,7 +74,6 @@ def _headers(row) -> list[str]:
             raise SourceFileError(refusal(tr(f'第 {i} 列的表头', f'The header of column {i}'), code))
     held = kept_values('column')   # the columns of the dataset an upload updates, as it holds them (workspace_datasets._held)
     labels = [label if label is None or label in held else unicodedata.normalize('NFC', label) for label in labels]   # a header is kept NFC, as the file wrote it otherwise; a held one as it is held
-    held_keys = {key(h) for h in held}
     kept: set[int] = set()   # a column the dataset holds keeps its exact name, whatever else in the file reads like it: its rules are on that spelling (the key is for new names only)
     for i, label in enumerate(labels, start=1):
         if label is not None and label in held and label not in {labels[k - 1] for k in kept}:
@@ -96,8 +95,7 @@ def _headers(row) -> list[str]:
         third = same in ROW_NAMES and {*ROW_NAMES} - {same} <= {key(n) for n in names}   # the third of rowid, _rowid_, oid: one is kept for the row's number
         if owners.get(same, i) != i or third:
             suffix = next_suffix.get(same, 2)
-            owner = labels[owners[same] - 1] if same in owners else None
-            while key(f'{name}_{suffix}') in owners or (key(f'{name}_{suffix}') in held_keys and owner not in held):   # a suffix is a held column's name only when that column's base is held too (the same file again)
+            while key(f'{name}_{suffix}') in owners:
                 suffix += 1
             next_suffix[same] = suffix + 1
             name = f'{name}_{suffix}'
