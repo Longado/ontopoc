@@ -21,7 +21,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ontology_poc_generator import access, accounts, audit_log, lang, log_chain, mcp_server, ontology_server, schema_version as sv, source_vault, workspace_store
+from ontology_poc_generator import access, accounts, audit_log, lang, log_chain, mcp_server, ontology_server, schema_version as sv, source_vault, table_forms, workspace_store
 from ontology_poc_generator.workspace_store import open_workspace
 
 SRC = Path(__file__).resolve().parent.parent / 'src' / 'ontology_poc_generator'
@@ -546,10 +546,10 @@ class RestoredFileIsCheckedTests(Base):   # S1
 
     def test_run_views_are_dropped_and_what_the_build_makes_on_first_use_is_accepted(self):
         folder = self.tampered("CREATE VIEW \"Valid orders__0a1b2c3d\" AS SELECT * FROM current_dataset;\n"
-                               "CREATE TABLE IF NOT EXISTS outside_call (id INTEGER PRIMARY KEY, user_id INTEGER, token_id INTEGER);\n"
+                               + table_forms.FORMS['outside_call'][-1] + ";\n"
                                "CREATE TRIGGER outside_call_no_update BEFORE UPDATE ON outside_call BEGIN SELECT RAISE(ABORT, 'outside_call is append-only'); END;\n"
                                "CREATE INDEX outside_call_user ON outside_call(user_id, id);\n"
-                               "CREATE TABLE dashboard (id INTEGER PRIMARY KEY, name TEXT)")
+                               + table_forms.FORMS['dashboard'][-1])
         report = wb().restore(folder, self.base / 'new')
         with closing(raw(self.base / 'new' / 'workspace.sqlite')) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'").fetchone()[0], 0)
@@ -898,7 +898,6 @@ class SameCountTests(Base):   # round 2, item 5
         self.assertEqual(json.loads((folder / 'MANIFEST.json').read_text())['counts']['files'], report['files'])
 
 
-HISTORY = Path(__file__).parent / 'fixtures' / 'backup' / 'historical_tables.json'
 CALL_FORMS = ('"randomblob"(999999999)', '[randomblob](999999999)', '`randomblob`(999999999)', 'randomblob/**/(999999999)', 'randomblob\n(999999999)', 'randomblob -- x\n(999999999)',
               'RANDOMBLOB (999999999)')
 
@@ -943,8 +942,7 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
         self.refused('CREATE TABLE ds_9 (a TEXT CHECK (a IN (1, 2)))')
 
     def test_an_upgraded_old_data_source_table_is_not_refused(self):   # B: tls was added by an ALTER without the default the new schema has
-        history = json.loads(HISTORY.read_text())
-        old = next(r['sql'] for r in history if r['table'] == 'data_source' and ' tls ' not in r['sql'])
+        old = next(f for f in table_forms.FORMS['data_source'] if ' tls ' not in f)
         sql = FIXTURE.read_text()
         self.assertNotIn('data_source', sql)
         raw(self.data / 'workspace.sqlite', sql + ';' + old).close()
@@ -956,22 +954,38 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
         self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
         wb().restore(folder, self.base / 'new')
 
-    def test_every_statement_the_repo_has_shipped_for_a_known_table_passes(self):
-        history = json.loads(HISTORY.read_text())
-        known = wb().known_objects()['table']
-        mine = [r for r in history if r['table'] in known]
-        refused = [(r['table'], r['first_seen']) for r in mine if not wb().table_ok(r['table'], r['sql'])]
-        self.assertGreater(len(mine), 100)
-        self.assertEqual(refused, [], f'{len(refused)} of {len(mine)} historical statements are refused')
+    def test_every_form_the_repo_has_shipped_passes_and_so_does_each_as_an_upgrade_rebuilds_it(self):
+        from ontology_poc_generator.workspace_store import form_changes
+        count = 0
+        for name, forms in table_forms.FORMS.items():
+            for form in forms:
+                for text in [form] + [change(form) for change in form_changes().get(name, ())]:
+                    count += 1
+                    self.assertTrue(wb().table_ok(name, text), f'{name}: {text[:90]}')
+        self.assertGreater(count, 120)
 
-    def test_every_alter_add_column_in_src_is_one_the_check_knows(self):
-        known_modules = {'workspace_store.py', 'log_chain.py', 'agent_requests.py', 'notice_email.py', 'published_functions.py', 'import_staging.py', 'schema_version.py'}
+    def test_every_add_column_statement_in_src_is_in_the_registry(self):
+        """Statement by statement, read with ast: a written-out ALTER must be the registry's text for its column, and a statement built from names must be one of the
+        templates below, whose names the registry reads from their own modules (a new one fails here until a person puts it in the registry)."""
+        import ast
+        registry = {f'ALTER TABLE {t} ADD COLUMN {c} {d}' for (t, c), d in workspace_store.added_columns().items()}
+        templates, written = set(), set()
         for path in sorted(SRC.glob('*.py')):
-            if 'ADD COLUMN' in path.read_text(encoding='utf-8'):
-                self.assertIn(path.name, known_modules, f'{path.name} adds a column: the backup check must know its form')
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.JoinedStr):
+                    text = ''.join(v.value if isinstance(v, ast.Constant) else '{}' for v in node.values)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    text = node.value
+                else:
+                    continue
+                if text.lstrip().upper().startswith('ALTER TABLE') and 'ADD COLUMN' in text.upper():
+                    (templates if '{}' in text else written).add((path.name, text))
+        self.assertEqual({t for _, t in written} - registry, set(), 'a written-out ADD COLUMN statement the registry does not hold')
+        self.assertEqual(templates, {('workspace_store.py', 'ALTER TABLE {} ADD COLUMN {} {}'), ('workspace_store.py', 'ALTER TABLE needed_question ADD COLUMN expect_version {}'),
+                                     ('log_chain.py', 'ALTER TABLE log ADD COLUMN {} {}'), ('agent_requests.py', 'ALTER TABLE agent_request ADD COLUMN {} TEXT'),
+                                     ('notice_email.py', 'ALTER TABLE notify_delivery ADD COLUMN {} {}'), ('import_staging.py', 'ALTER TABLE rows ADD COLUMN c{} TEXT')})
         added = workspace_store.added_columns()
-        self.assertIn(('data_source', 'tls'), added)
-        self.assertIn(('log', 'hash'), {(t, c) for t, c in added} | {('log', 'hash')})
+        self.assertEqual(added[('needed_question', 'expect_version')], workspace_store.EXPECT_VERSION)
         raw(self.data / 'workspace.sqlite', FIXTURE.read_text()).close()
         with closing(raw(self.data / 'workspace.sqlite')) as conn:
             before = {t: {r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')} for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
@@ -980,7 +994,29 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
         with closing(raw(self.data / 'workspace.sqlite')) as conn:
             for table, columns in before.items():
                 for column in {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')} - columns:
-                    self.assertIn((table, column), added, f'{table}.{column} was added by the upgrade but the backup check does not know its form')
+                    self.assertIn((table, column), added, f'{table}.{column} was added by the upgrade but is not in the registry')
+
+    def test_every_create_table_form_in_src_today_is_in_table_forms(self):
+        """The file is what scripts/harvest_table_history.py writes; whoever changes a table's text runs it again (CI has a shallow clone, so this reads src, not git)."""
+        import ast
+        import importlib.util
+        from ontology_poc_generator import sql_shape
+        spec = importlib.util.spec_from_file_location('harvest', Path(__file__).resolve().parent.parent / 'scripts' / 'harvest_table_history.py')
+        harvest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harvest)
+        shipped = {(name, sql_shape.parse(text)[2:]) for name, texts in table_forms.FORMS.items() for text in texts}
+        missing = []
+        for path in sorted(SRC.glob('*.py')):
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and harvest.START.search(node.value):
+                    for text in harvest.statements(node.value):
+                        try:
+                            kind, name, items, tail = sql_shape.parse(re.sub(r'\s+', ' ', re.sub(r'--[^\n]*', '', text)))
+                        except sql_shape.Refused:
+                            continue
+                        if kind == 'table' and name not in harvest.ELSEWHERE and (name, (items, tail)) not in shipped:
+                            missing.append((path.name, name))
+        self.assertEqual(missing, [], 'run scripts/harvest_table_history.py')
 
     def test_the_tokenizer_reads_a_name_however_it_is_quoted(self):
         from ontology_poc_generator import sql_shape
@@ -1041,6 +1077,80 @@ class LinkAndRetentionReportTests(Base):   # round 3, the two LOWs
         self.assertIn(names[2], left)
         self.assertNotIn(names[2], report['removed'])
         self.assertTrue(report['warnings'])
+
+
+def add_to_column(sql: str, column: str, text: str) -> str:
+    """sql with text added to the end of one column's definition (found at brackets depth 1)."""
+    depth, at = 0, sql.index(f' {column} ')
+    for i in range(at, len(sql)):
+        depth += sql[i] == '('
+        depth -= sql[i] == ')'
+        if depth == 0 and sql[i] == ',' or depth < 0:
+            return sql[:i] + ' ' + text + sql[i:]
+    raise AssertionError(column)
+
+
+class ExactMatchTests(Base):   # round 4: a known table's text is a shipped form, item for item
+    def replace_table(self, name: str, new_sql: str) -> str:
+        return f'DROP TABLE {name}; ' + new_sql
+
+    def refused(self, sql):
+        folder = self.tampered(sql)
+        self.both_languages(wb().verify, folder)
+        self.both_languages(wb().restore, folder, self.base / 'new')
+        self.assertFalse((self.base / 'new').exists() and os.listdir(self.base / 'new'))
+        self.no_temp(self.root)
+
+    def test_a_literal_only_check_added_to_a_known_table_is_refused(self):   # B1
+        user = wb()._fresh()[('table', 'user')]
+        self.refused(self.replace_table('user', add_to_column(user, 'display_name', "CHECK (display_name IN ('x'))")))
+        self.refused(self.replace_table('user', user.replace("('viewer', 'builder', 'admin')", "('viewer', 'admin')")))
+        log = wb()._fresh()[('table', 'log')]
+        self.refused(self.replace_table('log', add_to_column(log, 'who', "CHECK (who IN ('nobody'))")))
+
+    def test_a_dropped_not_null_a_dropped_primary_key_and_a_dropped_or_changed_collate_are_refused(self):   # B2
+        session, user = wb()._fresh()[('table', 'session')], wb()._fresh()[('table', 'user')]
+        self.refused(self.replace_table('session', session.replace('user_id INTEGER NOT NULL', 'user_id INTEGER')))
+        self.refused(self.replace_table('session', session.replace('token_hash TEXT PRIMARY KEY', 'token_hash TEXT')))
+        self.assertIn('COLLATE NOCASE', user)
+        self.refused(self.replace_table('user', user.replace(' COLLATE NOCASE', '')))
+        self.refused(self.replace_table('user', user.replace('COLLATE NOCASE', 'COLLATE RTRIM')))
+
+    def test_names_glued_by_a_no_break_space_are_not_two_words(self):   # L1: SQLite reads every character from U+0080 up as part of a name
+        session = wb()._fresh()[('table', 'session')]
+        self.refused(self.replace_table('session', session.replace('created_at TEXT NOT NULL', 'created_at\xa0TEXT NOT NULL')))
+        self.refused(self.replace_table('session', session.replace('created_at TEXT NOT NULL', 'created_at TEXT\u2028NOT NULL')))
+
+    def test_a_table_text_longer_than_the_cap_is_refused(self):
+        self.refused(f'CREATE TABLE ds_9 ("{"c" * (wb().MAX_TABLE_TEXT + 1)}" TEXT)')
+
+    def test_a_dataset_table_must_be_what_the_build_writes_for_its_columns(self):
+        for sql in ('CREATE TABLE ds_9 (a INTEGER)', 'CREATE TABLE ds_9 (a TEXT, b BLOB)', 'CREATE TABLE ds_9 (a TEXT, b TEXT, a2 TEXT PRIMARY KEY)',
+                    'CREATE TABLE ds_9 (a TEXT, b TEXT, c TEXT DEFAULT 1)'):
+            with self.subTest(sql):
+                self.refused(sql)
+        folder = self.tampered('CREATE TABLE ds_9 ("a b" TEXT, "c""d" TEXT, \u8ba2\u5355 TEXT)')   # what the generator writes, and an old unquoted form
+        self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
+
+    def test_an_fts_table_must_be_what_the_build_makes_and_its_shadow_tables_too(self):
+        from ontology_poc_generator import document_answers
+        self.refused("CREATE VIRTUAL TABLE doc_terms_all USING fts5(terms, tokenize = 'unicode61')")
+        self.refused('CREATE TABLE doc_terms_all_data (x TEXT)')
+        folder = self.tampered(document_answers._SCHEMA)   # the build's own statements: the virtual tables, their shadow tables and the other document tables
+        self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
+
+    def test_a_symlinked_data_dir_is_a_refusal_with_its_own_code_in_the_asked_language(self):
+        self.workspace()
+        link = self.base / 'datalink'
+        os.symlink(self.data, link)
+        for lang_code, chinese in (('zh', True), ('en', False)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = wb().main(['--lang', lang_code, 'backup', '--data-dir', str(link), '--to', str(self.root)])
+            self.assertEqual(code, 4)
+            self.assertEqual(bool(re.search(r'[\u4e00-\u9fff]', err.getvalue())), chinese, err.getvalue())
+            self.assertNotIn('Not a directory', err.getvalue())
+        self.assertFalse(self.root.exists() and os.listdir(self.root))
 
 
 # --- guards ---------------------------------------------------------------------------------------------------------------------------------------------------
