@@ -254,13 +254,19 @@ def _legacy_declared(column: str) -> str:
     return 'INTEGER' if column in ('dataset_id', 'null_key_rows', 'distinct_rows', 'undo_of', 'batch_id') or column.endswith('user_id') else 'TEXT'
 
 
+STATIC_ADDED = (('needed_question', 'expect_version', EXPECT_VERSION), ('agent_request', 'batch_id', 'INTEGER'), ('function_run', 'trace_json', 'TEXT'))   # statements written out in their modules
+
+
 def added_columns() -> dict:
-    """{(table, column): declared} of every column legacy_open adds to a file made before it, as it declares it (one source: workspace_backup compares a restored file's
-    columns with it, because an added column does not carry the default or the NOT NULL a new file's CREATE gives it)."""
+    """{(table, column): declared} of every column any upgrade adds to an older file (every ADD COLUMN in src/: tests/test_workspace_backup.py reads the source and
+    fails on one that is not here). workspace_backup accepts such a column, appended at the end of a table's text, as the registry declares it."""
+    from ontology_poc_generator import agent_requests, notice_email
     out = {(t, c): _legacy_declared(c) for t, c in LEGACY_COLUMNS}
     out.update({(t, c): d for t, c, d in ONCE_COLUMNS})
-    out[('needed_question', 'expect_version')] = EXPECT_VERSION
+    out.update({(t, c): d for t, c, d in STATIC_ADDED})
     out.update({('log', c): d for c, d in log_chain.COLUMNS})
+    out.update({('agent_request', c): 'TEXT' for c in agent_requests.LATE_COLUMNS})
+    out.update({('notify_delivery', c): d for c, d in notice_email.DELIVERY_COLUMNS.items()})
     return out
 
 
@@ -367,7 +373,7 @@ def _never_reuse_ids(conn) -> None:
 def _rebuild_with_ids_kept(conn, todo: dict) -> None:
     conn.execute('DELETE FROM check_result WHERE dataset_id IS NOT NULL AND dataset_id NOT IN (SELECT id FROM dataset)')
     for name, sql in todo.items():
-        rebuilt = re.sub(r'\bid INTEGER PRIMARY KEY\b', 'id INTEGER PRIMARY KEY AUTOINCREMENT', sql, count=1)
+        rebuilt = _autoincrement(sql)
         assert rebuilt != sql, f'{name}: its id column is not the plain INTEGER PRIMARY KEY this migration knows'
         conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?\w+"?', f'CREATE TABLE {name}_rebuilt', rebuilt, count=1))
         conn.execute(f'INSERT INTO {name}_rebuilt SELECT * FROM {name}')
@@ -390,13 +396,33 @@ def _plain_rename(conn):
 SOURCE_KINDS_CHECK = "kind IN ('postgresql', 'mysql', 'rest', 'sqlserver')"
 
 
+def _autoincrement(sql: str) -> str:
+    return re.sub(r'\bid INTEGER PRIMARY KEY\b', 'id INTEGER PRIMARY KEY AUTOINCREMENT', sql, count=1)
+
+
+def _wider_kinds(sql: str) -> str:
+    return re.sub(r"kind IN \('postgresql', 'mysql'[^)]*\)", SOURCE_KINDS_CHECK, sql, count=1)
+
+
+def _wider_state(sql: str) -> str:
+    return sql.replace("'confirmed', 'rejected'", "'confirmed', 'needs_look', 'rejected'")
+
+
+def form_changes() -> dict:
+    """{table: [function(text) -> text]}: the rebuilds an upgrade makes to a table's own text (the same functions the migrations call). workspace_backup accepts a table
+    whose text is a shipped form or one of these rebuilt."""
+    from ontology_poc_generator import agent_requests
+    return {'dataset': [_autoincrement], 'check_result': [_autoincrement], 'user': [_autoincrement], 'data_source': [_wider_kinds], 'element_state': [_wider_state],
+            'agent_request': [agent_requests.widen_outcomes]}
+
+
 def _allow_newer_source_kinds(conn) -> None:
     """A file made before REST or SQL Server sources has a CHECK on data_source.kind that refuses them: rebuild data_source with the same rows (ids kept) and the
     wider CHECK."""
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'data_source'").fetchone()[0]
     if SOURCE_KINDS_CHECK in sql:
         return
-    rebuilt = re.sub(r"kind IN \('postgresql', 'mysql'[^)]*\)", SOURCE_KINDS_CHECK, sql, count=1)
+    rebuilt = _wider_kinds(sql)
     assert rebuilt != sql, 'data_source: its kind CHECK is not the one this migration knows'
     columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(data_source)'))
     with _plain_rename(conn):
@@ -423,7 +449,7 @@ def _allow_needs_look(conn) -> None:
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'element_state'").fetchone()[0]
     if 'CHECK' not in sql or 'needs_look' in sql:
         return
-    rebuilt = sql.replace("'confirmed', 'rejected'", "'confirmed', 'needs_look', 'rejected'")
+    rebuilt = _wider_state(sql)
     assert rebuilt != sql, 'element_state: its state CHECK is not the one this migration knows'
     columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(element_state)'))
     with _plain_rename(conn):
