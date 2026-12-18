@@ -64,6 +64,7 @@ def blank(value):
 
 RIGHTS_TABLES = ('asset_editors', 'role_def')   # custom roles and edit lists (rights.py): in every file since that card, empty while nobody uses them; main's has neither
 BATCH_TABLES = ('action_batch',)   # actions over object sets (action_batches): in every file since that card, empty while nobody runs one
+MODEL_TABLES = ('model_call', 'model_sent', 'model_call_answer', 'model_hold')   # the record of model calls (model_ledger): in every file since step 2; main's has none
 BATCH_COLUMNS = {'action_record': 'batch_id'}   # the batch a record is a child of: NULL on every record no batch made
 
 
@@ -73,10 +74,12 @@ NEW_LINES = ('board_created', 'board_changed', 'board_deleted', 'page_created', 
 
 
 def without_rights(case: unittest.TestCase, tables: dict) -> dict:
-    """`tables` (a stored() dump) as main's file would hold it: the rights tables and the batch table are checked to be there and empty, then taken out, and
+    """`tables` (a stored() dump) as main's file would hold it: the rights tables, the batch table and the model-call record are checked to be there and empty, then taken out, and
     the batch column of the action records to be NULL on every row, then taken out; the log as main kept it (as_main_log). Every other table is compared as it is."""
     for name in (*RIGHTS_TABLES, *BATCH_TABLES):
         case.assertEqual(tables.pop(name), [], name)
+    for name in MODEL_TABLES:   # main kept no record of model calls: what these hold is the run's own (the calls the fake model was asked), never part of an answer, so it is taken out unread
+        case.assertIsInstance(tables.pop(name), list, name)
     for name, column in BATCH_COLUMNS.items():
         for row in tables.get(name, []):
             case.assertIsNone(row.pop(column), (name, column))
