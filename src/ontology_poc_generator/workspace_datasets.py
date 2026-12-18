@@ -513,25 +513,26 @@ def _name(value) -> str:
     return stored_form(text)
 
 
-def _stored_name(conn, name: str, target: bool, label: str, user: dict | None) -> str:
+def _stored_name(conn, name: str, typed: str, target: bool, label: str, user: dict | None) -> str:
     """The name an upload writes under: the stored name of the dataset `name` means (name_text.resolve_name: the text itself, its NFC form, or the one dataset with
     its key), so a file named as a Mac writes it finds the dataset a Windows machine named. A new dataset (no target) takes no name that reads like one that exists
     (name_text.twin): it is refused as one that exists is, whoever the existing one is kept from. Two stored names with one key: asked which, naming only those this
-    person may see."""
+    person may see. `typed` is the name as the person or the file wrote it: a new dataset whose typed name is not the stored one it means (a file a Mac named) is a
+    conflict, one typed exactly as it is stored is refused as it always was."""
     names = [r[0] for r in conn.execute('SELECT name FROM current_dataset')]
     try:
         found = resolve_name(name, names)
     except AmbiguousName as exc:
         shown = [n for n in exc.names if not dataset_hidden(conn, n, user)]
-        raise ValueError(tr(f'{label}：“{name}”对得上不止一个数据集（{tr("、", ", ").join(f"“{n}”" for n in shown)}），请写明是哪一个', f'{label}: "{name}" matches more than one dataset ({", ".join(f"“{n}”" for n in shown)}); say which one')) from None
-    if found is not None:
-        return found
-    same = None if target else twin(name, names)
+        raise NameConflict(tr(f'{label}：“{name}”对得上不止一个数据集（{tr("、", ", ").join(f"“{n}”" for n in shown)}），请写明是哪一个', f'{label}: "{name}" matches more than one dataset ({", ".join(f"“{n}”" for n in shown)}); say which one')) from None
+    if target:   # an update: the dataset the text means, or the text as it is (plan_upload says there is none)
+        return found if found is not None else name
+    same = twin(name, names) if found is None else found if found != typed else None   # a new dataset: a name that is taken exactly is plan_upload's to refuse, as before
     if same is None:
         return name
     if dataset_hidden(conn, same, user):
-        raise ValueError(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
-    raise ValueError(tr(f'{label}：已经有叫“{same}”的数据集，和“{name}”读起来一样。要更新它，请指定数据集和方式；要新建，请换一个名字', f'{label}: there is already a dataset named "{same}", which reads the same as "{name}". To update it, name the dataset and the mode; to create a new one, pick another name'))
+        raise NameConflict(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
+    raise NameConflict(tr(f'{label}：已经有叫“{same}”的数据集，和“{name}”读起来一样。要更新它，请指定数据集和方式；要新建，请换一个名字', f'{label}: there is already a dataset named "{same}", which reads the same as "{name}". To update it, name the dataset and the mode; to create a new one, pick another name'))
 
 
 # --- a table file staged on disk (POST /api/workspace/datasets/stage), then named by an upload ---------------------------------------------------------------
@@ -877,13 +878,18 @@ def heavy(prepared: list) -> bool:
     return any(isinstance(p, dict) and p.get('_parsed') is not None and p['_parsed'].big for p in prepared or ())
 
 
+class NameConflict(ValueError):
+    """A file refused because the name it writes under reads like a dataset that exists, or like more than one (name_text): a conflict (409), not a bad request."""
+
+
 class UploadRefused(ValueError):
     """An upload nothing of which was written. str() is the whole message; `files` has the problem of each file that has one, by its position
-    in the request, without the file's name (the page shows it on that file's row)."""
+    in the request, without the file's name (the page shows it on that file's row). `status`: 409 when every problem is a NameConflict, else 400."""
 
-    def __init__(self, message: str, files: dict[int, str]):
+    def __init__(self, message: str, files: dict[int, str], status: int = 400):
         super().__init__(message)
         self.files = files
+        self.status = status
 
 
 def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
@@ -925,9 +931,8 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
         raise ValueError(tr(f'{label}：文件里有 {len(sources)} 个工作表（{tr("、", ", ").join(sources)}），更新或改名只能用于只有一个工作表的文件', f'{label}: the file has {len(sources)} sheets ({", ".join(sources)}); updating or renaming works only for a file with one sheet'))
     jobs = []
     for sheet, source in sources.items():
-        name = _name(target or (part.get('name') if len(sources) == 1 and part.get('name') else None)
-                     or (PurePath(filename).stem if len(sources) == 1 else sheet))
-        name = _stored_name(conn, name, bool(target), label, user)
+        typed = target or (part.get('name') if len(sources) == 1 and part.get('name') else None) or (PurePath(filename).stem if len(sources) == 1 else sheet)
+        name = _stored_name(conn, _name(typed), str(typed).strip(), bool(target), label, user)
         if name in taken:
             raise ValueError(tr(f'{label}：和“{taken[name]}”都要写入数据集“{name}”，一次上传里一个数据集只能写一次', f'{label}: it and "{taken[name]}" both write to the dataset "{name}", and one upload may write a dataset only once'))
         if dataset_hidden(conn, name, user):   # not theirs to see, so not theirs to write to; the name is not said to be taken either
@@ -950,7 +955,7 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
 def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
     """Every uploaded file as the writes it asks for, all checked before anything is written. UploadRefused names what is wrong with each
     file that has a problem, not only the first."""
-    jobs, taken, problems = [], {}, {}
+    jobs, taken, problems, conflicts = [], {}, {}, set()
     for i, part in enumerate(parts):
         try:
             jobs += _part_jobs(conn, part, taken, user)
@@ -959,9 +964,12 @@ def _jobs(conn, parts: list, user: dict | None = None) -> list[dict]:
         except ValueError as exc:
             label = PurePath(str(part.get('filename') or '')).name if isinstance(part, dict) else ''
             problems[i] = str(exc).removeprefix(tr(f'{label}：', f'{label}: '))
+            if isinstance(exc, NameConflict):
+                conflicts.add(i)
     if problems:
         names = [PurePath(str(p.get('filename') or '')).name if isinstance(p, dict) else '' for p in parts]
-        raise UploadRefused(tr('；', '; ').join(tr(f'{names[i]}：{m}' if names[i] else m, f'{names[i]}: {m}' if names[i] else m) for i, m in problems.items()), problems)
+        raise UploadRefused(tr('；', '; ').join(tr(f'{names[i]}：{m}' if names[i] else m, f'{names[i]}: {m}' if names[i] else m) for i, m in problems.items()), problems,
+                            409 if conflicts == set(problems) else 400)
     return jobs
 
 

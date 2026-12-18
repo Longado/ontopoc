@@ -1411,7 +1411,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     release_upload(prepared)
                     conn.close()
             except UploadRefused as exc:
-                self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
+                self.reply(exc.status, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
                 return
             except rights.RightsRefused as exc:   # a dataset that backs a type this person may not edit (rights.may_write_dataset)
                 self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})

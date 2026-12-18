@@ -471,9 +471,9 @@ class DatasetNameTests(Service):
             for name in (CAFE_NFD, CAFE.upper(), 'Orders'):
                 with self.subTest(name=ascii(name)):
                     status, body = ann.post('/api/workspace/datasets/upload', {'files': [part('x.csv', ORDERS_CSV, name=name)]}, **EN)
-                    self.assertEqual(status, 400, body)
+                    self.assertEqual(status, 409, body)
                     status, body = ann.post('/api/workspace/datasets/upload', {'files': [part(f'{name}.csv', ORDERS_CSV)]}, **EN)
-                    self.assertEqual(status, 400, body)
+                    self.assertEqual(status, 409, body)
             self.assertEqual(Rows.datasets(out), [CAFE, 'orders'])
 
     def test_r1_a_new_dataset_is_stored_under_the_nfc_name_and_a_mac_file_name_finds_the_one_there(self):
@@ -499,7 +499,7 @@ class DatasetNameTests(Service):
             self.assertEqual(body['results'][0]['name'], CAFE_NFD)   # the stored spelling is kept
             Rows.dataset_name(out, 'two', CAFE)
             status, body = ann.post('/api/workspace/datasets/upload', {'files': [part('x.csv', 'id,amount\n1,5\n', target='Caf\u00c9', mode='overwrite')]}, **EN)
-            self.assertEqual(status, 400, body)
+            self.assertEqual(status, 409, body)
             self.assertIn(CAFE, body['error'])
             self.assertIn(CAFE_NFD, body['error'])
             self.assertEqual(Rows.datasets(out), sorted([CAFE, CAFE_NFD, 'orders']))
