@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import keeping
+from ontology_poc_generator.name_text import AmbiguousName, keeping, resolve_name, stored_form, twin
 import base64
 import binascii
 import contextlib
@@ -32,7 +32,7 @@ from ontology_poc_generator.actor import actor_id_for
 from ontology_poc_generator.company_sources import TABLE_SUFFIXES, SourceFileError, _cell, load_table_file
 from ontology_poc_generator.object_actions import overwritten_by_upload
 from ontology_poc_generator.object_types import control_refusal, dataset_readers_of, element_row, has_control, one_telling, recheck_after_write
-from ontology_poc_generator.type_access import dataset_hidden
+from ontology_poc_generator.type_access import dataset_hidden, held_columns
 from ontology_poc_generator.workspace_store import (
     _DECIMAL, _INTEGER, DELETED, MODEL_TEXT_OWN_ASKED, MODEL_TEXT_OWNED, fan_note, NO_CHANGE, UPLOAD_MODES, apply_upload, carry_model_marks, current_dataset, dataset_records, drafted_by_model,
     fan_marks, log_line, model_changed, model_edited_by, model_ownable, model_written_columns, now_text as _now_text, own_request, plan_upload, set_own_request)
@@ -510,7 +510,28 @@ def _name(value) -> str:
         raise ValueError(tr(f'数据集名字要写 1 到 {MAX_NAME} 个字', f'The dataset name must be 1 to {MAX_NAME} characters'))
     if has_control(text):
         raise ValueError(control_refusal(tr('数据集名字', 'The dataset name'), text))
-    return text
+    return stored_form(text)
+
+
+def _stored_name(conn, name: str, target: bool, label: str, user: dict | None) -> str:
+    """The name an upload writes under: the stored name of the dataset `name` means (name_text.resolve_name: the text itself, its NFC form, or the one dataset with
+    its key), so a file named as a Mac writes it finds the dataset a Windows machine named. A new dataset (no target) takes no name that reads like one that exists
+    (name_text.twin): it is refused as one that exists is, whoever the existing one is kept from. Two stored names with one key: asked which, naming only those this
+    person may see."""
+    names = [r[0] for r in conn.execute('SELECT name FROM current_dataset')]
+    try:
+        found = resolve_name(name, names)
+    except AmbiguousName as exc:
+        shown = [n for n in exc.names if not dataset_hidden(conn, n, user)]
+        raise ValueError(tr(f'{label}：“{name}”对得上不止一个数据集（{tr("、", ", ").join(f"“{n}”" for n in shown)}），请写明是哪一个', f'{label}: "{name}" matches more than one dataset ({", ".join(f"“{n}”" for n in shown)}); say which one')) from None
+    if found is not None:
+        return found
+    same = None if target else twin(name, names)
+    if same is None:
+        return name
+    if dataset_hidden(conn, same, user):
+        raise ValueError(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
+    raise ValueError(tr(f'{label}：已经有叫“{same}”的数据集，和“{name}”读起来一样。要更新它，请指定数据集和方式；要新建，请换一个名字', f'{label}: there is already a dataset named "{same}", which reads the same as "{name}". To update it, name the dataset and the mode; to create a new one, pick another name'))
 
 
 # --- a table file staged on disk (POST /api/workspace/datasets/stage), then named by an upload ---------------------------------------------------------------
@@ -540,7 +561,7 @@ def stage_file(conn, stream, length: int, filename: str, user: dict | None) -> d
     file is the asker's (an upload by anyone else is told it is not there) until their upload names it or import_staging.KEEP_SECONDS pass. Refused before a
     byte is written when it is larger than ONTOPOC_UPLOAD_MAX_BYTES (413), is not a .csv or .xlsx, or the disk has no room for about twice its size (507)."""
     name = PurePath(str(filename or '')).name.strip()
-    if not name or len(name) > 200 or has_control(name):
+    if not name or len(name) > 200 or has_control(name, scripts=False):
         raise StageRefused(tr('要在 X-Filename 里写文件名（至多 200 个字）', 'Give the file name in X-Filename (at most 200 characters)'))
     if PurePath(name).suffix.lower() not in TABLE_SUFFIXES:
         raise StageRefused(tr(f'{name}：数据集只支持 {" / ".join(TABLE_SUFFIXES)} 文件', f'{name}: a dataset takes only {" / ".join(TABLE_SUFFIXES)} files'))
@@ -813,6 +834,22 @@ def _held(conn, part, user: dict | None = None) -> list[str]:
     return [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else []
 
 
+def _held_guard(conn, name: str, source: dict, mode: str | None, label: str, user: dict | None) -> None:
+    """A new version that overwrites a dataset must keep every column a rule is on (type_access.held_columns), under the same exact name: the rules are keyed by it, so
+    a column that is gone or renamed would leave its rule on nothing and its values in a column no rule covers. An update by key keeps the columns it does not name."""
+    if mode != 'overwrite':
+        return
+    records = source['records']
+    written = set(records.columns) if getattr(records, 'staged', False) else set(records[0]) if records else set()
+    every = held_columns(conn, name, None)[0]
+    lost = [c for c in every if c not in written]
+    if lost:
+        told = [c for c in lost if c in held_columns(conn, name, user)[0]]   # a column kept from this person is not named to them
+        said = tr('、', ', ').join(f'“{c}”' for c in told) + (tr(f'（另有 {len(lost) - len(told)} 列对你不可见）', f' (and {len(lost) - len(told)} kept from you)') if len(told) < len(lost) else '')
+        raise ValueError(tr(f'{label}：新的一版里没有设了限制的列 {said}，或者改了名；这些列上有查看限制或行规则，规则按列的原名认。请保留这些列，或先去掉规则',
+                            f'{label}: the new version has no column {said} that a rule is on, or has it under another name; a rule (a hidden column or a row rule) is on it by its exact name. Keep the column, or take the rule off first'))
+
+
 def _parse(conn, parsed, part: dict, preview: bool, user: dict | None = None) -> None:
     with keeping(column=_held(conn, part, user)):
         _parse_body(conn, parsed, part, preview)
@@ -890,11 +927,13 @@ def _part_jobs(conn, part, taken: dict, user: dict | None = None) -> list[dict]:
     for sheet, source in sources.items():
         name = _name(target or (part.get('name') if len(sources) == 1 and part.get('name') else None)
                      or (PurePath(filename).stem if len(sources) == 1 else sheet))
+        name = _stored_name(conn, name, bool(target), label, user)
         if name in taken:
             raise ValueError(tr(f'{label}：和“{taken[name]}”都要写入数据集“{name}”，一次上传里一个数据集只能写一次', f'{label}: it and "{taken[name]}" both write to the dataset "{name}", and one upload may write a dataset only once'))
         if dataset_hidden(conn, name, user):   # not theirs to see, so not theirs to write to; the name is not said to be taken either
             raise ValueError(tr(f'{label}：没有叫“{name}”的数据集可以写入，也不能用这个名字新建', f'{label}: there is no dataset named "{name}" to write to, and it cannot be created with this name'))
         rights.refuse_dataset(conn, user, [name])   # the rows of a type follow its edit list: 403 with the code, before the file is read into a plan
+        _held_guard(conn, name, source, mode, label, user)
         try:
             plan = plan_upload(conn, name, source['records'], mode=mode, key_columns=part.get('key_columns'),
                                rows_in=source.get('rows_read'), dropped=source.get('dropped_rows'), diff=not big, places=source.get('row_numbers'), sheet=sheet)

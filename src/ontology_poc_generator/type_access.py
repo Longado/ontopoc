@@ -170,6 +170,21 @@ def column_allowed(conn, type_element_id: str) -> dict[str, list[int]]:
     return {c: json.loads(ids) for c, ids in conn.execute('SELECT column_name, user_ids_json FROM column_access WHERE type_id = ?', (type_element_id,))}
 
 
+def held_columns(conn, dataset: str, user: dict | None) -> tuple[list[str], int]:
+    """(the columns of this dataset that a rule is on, as many as this person may be told of by name; how many more there are that are kept from them). A rule is on
+    a column when a type that reads the dataset has it kept from some people (column_access), its values hidden (value_privacy) or a row rule reading it. Rules are
+    keyed by the exact column name, so a new version that loses or renames such a column leaves its rule on nothing (workspace_datasets._held_guard)."""
+    types = [e for (e,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' AND json_extract(content_json, '$.dataset') = ? ORDER BY element_id", (dataset,))]
+    if not types:
+        return [], 0
+    marks = ','.join('?' * len(types))
+    held = {c for (c,) in conn.execute(f'SELECT column_name FROM column_access WHERE type_id IN ({marks})', types)}
+    held |= {c for (c,) in conn.execute(f'SELECT column_name FROM value_privacy WHERE type_id IN ({marks})', types)}
+    held |= {c for (c,) in conn.execute(f"SELECT column_name FROM row_rule WHERE type_id IN ({marks}) AND column_name != ''", types)}
+    kept_from_them = set().union(*(hidden_columns(conn, t, user) for t in types)) if user is not None else set()
+    return sorted(held - kept_from_them), len(held & kept_from_them)
+
+
 def hidden_columns(conn, type_element_id: str, user: dict | None) -> set[str]:
     """The columns of this type kept from this person: for them the type is the type without these properties. Admins and the local no-sign-in person: none.
     Like a row rule, keeping a column binds the dataset's column: a column kept on any type reading the same dataset is kept on this one too, so a second type

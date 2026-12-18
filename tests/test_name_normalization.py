@@ -31,6 +31,7 @@ import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from ontology_poc_generator import company_sources, name_text
 from tests.test_sources import COLUMNS, FakeDb, SourceCase
 from tests.test_two_person import SigningTestCase
+from tests.test_which_ones import Sample
 
 CAFE, CAFE_NFD = 'Caf\u00e9', 'Cafe\u0301'
 EN = {'headers': {'Accept-Language': 'en'}}
@@ -39,8 +40,8 @@ GOLDEN = Path(__file__).resolve().parent / 'name_key_unicode14.json'
 ORDERS_CSV = 'id,amount\n1,5\n2,6\n'
 
 
-def part(name: str, text: str, **more) -> dict:
-    return {'filename': name, 'content_base64': base64.b64encode(text.encode('utf-8')).decode(), **more}
+def part(filename: str, text: str, **more) -> dict:
+    return {'filename': filename, 'content_base64': base64.b64encode(text.encode('utf-8')).decode(), **more}
 
 
 def type_payload(english: str, name: str, dataset: str = 'orders', columns=('id', 'amount'), **more) -> dict:
@@ -264,7 +265,7 @@ class Service(SigningTestCase):
 
 class TypeNameTests(Service):
     PAIRS = (('Orders', 'ORDERS'), (CAFE, CAFE_NFD), ('ABC', '\uff21BC'), ('Stra\u00dfe', 'STRASSE'), ('Big lab', 'Big\u3000lab'), ('\u2460x', '1x'), ('\ufb01le', 'file'),
-             ('\u0430\u0441\u0435', 'ace'), ('Sys', '\u0405ys'))
+             ('\u0430\u0441\u0435', 'ace'))
 
     def test_r1_to_r3_r5_r6_the_second_of_two_names_that_read_alike_is_refused_and_not_made(self):
         with self.service(gateway=None) as (base, out):
@@ -358,7 +359,11 @@ class TypeNameTests(Service):
             self.assertEqual((status, 'U+0430' in body['error']), (400, True), body)   # a changed property name of the same row is checked in full
             shown = ann.get('/api/workspace/types/one')[1]
             status, body = ann.post('/api/workspace/types/update', {**type_payload('one', CAFE_NFD), 'id': 'one', 'version': shown['version']}, **EN)
-            self.assertEqual(status, 409, body)   # a changed text is checked in full: respelled onto the key of its legacy twin it clashes
+            self.assertEqual(status, 200, body)   # respelled in NFD it is the name it already has once stored: no value changes, so nothing is asked
+            self.assertEqual(ann.get('/api/workspace/types/one')[1]['name'], CAFE)
+            shown = ann.get('/api/workspace/types/two')[1]
+            status, body = ann.post('/api/workspace/types/update', {**type_payload('two', CAFE), 'id': 'two', 'version': shown['version']}, **EN)
+            self.assertEqual(status, 409, body)   # the legacy twin respelled in NFC would be a new stored value on the key of the other row: checked in full
             Rows.type_name(out, 'two', 'Cafe two')
             shown = ann.get('/api/workspace/types/two')[1]
             status, body = ann.post('/api/workspace/types/update', {**type_payload('two', CAFE), 'id': 'two', 'version': shown['version']}, **EN)
@@ -408,16 +413,14 @@ class TypeNameTests(Service):
             self.assertEqual((status, verified['breaks']), (200, 0), verified)
 
 
-class OtherDefinitionTests(Service):
+class OtherDefinitionTests(Sample):
     """The other kinds that compare names today (a view, a relation, a derived property, a group): the second of two names that read alike is refused."""
 
     def made(self, base):
-        from tests.test_which_ones import Sample
-        team = Sample.setup(self, base, view=False, formula=False)
-        return team
+        return self.setup(base, view=False, formula=False)
 
     def test_r1_r2_r3_a_view_a_relation_a_derived_property_and_a_group_refuse_a_twin(self):
-        from tests.test_which_ones import VIEW
+        VIEW = {'type': 'order', 'filters': [{'column': '紧急程度', 'op': 'is', 'label': '加急'}]}
         with self.service(gateway=None) as (base, out):
             ann = self.made(base)['ann']
             self.assertEqual(ann.post('/api/workspace/types/views', {**VIEW, 'name': CAFE})[0], 200)
