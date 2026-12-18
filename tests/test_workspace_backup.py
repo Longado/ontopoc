@@ -548,6 +548,7 @@ class RestoredFileIsCheckedTests(Base):   # S1
         folder = self.tampered("CREATE VIEW \"Valid orders__0a1b2c3d\" AS SELECT * FROM current_dataset;\n"
                                + table_forms.FORMS['outside_call'][-1] + ";\n"
                                "CREATE TRIGGER outside_call_no_update BEFORE UPDATE ON outside_call BEGIN SELECT RAISE(ABORT, 'outside_call is append-only'); END;\n"
+                               "CREATE TRIGGER outside_call_no_delete BEFORE DELETE ON outside_call BEGIN SELECT RAISE(ABORT, 'outside_call is append-only'); END;\n"
                                "CREATE INDEX outside_call_user ON outside_call(user_id, id);\n"
                                + table_forms.FORMS['dashboard'][-1])
         report = wb().restore(folder, self.base / 'new')
@@ -1229,20 +1230,20 @@ class HarvestScopeTests(unittest.TestCase):   # round 6: only what main shipped 
                 (repo / 'src').mkdir(exist_ok=True)
                 (repo / 'src' / 'm.py').write_text(f'SQL = "{sql}"\n')
             git('init', '-q', '-b', 'main')
-            write('CREATE TABLE t (a TEXT)')
+            write('CREATE TABLE shipped_thing (a TEXT)')
             git('add', '-A')
             git('commit', '-q', '-m', 'shipped first')
             git('checkout', '-q', '-b', 'side')
-            write('CREATE TABLE t (a TEXT, weak TEXT)')   # an intermediate commit: never shipped
+            write('CREATE TABLE shipped_thing (a TEXT, weak TEXT)')   # an intermediate commit: never shipped
             git('commit', '-q', '-am', 'weak')
-            write('CREATE TABLE t (a TEXT, b TEXT NOT NULL CHECK (b IN (\'x\')))')
+            write('CREATE TABLE shipped_thing (a TEXT, b TEXT NOT NULL CHECK (b IN (\'x\')))')
             git('commit', '-q', '-am', 'final')
             git('checkout', '-q', 'main')
             git('merge', '-q', '--no-ff', '-m', 'Merge pull request', 'side')
             forms, _, commits = harvest.harvest(repo, 'main', working_tree=False)
             texts = sorted(forms.values())
             self.assertEqual(commits, 2)   # the first commit and the merge
-            self.assertEqual(texts, ["CREATE TABLE t (a TEXT)", "CREATE TABLE t (a TEXT, b TEXT NOT NULL CHECK (b IN ('x')))"])
+            self.assertEqual(texts, ["CREATE TABLE shipped_thing (a TEXT)", "CREATE TABLE shipped_thing (a TEXT, b TEXT NOT NULL CHECK (b IN ('x')))"])
 
 
 # --- guards ---------------------------------------------------------------------------------------------------------------------------------------------------

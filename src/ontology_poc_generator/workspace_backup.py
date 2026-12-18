@@ -245,6 +245,7 @@ def schema_problems(conn) -> tuple[dict, list[str]]:
     wanted_triggers = {f'{t}_no_{k}': _trigger_sql(t, k) for t in APPEND_ONLY for k in ('update', 'delete')}
     bad: dict = {}
     run_views = []
+    tables, triggers = set(), {}
     for kind, name, table, sql in conn.execute('SELECT type, name, tbl_name, sql FROM sqlite_master').fetchall():
         raw, sql = sql or '', _flat(re.sub(r'--[^\n]*', '', sql or ''))
         ok = True
@@ -265,13 +266,22 @@ def schema_problems(conn) -> tuple[dict, list[str]]:
             ok = False
         if not ok:
             bad[kind] = bad.get(kind, 0) + 1
+        elif kind == 'table':
+            tables.add(name)
+        elif kind == 'trigger':
+            triggers[name] = sql
+    expected = {name: _flat(text) for (kind, name), text in fresh.items() if kind == 'trigger'}   # a new file's triggers are all expected
+    expected.update({f'{t}_no_{k}': _trigger_sql(t, k) for t in APPEND_ONLY if t in tables for k in ('update', 'delete')})   # and a first-use table's, once the table is there
+    missing = sum(1 for name, text in expected.items() if triggers.get(name) != text)
+    if missing:   # a dropped trigger is not repaired on opening a file that is already at this version, so a file that lacks one is refused
+        bad['missing trigger'] = missing
     return bad, run_views
 
 
 def _problem_error(bad: dict) -> BackupError:
     parts = ', '.join(f'{n} {k}' for k, n in sorted(bad.items()))
-    return _err(f'这份备份里的数据库带有本版本不会建立的内容（{parts}），所以不打开它，也不恢复。可能是被人改过，或是更新版本的 OntoPoc 做的。没有做任何改动。',
-                f'The database in this backup holds objects this build never makes ({parts}), so it is not opened and not restored. It may have been changed by hand, or made by a '
+    return _err(f'这份备份里的数据库和本版本建出来的不一致（{parts}：多了本版本不会建立的内容，或缺了应有的触发器），所以不打开它，也不恢复。可能是被人改过，或是更新版本的 OntoPoc 做的。没有做任何改动。',
+                f'The database in this backup does not match what this build makes ({parts}: objects it never makes, or triggers it lacks), so it is not opened and not restored. It may have been changed by hand, or made by a '
                 'newer OntoPoc. Nothing was changed.')
 
 
