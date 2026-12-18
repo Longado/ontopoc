@@ -152,13 +152,15 @@ class NameRuleTests(unittest.TestCase):
         for bad, code in (('Caf\u200d\u00e9', 'U+200D'), ('a\u200cb', 'U+200C'), ('\u200dab', 'U+200D'), ('\u00e9\u200cx', 'U+200C'), ('e\u0301\u200dx', 'U+200D'),
                           ('\u8ba2\u200d\u5355', 'U+200D'), ('\u0430\u200db', 'U+200D'), ('\u03b1\u200cb', 'U+200C'), ('\u0663\u200dA', 'U+200D'),
                           ('\u0915\u0967\u200d', 'U+200D'), ('\u3042\u200d', 'U+200D'), ('\uac00\u200c', 'U+200C'), ('1 \u200d', 'U+200D'),
-                          ('\U0001f469\u200d', 'U+200D'), ('\u2764\ufe0f\u200dx', 'U+200D')):   # the last two: a joiner into no emoji
+                          ('\U0001f469\u200d', 'U+200D'), ('\u2764\ufe0f\u200dx', 'U+200D'),
+                          ('\u0645\u200dA', 'U+200D'), ('\u0645\u200d', 'U+200D'), ('\u200d\u0645', 'U+200D'), ('\u0645\u200d\u0915', 'U+200D'),
+                          ('\u0645\u200c ', 'U+200C'), ('\u0915\u200d\u0661', 'U+200D')):   # the last three: a letter on one side only, or another script's   # the last two: a joiner into no emoji
             with self.subTest(name=bad.encode('unicode_escape')):
                 self.assertEqual(self.refused(bad), code)
 
     def test_a_joiner_after_a_joining_script_is_kept(self):
         for good in (PERSIAN, HINDI, '\u1780\u17d2\u200d\u1799', '\u0d9a\u0dca\u200d\u0dbb', '\u0710\u200c\u0712', '\u07ca\u200c\u07cb', '\u1820\u200d\u1821',
-                     '\u1000\u103a\u200c\u1001', '\u0f40\u200d'):
+                     '\u1000\u103a\u200c\u1001', '\u0f40\u200d\u0f41'):
             with self.subTest(name=good.encode('unicode_escape')):
                 self.assertIsNone(self.refused(good))
 
@@ -203,6 +205,22 @@ class NameRuleTests(unittest.TestCase):
         for good in (PERSIAN, HINDI, FAMILY, FLAG, 'a\u200cb', 'Caf\u200d\u00e9', 'a\u200eb\u200f\u061c', 'a\ufe0f', 'x\u200by', 'a\tb\nc'):
             with self.subTest(text=good.encode('unicode_escape')):
                 self.assertIsNone(refused_in_prose(good))
+
+
+class SurrogateTests(Downloads):
+    """A lone surrogate (U+D800-U+DFFF, which no encoding can write) in a name or description is the normal refusal, naming the field and the code."""
+
+    def test_a_lone_surrogate_is_refused_in_a_name_and_a_description(self):
+        from ontology_poc_generator.name_text import refused_in_name, refused_in_prose
+        self.assertEqual(refused_in_name('a\ud800b'), 'U+D800')
+        self.assertEqual(refused_in_prose('a\udfffb'), 'U+DFFF')
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            for field, other in (('name', {}), ('description', {'name': 'Orders 60'})):
+                status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order60', 'name': 'Orders 60', **other, field: 'x\ud800y'}, headers={'Accept-Language': 'en'})
+                self.assertEqual(status, 400, body)
+                self.assertIn('U+D800', body['error'])
+                self.assertIn(field, body['error'].lower())
 
 
 class OtherNameRouteTests(unittest.TestCase):
