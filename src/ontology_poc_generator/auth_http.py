@@ -125,6 +125,12 @@ def person_only(path: str) -> str:
     if path == '/api/workspace/checked':
         return tr('核对过的数要由本人登录页面来记，令牌不能记（不论令牌的范围）。请登录团队应用，在看板卡片上或自己存下的回答上点“核对过”。',
                   'A checked number is recorded by a person signed in to the page, not with a token (whatever its scope). Sign in to the team app and choose Mark as checked on the board card or on your saved answer.')
+    if path in ('/api/workspace/permissions', '/api/workspace/row-rules', '/api/workspace/column-access', '/api/workspace/types/privacy'):
+        return tr('谁能看到什么（类型名单、行规则、列权限、取值是否发给模型）要由本人登录页面来改，令牌不能改（不论令牌的范围）：它决定别人能看到哪些数据。请登录团队应用，打开“权限”。',
+                  'Who sees what (type lists, row rules, column access, whether values go to the model) is changed by a person signed in to the page, not with a token (whatever its scope): it decides what other people can see. Sign in to the team app and open Permissions.')
+    if path.startswith('/api/users') or path == '/api/settings':
+        return tr('账号、角色、令牌和设置要由管理员本人登录页面来改，令牌不能改（不论令牌的范围）。请登录团队应用，打开“用户”或“设置”。',
+                  'Accounts, roles, tokens and settings are changed by an admin signed in to the page, not with a token (whatever its scope). Sign in to the team app and open Users or Settings.')
     if path.startswith('/api/workspace/writeback'):
         return tr('写回由本人登录页面来设置、试发和重发，令牌不能做（不论令牌的范围）：它会用保存的密钥把团队的数据发到外部系统。请登录团队应用，在行为页的“写回”里做。',
                   'Write-back is set up, test-sent and resent by a person signed in to the page, not with a token (whatever its scope): it sends the team\'s data to an outside system with the saved secret. Sign in to the team app and use Write-back on the action\'s page.')

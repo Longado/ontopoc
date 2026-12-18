@@ -21,7 +21,7 @@ Needs: a Linux server with Docker and its Compose plugin, a domain whose DNS poi
 git clone https://github.com/Longado/ontopoc && cd ontopoc/deploy/demo
 cp demo.env.example demo.env      # fill in ONTOPOC_DOMAIN and the demo's own model key
 docker compose --env-file demo.env up -d --build
-docker compose --env-file demo.env logs ontopoc | grep -i password   # the demo admin's password, printed once on the first start
+docker compose --env-file demo.env exec ontopoc cat /data/demo-admin-password.txt   # the demo admin's password: written once on the first start to a file only its owner reads, never to the log
 ```
 
 The seed makes this admin before the service starts, so the page's first-admin setup (the one-time setup code, [DEPLOY.md](../../docs/DEPLOY.md#1-accounts)) is never offered on the demo.

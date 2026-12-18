@@ -311,3 +311,15 @@ class TextTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AuditCsvFormulaTests(unittest.TestCase):
+    """Security review finding 2(b): nothing but a fixed word guarded a cell of the audit export from starting with = + - @; the rule is on every cell and header."""
+
+    def test_every_cell_and_header_goes_through_the_csv_neutraliser(self):
+        from ontology_poc_generator import audit_log
+        line = {'at': '=2026', 'who': '@who', 'token': {'label': '+tok'}, 'element_id': '-el', 'change': '=chg', 'text': '=HYPERLINK("x")', 'ip': '@1.2.3.4'}
+        self.assertEqual(audit_log.csv_row(line, True), ["'=2026", "'@who", "'+tok", "'-el", "'=chg", "'=HYPERLINK(\"x\")", "'@1.2.3.4"])
+        with mock.patch.object(audit_log, 'tr', lambda zh, en: '=' + en):   # the header row too
+            self.assertEqual(audit_log.csv_header(False), ["'=time", "'=who", "'=token", "'=element", "'=kind", "'=text"])
+            self.assertEqual(audit_log.csv_header(True)[-1], "'=ip")

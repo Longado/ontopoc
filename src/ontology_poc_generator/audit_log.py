@@ -343,6 +343,13 @@ def csv_row(line: dict, admin: bool) -> list[str]:
     return [str(_csv_cell(c)) for c in cells]
 
 
+def csv_header(admin: bool) -> list[str]:
+    """The export's header row, each cell as the dataset CSV writes it (a header is a cell too)."""
+    from ontology_poc_generator.workspace_datasets import _csv_cell
+    names = [tr('时间', 'time'), tr('谁', 'who'), tr('令牌', 'token'), tr('元素', 'element'), tr('类别', 'kind'), tr('内容', 'text')] + ([tr('地址', 'ip')] if admin else [])
+    return [str(_csv_cell(n)) for n in names]
+
+
 def export(conn, user, query: dict) -> tuple[bytes, str, dict]:
     """GET /api/workspace/audit/export: (the CSV, its file name, its headers): every line the same filter gives this reader, in the same order, read in one
     transaction; past downloads.MAX_ROWS lines refused (413). An admin's carries the chain's head (lines:hash12), so a kept export can catch a later
@@ -365,7 +372,7 @@ def export(conn, user, query: dict) -> tuple[bytes, str, dict]:
     rows, headers = downloads.read_once(conn, read)
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow([tr('时间', 'time'), tr('谁', 'who'), tr('令牌', 'token'), tr('元素', 'element'), tr('类别', 'kind'), tr('内容', 'text')] + ([tr('地址', 'ip')] if admin else []))
+    writer.writerow(csv_header(admin))
     writer.writerows(rows)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
     return out.getvalue().encode('utf-8-sig'), f'audit-{stamp}.csv', headers

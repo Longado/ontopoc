@@ -319,6 +319,10 @@ SOURCE_POSTS = ('/api/workspace/sources', '/api/workspace/sources/update', '/api
 # Registering, changing, deleting and testing an outside MCP server (outside_mcp) are an admin's at the page: each opens an outbound connection with a sealed secret,
 # and its tool list is what an agent profile may call. Reading the servers and the calls stays open.
 MCP_SERVER_POSTS = ('/api/workspace/mcp-servers', '/api/workspace/mcp-servers/update', '/api/workspace/mcp-servers/delete', '/api/workspace/mcp-servers/test')
+# What decides who sees which type, row or column, or whether a column's values go to the model: the admin's permissions page and a builder's privacy mark. They
+# are admin-role (or, for the mark, a builder's) acts that a token must not do: an admin's all-scope token could widen every limit on the team (security review
+# 2026-12, finding 1). The audit line would name the token, but the change would already be made.
+ACCESS_POSTS = ('/api/workspace/permissions', '/api/workspace/row-rules', '/api/workspace/column-access', '/api/workspace/types/privacy')
 SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/api/workspace/needed/delete', '/api/workspace/needed/run',
                    # an AI-generated derived property: what it asks the model, the sample a person labels and the count against it, and the calls that work out its values
                    '/api/workspace/types/derived/ai', '/api/workspace/types/derived/ai/update', '/api/workspace/types/derived/ai/draw', '/api/workspace/types/derived/ai/label',
@@ -347,13 +351,24 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a value type or a shared property is written, edited and deleted by a builder at the page: no token writes one (shared_definitions, D17)
                    '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete',
                    # a measure is written, edited and deleted by a builder at the page: no token writes one (measures, D17)
-                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS + ('/api/workspace/model/choose',)
+                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS + ('/api/workspace/model/choose',) + ACCESS_POSTS
+
+
+# The only admin-role POSTs a request that carries a token may call. Empty: every admin POST of the table sets who sees what (row rules, column access, type
+# lists), or an account, a role, a credential, a source, a model or an MCP server, and none of that is an agent's to do with an admin's token (security review
+# 2026-12, finding 1). A new admin route is refused to tokens until someone lists it here on purpose, with the reason beside it, and in
+# tests/test_token_no_access_change.py.
+TOKEN_ADMIN_POSTS: tuple[str, ...] = ()
 
 
 def token_allows(method: str, path: str) -> bool:
     """Whether a request that carries a token (of any scope) may call this route at all: everything but the acts in PERSON_ONLY_POSTS, SIGNED_IN_POSTS and
-    WRITEBACK_POSTS."""
-    return not (method == 'POST' and (path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS or path in WRITEBACK_POSTS))
+    WRITEBACK_POSTS, and every admin-role POST the table lists unless it is in TOKEN_ADMIN_POSTS (an allow-list: a new admin route is closed to tokens by default)."""
+    if method != 'POST':
+        return True
+    if path in PERSON_ONLY_POSTS or path in SIGNED_IN_POSTS or path in WRITEBACK_POSTS:
+        return False
+    return not (route_role(method, path) == 'admin' and path not in TOKEN_ADMIN_POSTS)
 
 
 def required_role(method: str, path: str) -> str:
