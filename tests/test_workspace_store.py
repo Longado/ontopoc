@@ -246,6 +246,7 @@ class WorkspaceStoreTests(unittest.TestCase):
             conn.execute("INSERT INTO dataset(id, name, version, file_sha256, rows_in, rows_stored, table_name, imported_at) VALUES (5, 'a', 1, 's', 1, 1, 'ds_1', 'now')")
             conn.execute("INSERT INTO check_result(element_id, check_type, query, status, dataset_id) VALUES ('key:a(x)', 'key_unique', 'q', 'passed', 5)")
             conn.execute("INSERT INTO check_result(element_id, check_type, query, status, dataset_id) VALUES ('key:gone(x)', 'key_unique', 'q', 'passed', 99)")
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             again = open_workspace(path)
             self.addCleanup(again.close)
@@ -270,6 +271,7 @@ class UserIdsTests(unittest.TestCase):
             first = accounts.create_user(conn, 'ada', 'Ada', 'admin', 'correct horse battery', 'test', must_change=False)
             last = accounts.create_user(conn, 'bob', 'Bob', 'viewer', 'correct horse battery', 'test', must_change=False)
             token = accounts.start_session(conn, first['id'])
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             again = open_workspace(path)
             self.addCleanup(again.close)
@@ -294,6 +296,7 @@ class UserIdsTests(unittest.TestCase):
             conn.execute('CREATE TABLE ds_gone (x TEXT)')
             conn.execute('CREATE VIEW v__left AS SELECT x FROM ds_gone')
             conn.execute('DROP TABLE ds_gone')   # a run's view whose data table was deleted: sqlite refuses a plain rename while it is there
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             again = open_workspace(path)
             self.addCleanup(again.close)
@@ -312,6 +315,7 @@ class UserIdsTests(unittest.TestCase):
             conn.execute("CREATE TABLE user (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('viewer', 'builder', 'admin')),"
                          " password_hash TEXT, disabled INTEGER NOT NULL DEFAULT 0, must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_login_at TEXT, provider TEXT NOT NULL DEFAULT 'local', attrs_json TEXT)")
             conn.execute("INSERT INTO user(username, display_name, role, created_at) VALUES ('ada', 'Ada', 'admin', 'now')")
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             import ontology_poc_generator.workspace_store as store
             rebuilds, failures, real = [], [], store._rebuild_with_ids_kept

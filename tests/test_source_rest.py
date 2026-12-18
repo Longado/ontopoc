@@ -517,6 +517,7 @@ class OldFileTests(unittest.TestCase):
             for i, name in ((3, '旧库'), (7, '另一个'), (9, '删掉的')):
                 conn.execute("INSERT INTO data_source(id, name, kind, host, port, database, username, secret, created_at, updated_at) VALUES (?, ?, 'mysql', 'db', 3306, 'd', 'u', 's', 't', 't')", (i, name))
             conn.execute('DELETE FROM data_source WHERE id = 9')   # the highest id was given out once: it is never given out again
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             conn = open_workspace(path)
             try:

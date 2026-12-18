@@ -390,6 +390,7 @@ class MarkingTests(FanSumTests):
                         old.execute('ALTER TABLE column_fan DROP COLUMN origin')
                     if 'measured' in lacks:
                         old.execute('DROP TABLE column_fan_measured')
+                    old.execute('PRAGMA user_version = 0')   # as a file main wrote: no version yet, so opening it runs the old steps
                     old.commit()
                     old.close()
                     for _ in range(2):

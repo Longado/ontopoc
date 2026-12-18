@@ -657,7 +657,7 @@ PRIMITIVES = {   # the writers themselves, and the migration: what calls them is
     'workspace_store.import_records': 'stores a version; its callers are listed',
     'workspace_store.apply_upload': 'stores a planned upload through import_records; its callers are listed',
     'workspace_store._set_current': 'import_records making an earlier version with the same content current again',
-    'workspace_store.open_workspace': 'a file made before current_dataset: the latest version of each name, once, on opening',
+    'workspace_store.legacy_open': 'a file made before current_dataset: the latest version of each name, once, on opening (step 1 of schema_version)',
     'workspace_store.carry_model_marks': "a version's model-written marks carried from the one it was written over; its callers are listed",
     'workspace_store.set_own_request': "a version's waiting request to own its model-written words; its callers are listed",
     'workspace_datasets.delete_dataset': 'removes a dataset with every version; its callers are listed',
