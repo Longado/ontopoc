@@ -1,6 +1,7 @@
 """The import limits are settings (import_limits, G6 step 4): unset, each is today's constant; set, the service uses the value; an unusable value is not used. An
 admin reads the values with their settings on the readiness answer, anyone signed in the values only."""
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -36,6 +37,7 @@ class PullFixture:
     def setUp(self):
         super().setUp()
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.conn = open_workspace(self.tmp / 'workspace.sqlite')
         self.addCleanup(self.conn.close)
         self.db = FakeDb({'orders': (COLUMNS, orders())})
