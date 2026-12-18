@@ -300,6 +300,60 @@ class Seed(unittest.TestCase):
                 server.server_close()
                 thread.join(5)
 
+    def test_the_password_file_is_never_written_through_a_symlink(self):
+        """Review follow-up: a symlink planted at the password file's place is refused, not followed; its target stays as it was and nothing is seeded."""
+        import contextlib
+        import io
+        import os
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'demo'
+            target.mkdir()
+            outside = Path(tmp) / 'precious.txt'
+            outside.write_text('keep me\n')
+            outside.chmod(0o644)
+            (target / demo.PASSWORD_FILE).symlink_to(outside)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    demo.main(['seed', '--data-dir', str(target)])
+            self.assertIn('symlink', str(caught.exception))
+            self.assertEqual(outside.read_text(), 'keep me\n')
+            self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o644)
+            self.assertTrue((target / demo.PASSWORD_FILE).is_symlink())
+            self.assertFalse((target / demo.READY).exists())
+            self.assertFalse((target / demo.MARKER).exists())   # refused before the seed made anything
+            self.assertFalse(os.path.exists(target / 'workspace.sqlite'))
+
+    def test_a_stale_password_file_the_seed_wrote_is_replaced_and_another_file_is_refused(self):
+        import os
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'demo'
+            target.mkdir()
+            stale = target / demo.PASSWORD_FILE
+            stale.write_text('old\n')
+            stale.chmod(0o644)   # not what the seed writes (0600): refused, not removed
+            with self.assertRaises(SystemExit):
+                demo.seed(target)
+            self.assertEqual(stale.read_text(), 'old\n')
+            stale.chmod(0o600)
+            result = demo.seed(target)
+            self.assertEqual(stale.read_text(), result['password'] + '\n')
+            self.assertEqual(stat.S_IMODE(stale.stat().st_mode), 0o600)
+
+    def test_a_failed_password_write_leaves_no_ready_marker(self):
+        """Review follow-up: the password is written before the ready marker, so a seeded but passwordless volume never reads as finished."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'demo'
+            with mock.patch.object(demo, '_write_password', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    demo.seed(target)
+            self.assertFalse((target / demo.READY).exists())
+            result = demo.seed(target, force_fresh=True)   # it can be started over
+            self.assertTrue((target / demo.READY).is_file())
+            self.assertEqual((target / demo.PASSWORD_FILE).read_text(), result['password'] + '\n')
+
     def test_a_seed_that_stops_early_can_be_started_over(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'demo'
