@@ -307,5 +307,69 @@ class SuiteTests(unittest.TestCase):
             self.assertIsInstance(value, (int, float), name)
 
 
+LEAKS = """
+import multiprocessing, os, tempfile, time, unittest
+class T(unittest.TestCase):
+    def test_leaks_a_folder_and_a_manager(self):
+        folder = tempfile.mkdtemp()
+        open(os.path.join(folder, 'workspace.sqlite'), 'w').close()
+        time.sleep({sleep})
+"""
+
+
+class NothingLeftInTheTempFolder(unittest.TestCase):
+    """A run leaves nothing behind in the user's temp folder: each check gives the child a private temp folder and
+    counts what is left in it (so other sessions' entries cannot disturb the count)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.addCleanup(self.dir.cleanup)
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.home.iterdir())
+
+    def test_the_runner_deletes_its_run_folder_and_what_a_test_leaks_in_it(self):
+        tests = made_up_suite(self.root, {'test_a': LEAKS.format(sleep=0), 'test_b': LEAKS.format(sleep=0)})
+        done = run(tests, '-j', '2', TMPDIR=str(self.home))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.left(), [])
+
+    def test_the_runner_deletes_its_run_folder_when_it_is_terminated(self):
+        tests = made_up_suite(self.root, {'test_a': LEAKS.format(sleep=30)})
+        env = {**os.environ, 'TMPDIR': str(self.home)}
+        proc = subprocess.Popen([sys.executable, str(RUNNER), '--tests', str(tests), '-j', '1'], cwd=tests.parent, env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and not any(self.home.glob('ontopoc-tests-*/test_a-*/tmp*')):
+                time.sleep(0.1)
+            self.assertTrue(any(self.home.glob('ontopoc-tests-*/test_a-*/tmp*')), 'the test never started')
+            proc.terminate()
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        self.assertEqual(self.left(), [])
+
+    def test_keep_tmp_opts_out(self):
+        tests = made_up_suite(self.root, {'test_a': LEAKS.format(sleep=0)})
+        done = run(tests, '-j', '1', TMPDIR=str(self.home), ONTOPOC_KEEP_TMP='1')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.left()), 1)
+
+    def test_a_representative_subset_run_by_unittest_leaves_nothing(self):
+        modules = ['test_first_admin_setup', 'test_import_limits', 'test_streaming_pull', 'test_owl_export', 'test_memory_round14',
+                   'test_store_wal', 'test_audit_log', 'test_pipeline_python']
+        done = subprocess.run([sys.executable, '-m', 'unittest', *[f'tests.{m}' for m in modules]], cwd=ROOT,
+                              env={**os.environ, 'TMPDIR': str(self.home), 'PYTHONPATH': str(ROOT / 'src')},
+                              capture_output=True, text=True, timeout=600)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        self.assertEqual(self.left(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

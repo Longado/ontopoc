@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
-from ontology_poc_generator.marker_text import PASSING, hidden
+from ontology_poc_generator.name_text import keeping
+from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose
 import contextlib
 import contextvars
 import json
@@ -96,24 +97,26 @@ def dataset_columns(conn, dataset_id: int) -> dict[str, dict]:
 
 
 def has_control(text: str) -> bool:
-    """Whether a name holds a control character (Unicode Cc; a tab is let through) or an invisible format character (Cf, and the default-ignorable code points
-    marker_text.hidden reads: the bidi overrides and isolates, zero-width spaces and joiners, tag characters; the emoji joiner and the presentation selectors pass,
-    as marker_text lets them). A control character breaks the sheet title of a download and garbles its file name; a format character makes a name read otherwise
-    than it is stored (U+202E), in the page and in the logs. So a new name with one is refused (_text, and a dataset's name: workspace_datasets._name). A name
-    stored before is read as it is: a download leaves the characters out of its file name and sheet title (workspace_datasets.plain_name)."""
-    return any(c != '\t' and unicodedata.category(c) == 'Cc' for c in text) or any(unicodedata.category(c) == 'Cf' and c not in PASSING for c in text) or hidden(text)
+    """Whether a name holds a character it may not (name_text.refused_in_name): a control character (a tab is let through), a bidi embedding, override or isolate,
+    or an invisible spacer. A control character breaks the sheet title of a download and garbles its file name; a bidi override makes a name read otherwise than
+    it is stored (U+202E), in the page and in the logs. What scripts and emoji need (ZWNJ, ZWJ, LRM, RLM, variation selectors, tags) passes. So a new name with one
+    is refused (_text, and a dataset's name: workspace_datasets._name). A name stored before is read as it is: a download leaves the characters out of its file
+    name and sheet title (workspace_datasets.plain_name)."""
+    return refused_in_name(text) is not None
 
 
-def control_refusal(what: str) -> str:
-    return tr(f'{what}里有控制字符或不可见的格式字符，请删掉', f'{what} holds a control character or an invisible format character; take it out')
+def control_refusal(what: str, text: str = '', prose: bool = False) -> str:
+    code = (refused_in_prose if prose else refused_in_name)(text) or 'U+0000'
+    return refusal(what, code, prose)
 
 
-def _text(value, what: str, limit: int, required: bool = True) -> str:
+def _text(value, what: str, limit: int, required: bool = True, prose: bool = False, field: str | None = None) -> str:
+    """A name (prose=False) or a description (prose=True) as kept, trimmed, on one line."""
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > limit or '\n' in text:
         raise TypeRefused(tr(f'{what}要写 1 到 {limit} 个字，不能换行', f'{what} must be 1 to {limit} characters, on one line') if required else tr(f'{what}最多 {limit} 个字，不能换行', f'{what} must be at most {limit} characters, on one line'))
-    if has_control(text):
-        raise TypeRefused(control_refusal(what))
+    if (refused_in_prose if prose else refused_in_name)(text, field):   # field: where an old definition kept this text (name_text.keeping): it passes unchanged there only
+        raise TypeRefused(control_refusal(what, text, prose))
     return text
 
 
@@ -254,9 +257,9 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'The English name may use only letters, digits and underscores, must start with a letter, and is at most 40 characters'))
     if english.casefold() == 'new':
         raise TypeRefused(tr('英文名不能叫 new：页面的“新建”用了这个地址', 'The English name cannot be "new": the New page uses that address'))
-    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
-    also = other_names.clean(payload.get('other_names'), tr(f'对象类型“{name}”', f'the object type "{name}"'))
+    name = _text(payload.get('name'), tr('名称', 'The name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
+    also = other_names.clean(payload.get('other_names'), tr(f'对象类型“{name}”', f'the object type "{name}"'), 'other_names')
     dataset = _readable_dataset(conn, payload.get('dataset'), user)
     if dataset is None:
         raise TypeRefused(tr(f'没有叫“{payload.get("dataset")}”的数据集', f'There is no dataset named "{payload.get("dataset")}"'), 404)
@@ -292,12 +295,12 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         enum = p.get('enum') is True
         if enum and (kind not in CODE_TYPES or not col['counts']):
             raise TypeRefused(tr(f'“{column}”不能当代码列：代码列要是整数或文本，而且取值不超过 20 个', f'"{column}" cannot be a code column: a code column must be integer or text, with at most 20 values'))
-        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME)
+        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME, field=f'property:{column}')
         if shown.casefold() in shown_names:
             raise TypeRefused(tr(f'属性名称“{shown}”重复了', f'The property name "{shown}" is repeated'))
         shown_names.add(shown.casefold())
         said = {'column': column, 'name': shown, 'type': kind, 'enum': enum, **(_use_key(use) if use else {})}   # the use is kept only when there is one
-        properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'))))
+        properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'), f'other_names:{column}')))
     other_names.check_properties(properties)
     content = other_names.put({'name': name, 'english_name': english, 'description': description, 'dataset': dataset['name'], 'key': list(key), 'properties': properties}, also)
     posted = payload.get('enums') or {}
@@ -535,7 +538,8 @@ def update_type(conn, payload: dict, who: str | None, user: dict | None = None) 
         raise TypeRefused(tr('这个对象类型在你打开之后被改了，请刷新后再改', 'This object type was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     kept = {} if payload.get('rules') is not None else {'rules': old.get('rules', [])}   # a request that says nothing of the rules keeps them; [] takes them away
-    content, posted, warnings, key_check = check_definition(conn, keep_other_names({**payload, **kept, 'english_name': old['english_name']}, old), old['english_name'], user)   # and nothing of the other names, keeps those
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content, posted, warnings, key_check = check_definition(conn, keep_other_names({**payload, **kept, 'english_name': old['english_name']}, old), old['english_name'], user)   # and nothing of the other names, keeps those
     check_names_free(conn, content)
     dataset = current_dataset(conn, content['dataset'])
     cols = dataset_columns(conn, dataset['id'])

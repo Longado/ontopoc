@@ -46,6 +46,7 @@ from pathlib import PurePath
 
 from ontology_poc_generator import case_check, company_sources
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.object_types import ENGLISH_NAME, TypeRefused, _confirmers, _content, element_row, held_note, write_confirmation
 from ontology_poc_generator.workspace_datasets import drafted_file_name, drafted_headers
 from ontology_poc_generator.workspace_store import SelfConfirmation, StaleElement, element_ids, element_state_writes, now_text
@@ -346,6 +347,8 @@ def _line(value, most: int) -> str:
     text = value.strip() if isinstance(value, str) else ''
     if not text or len(text) > most or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text):
         _refuse(f'名称要写 1 到 {most} 个字，不能换行', f'The name must be 1 to {most} characters, on one line')
+    if (code := refused_in_name(text)):
+        raise TemplateRefused(refusal(tr('名称', 'The name'), code), 400)
     return text
 
 

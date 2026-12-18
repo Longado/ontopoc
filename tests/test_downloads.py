@@ -354,10 +354,10 @@ class NameSafetyTests(Downloads):
             self.assertEqual(ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order4', 'name': 'Orders\t4'})[0], 200)   # a tab is let through
 
     def test_a_name_with_a_format_character_is_refused_but_an_emoji_joiner_is_not(self):
-        """Security review finding 3: U+202E and the other Unicode format characters (Cf) spoof a name in the page and the logs; refused as a control character is."""
+        """Security review finding 3: U+202E and the other characters that spoof a name in the page and the logs (bidi overrides and isolates, invisible spacers) are refused as a control character is; a joiner that scripts and emoji need is not (test_name_characters)."""
         with self.service(gateway=None) as (base, out):
             ann = self.setup(base, view=False)['ann']
-            for bad in ('evil\u202egpj', 'a\u200bb', 'a\u2066b', 'a\u200cb', 'a\ufeffb', 'a\U000e0041b'):
+            for bad in ('evil\u202egpj', 'a\u200bb', 'a\u2066b', 'a\ufeffb'):
                 with self.subTest(name=bad.encode('unicode_escape')):
                     status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order2', 'name': bad}, headers={'Accept-Language': 'en'})
                     self.assertEqual((status, 'control character' in body.get('error', '')), (400, True), body)

@@ -36,6 +36,7 @@ import unicodedata
 from ontology_poc_generator import pipeline_llm, pipeline_python, rights
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose, keeping
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, TypeRefused, _confirmers, _content, _visible, element_row, enum_id, held_note, presented_row, type_id, write_confirmation)
@@ -116,10 +117,13 @@ def _writing(conn):
     return _Write()
 
 
-def _line(value, most: int, zh: str, en: str, required: bool = True) -> str:
+def _line(value, most: int, zh: str, en: str, required: bool = True, prose: bool = False, field: str | None = None) -> str:
+    """A name (prose=False: name_text.refused_in_name) or a description (prose=True: control and bidi characters only), on one line."""
     text = value.strip() if isinstance(value, str) else ''
     if (required and not text) or len(text) > most or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in text):
         _refuse(f'{zh}要写{" 1 到" if required else "最多"} {most} 个字，不能换行', f'{en} must be {"1 to " if required else "at most "}{most} characters, on one line')
+    if (code := (refused_in_prose if prose else refused_in_name)(text, field)):
+        raise FunctionRefused(refusal(tr(zh, en), code, prose), 400, None)
     return text
 
 
@@ -220,8 +224,8 @@ def _check(conn, user: dict | None, payload: dict, old: dict | None = None) -> d
     model = _model_spec(given.get('model'), [c['name'] for c in columns])
     if model:
         _no_unsent(conn, user, specs)
-    return {'kind': KIND, 'english_name': english, 'name': _line(given.get('name') or english, MAX_NAME, '名称', 'The name'),
-            'description': _line(given.get('description') or '', MAX_DESCRIPTION, '说明', 'The description', required=False), 'code': given['code'], 'inputs': specs,
+    return {'kind': KIND, 'english_name': english, 'name': _line(given.get('name') or english, MAX_NAME, '名称', 'The name', field='name'),
+            'description': _line(given.get('description') or '', MAX_DESCRIPTION, '说明', 'The description', required=False, prose=True, field='description'), 'code': given['code'], 'inputs': specs,
             'columns': columns, **({'model': model} if model else {})}
 
 
@@ -325,7 +329,8 @@ def update(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         if not verdict.ok:
             raise FunctionRefused(verdict.text, 403, verdict.code)
         _version(row, payload)
-        content = _check(conn, user, payload, _content(row))
+        with keeping(_content(row)):   # a name or text it already holds is not refused again by a newer rule
+            content = _check(conn, user, payload, _content(row))
         if content != _content(row):
             _write(conn, row, content, who)
         return view(conn, user, element_row(conn, row['element_id']))

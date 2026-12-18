@@ -24,7 +24,7 @@ docker compose --env-file demo.env up -d --build
 docker compose --env-file demo.env exec ontopoc cat /data/demo-admin-password.txt   # the demo admin's password: written once on the first start to a file only its owner reads, never to the log
 ```
 
-The seed makes this admin before the service starts, so the page's first-admin setup (the one-time setup code, [DEPLOY.md](../../docs/DEPLOY.md#1-accounts)) is never offered on the demo.
+The seed makes this admin before the service starts, so the page's first-admin setup (the one-time setup code, [DEPLOY.md](../../docs/DEPLOY.md#1-accounts)) is never offered on the demo. The password file is `demo-admin-password.txt` in the data folder (`/data` in the container); sign in once, then delete it: `docker compose --env-file demo.env exec ontopoc rm /data/demo-admin-password.txt`.
 
 Every `docker compose` command in this folder needs `--env-file demo.env`: the file names the domain, and Compose stops without it.
 

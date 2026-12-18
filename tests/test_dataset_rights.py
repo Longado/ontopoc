@@ -151,6 +151,70 @@ class DatasetWriteTests(DatasetRightsCase):
                 conn.close()
 
 
+class HeldColumnTests(DatasetRightsCase):
+    """A column name the dataset already holds is let through again on an upload or pull only for someone who may write that dataset (workspace_datasets._held):
+    a person who may not write it, or to whom it is hidden, is held to the header rule, and what they are told holds only a position and a code."""
+    BAD = 'a\u200bb'
+
+    def legacy(self, out):
+        """The dataset 订单 as it was stored before the rule: one column named with a zero-width space."""
+        conn = sqlite3.connect(out / 'workspace.sqlite')
+        try:
+            conn.execute('UPDATE "column" SET name = ? WHERE name = ? AND dataset_id IN (SELECT id FROM dataset WHERE name = ?)', (self.BAD, '金额', '订单'))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def upload(self, client, **more):
+        rows = [{'订单号': f'N{i}', self.BAD: str(i)} for i in range(3)]
+        return client.post('/api/workspace/datasets/upload', {'files': [csv_part('x', rows, target='订单', mode='overwrite', **more)]}, **EN)
+
+    def held(self, out, ids, who):
+        from ontology_poc_generator import workspace_datasets
+        conn = open_workspace(out / 'workspace.sqlite')
+        try:
+            return workspace_datasets._held(conn, {'target': '订单'}, accounts.get_user(conn, ids[who]))
+        finally:
+            conn.close()
+
+    def test_the_held_header_passes_for_the_writer_and_is_refused_to_one_who_may_not_write_it(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            self.legacy(out)
+            self.assertIn(self.BAD, self.held(out, ids, 'ann'))   # the owner may write it
+            self.assertIn(self.BAD, self.held(out, ids, 'bob'))   # on the list
+            self.assertEqual(self.held(out, ids, 'carl'), [])      # a builder off the list reads it but may not write it: nothing is kept for them
+            status, body = self.upload(team['carl'])
+            self.assertNotEqual(status, 200, body)
+            self.assertNotIn(self.BAD, json.dumps(body, ensure_ascii=False))
+            self.assertEqual(self.upload(team['bob'])[0], 200)   # the writer: the header it already holds passes
+
+    def test_a_dataset_hidden_from_someone_keeps_nothing_for_them_and_names_no_column(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            self.legacy(out)
+            self.ok(team['admin'].post('/api/workspace/permissions', {'type': 'order', 'visible_to': [ids['ann'], ids['bob']]}))
+            self.assertEqual(self.held(out, ids, 'carl'), [])
+            status, body = self.upload(team['carl'])
+            self.assertNotEqual(status, 200, body)
+            text = json.dumps(body, ensure_ascii=False)
+            self.assertNotIn(self.BAD, text)
+            self.assertNotIn('订单号', text)   # none of the dataset's columns
+            self.assertIn(self.BAD, self.held(out, ids, 'bob'))
+
+    def test_a_pull_into_another_dataset_does_not_take_the_held_header(self):
+        with self.service() as (base, out):
+            team, ids = self.world(base)
+            self.legacy(out)
+            self.db = FakeDb({'orders': (['订单号', self.BAD], [('N1', '1')]), 'extra': (['订单号', self.BAD], [('N2', '2')])})
+            run = self.ok(team['ann'].post('/api/workspace/sources/pull', {'source': '订单库', 'table': 'extra', 'name': '另一个'}))['run']
+            self.assertNotEqual(run['status'], 'success', run)   # a new dataset holds no such column: the rule applies
+            self.assertIn('U+200B', json.dumps(run, ensure_ascii=False))
+            self.assertNotIn(self.BAD, json.dumps(run, ensure_ascii=False))
+            run = self.ok(team['ann'].post('/api/workspace/sources/refresh', {'dataset': '订单'}))['run']
+            self.assertEqual(run['status'], 'success', run)   # its own dataset: the header it holds passes
+
+
 class ScheduleRightsTests(DatasetRightsCase):
     SOURCE_SCHEDULE = {'name': 'orders hourly', 'kind': 'source', 'target': '订单库', 'cadence': 'hourly', 'minute': 0, 'tz': 'UTC'}
 

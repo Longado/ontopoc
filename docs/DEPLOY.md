@@ -23,7 +23,7 @@ There is no default account or password. Make the first admin in one of two ways
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # asks for the account and password (at least 12 characters); if you forget it, use reset-password in the same tool
 ```
 
-The tool speaks English when the terminal's locale is English (`LANG=en_US.UTF-8`) and Chinese otherwise; `--lang en` or `--lang zh` chooses. The public demo (`deploy/demo`) builds its admin before the service starts, so it never offers setup.
+The tool speaks English when the terminal's locale is English (`LANG=en_US.UTF-8`) and Chinese otherwise; `--lang en` or `--lang zh` chooses. The public demo (`deploy/demo`) builds its admin before the service starts, so it never offers setup. The seed writes that admin's password to `demo-admin-password.txt` in the demo's data folder (readable by its owner only, never in the log); delete the file after the first sign-in.
 
 The admin creates everyone else on the Users page. A **viewer** can only look and ask; a **builder** can also upload data, change definitions and confirm other people's definitions; an **admin** can also manage people, sources and permissions. A new account must change its temporary password on first sign-in. There are two kinds of token. One a person makes on My account works within that person's role, but in the team app it cannot confirm, approve or record a checked number (the person must do those signed in to the page); it is for their own scripts. One an admin issues for someone on the AI tool access page is read-only by default and expires after 90 days; it is for outside agents.
 

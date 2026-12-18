@@ -63,7 +63,9 @@ class PerCallMemoTests(MemoryCase):
         model = MemoryModel(AMOUNT, {'items': [TICKET_WORDS]})
         with self.service(gateway=model) as (base, out):
             team, desk = self.made(base, out, model)
-            copy = Path(tempfile.mkdtemp()) / 'workspace.sqlite'
+            copy_dir = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, copy_dir, True)
+            copy = copy_dir / 'workspace.sqlite'
             source = sqlite3.connect(out / 'workspace.sqlite')
             target = sqlite3.connect(copy)
             source.backup(target)

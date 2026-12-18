@@ -5,6 +5,7 @@ with a list) is the oracle: it is what every pull did before."""
 import os
 import re
 import sqlite3
+import shutil
 import tempfile
 import threading
 import tracemalloc
@@ -90,7 +91,7 @@ class Fixture(unittest.TestCase):
         super().setUp()
         use('zh')
         self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: [p.unlink() for p in sorted(self.tmp.rglob('*'), reverse=True) if p.is_file()])
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.conn = open_workspace(self.tmp / 'workspace.sqlite')
         self.addCleanup(self.conn.close)
         self.db = None
