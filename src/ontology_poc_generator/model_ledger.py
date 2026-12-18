@@ -41,11 +41,13 @@ ACTOR_KINDS = ('person', 'token', 'schedule', 'run', 'local', 'unknown')
 OUTCOMES = ('ok', 'request', 'not_json', 'blocked_off', 'blocked_cap', 'blocked_actor')
 _Z = '%Y-%m-%dT%H:%M:%SZ'
 _FLOOR = f"strftime('{_Z}', 'now', '-{FLOOR_DAYS} days')"
+_TIME_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
+_NEAR = f"(NEW.at < strftime('{_Z}', 'now', '-1 day') OR NEW.at > strftime('{_Z}', 'now', '+1 day'))"   # a row is written when its call is made: never back-dated, never from the future
 
 SCHEMA_STATEMENTS = (
     'CREATE TABLE IF NOT EXISTS model_sent (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, json TEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS model_call ('
-    'id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, month TEXT NOT NULL, '
+    f'id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL CHECK (at GLOB {_TIME_GLOB!r}), month TEXT NOT NULL, '
     f"actor_kind TEXT NOT NULL CHECK (actor_kind IN ({', '.join(repr(k) for k in ACTOR_KINDS)})), "
     'user_id INTEGER, token_id INTEGER, actor_label TEXT, surface TEXT NOT NULL, job_kind TEXT, job_id TEXT, model TEXT, prompt_version TEXT, '
     'sent_id INTEGER REFERENCES model_sent(id), kinds_json TEXT NOT NULL DEFAULT \'[]\', tokens_in INTEGER, tokens_out INTEGER, tokens_est INTEGER, '
@@ -54,10 +56,17 @@ SCHEMA_STATEMENTS = (
     'CREATE INDEX IF NOT EXISTS model_call_month ON model_call(month, user_id)',
     'CREATE INDEX IF NOT EXISTS model_call_job ON model_call(job_id)',
     'CREATE INDEX IF NOT EXISTS model_call_at ON model_call(at)',
-    'CREATE TABLE IF NOT EXISTS model_call_answer (job_id TEXT PRIMARY KEY, answer_id INTEGER NOT NULL, at TEXT NOT NULL)',
+    f'CREATE TABLE IF NOT EXISTS model_call_answer (job_id TEXT PRIMARY KEY, answer_id INTEGER NOT NULL, at TEXT NOT NULL CHECK (at GLOB {_TIME_GLOB!r}))',
     'CREATE TABLE IF NOT EXISTS model_hold (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, tokens INTEGER NOT NULL, at TEXT NOT NULL)',   # the cap's reservations: a later build
     "CREATE TRIGGER IF NOT EXISTS model_call_no_update BEFORE UPDATE ON model_call BEGIN SELECT RAISE(ABORT, 'model_call is append-only'); END",
     f"CREATE TRIGGER IF NOT EXISTS model_call_no_delete BEFORE DELETE ON model_call WHEN OLD.at >= {_FLOOR} BEGIN SELECT RAISE(ABORT, 'model_call rows younger than {FLOOR_DAYS} days stay'); END",
+    f"CREATE TRIGGER IF NOT EXISTS model_call_at_near_now BEFORE INSERT ON model_call WHEN {_NEAR} BEGIN SELECT RAISE(ABORT, 'a row is written when its call is made'); END",
+    "CREATE TRIGGER IF NOT EXISTS model_call_new_id BEFORE INSERT ON model_call WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM model_call WHERE id = NEW.id) "
+    "BEGIN SELECT RAISE(ABORT, 'model_call rows are never replaced'); END",
+    "CREATE TRIGGER IF NOT EXISTS model_sent_new_row BEFORE INSERT ON model_sent WHEN (NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM model_sent WHERE id = NEW.id)) "
+    "OR EXISTS (SELECT 1 FROM model_sent WHERE hash = NEW.hash) BEGIN SELECT RAISE(ABORT, 'model_sent rows are never replaced'); END",
+    f"CREATE TRIGGER IF NOT EXISTS model_call_answer_new_row BEFORE INSERT ON model_call_answer WHEN EXISTS (SELECT 1 FROM model_call_answer WHERE job_id = NEW.job_id) OR {_NEAR} "
+    "BEGIN SELECT RAISE(ABORT, 'a link is written once, when its answer is saved'); END",
     "CREATE TRIGGER IF NOT EXISTS model_sent_no_update BEFORE UPDATE ON model_sent BEGIN SELECT RAISE(ABORT, 'model_sent is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS model_sent_no_delete BEFORE DELETE ON model_sent WHEN EXISTS (SELECT 1 FROM model_call WHERE sent_id = OLD.id) "
     "BEGIN SELECT RAISE(ABORT, 'a set a call used stays'); END",
@@ -340,7 +349,7 @@ class Ledger:
                 sent_id = None
                 if sent_json is not None:
                     digest = hashlib.sha256(sent_json.encode('utf-8')).hexdigest()
-                    conn.execute('INSERT OR IGNORE INTO model_sent(hash, json) VALUES (?, ?)', (digest, sent_json))
+                    conn.execute('INSERT INTO model_sent(hash, json) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM model_sent WHERE hash = ?)', (digest, sent_json, digest))   # a set is written once; the write lock is held
                     sent_id = conn.execute('SELECT id FROM model_sent WHERE hash = ?', (digest,)).fetchone()[0]
                 values = (_stamp(at), _stamp(at)[:7], who.kind, who.user_id, who.token_id, who.label, surface, ticket.job_kind, ticket.job_id, None if model is None else clean_name(model)[:100], 
                           None if prompt_version is None else clean_name(prompt_version), sent_id, json.dumps(list(kinds)), tokens_in, tokens_out, ticket.estimate, cost, price_in, price_out, outcome, error_code, ms)
@@ -388,7 +397,7 @@ def _busy() -> float:
 def link_answer(conn, job_id: str, answer_id: int) -> None:
     """The calls of a job served this answer (written once, when the answer is saved)."""
     with log_chain.atomic(conn):
-        conn.execute('INSERT OR IGNORE INTO model_call_answer(job_id, answer_id, at) VALUES (?, ?, ?)', (job_id, answer_id, _stamp(_now())))
+        conn.execute('INSERT INTO model_call_answer(job_id, answer_id, at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM model_call_answer WHERE job_id = ?)', (job_id, answer_id, _stamp(_now()), job_id))
 
 
 def prune(conn, keep_days: int = DEFAULT_KEEP_DAYS, now: datetime | None = None) -> dict:
