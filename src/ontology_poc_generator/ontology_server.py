@@ -267,7 +267,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     close_to_others(output_dir)   # a folder made before this was a rule may be open to every account on the machine
     running = code_fingerprint(code_dir)
     prices = prices_from_env()
-    if gateway is not None:   # every model call, from any agent, leaves one row in the workspace file (model_ledger); the old call file is no longer written
+    if gateway is not None:   # every model call, from any agent, leaves one row in the workspace file (model_ledger), and the call file keeps its line as before
         gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices, ledger=model_ledger.Ledger(output_dir / 'workspace.sqlite', sign_in=not no_auth))
         gateway.models = model_choice.parse_models(os.environ.get('EIP_MODELS'), gateway.model)   # the models an admin may choose from, on the same provider and key
         if (output_dir / 'workspace.sqlite').exists():
