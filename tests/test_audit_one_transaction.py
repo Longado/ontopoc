@@ -136,6 +136,20 @@ class AccountSites(AccountTestCase):
         self.assertEqual(lines(self.conn, 'password_reset'), 1)
         self.assertTrue(accounts.verify_password('another long password', self.conn.execute('SELECT password_hash FROM user WHERE id = ?', (self.bob['id'],)).fetchone()[0]))
 
+    def test_a_sign_in_whose_line_cannot_be_written_leaves_no_trace_of_the_sign_in(self):
+        with failing_append('login'), self.assertRaises(sqlite3.OperationalError):
+            self.sign_in('bob')
+        self.assertIsNone(self.conn.execute('SELECT last_login_at FROM user WHERE id = ?', (self.bob['id'],)).fetchone()[0])
+        self.assertFalse(self.conn.in_transaction)
+        self.sign_in('bob')
+        self.assertEqual((self.conn.execute('SELECT last_login_at IS NOT NULL FROM user WHERE id = ?', (self.bob['id'],)).fetchone()[0], lines(self.conn, 'login')), (1, 1))
+
+    def test_a_sign_in_that_makes_a_stronger_hash_writes_it_with_its_line(self):
+        with mock.patch.object(accounts, 'SCRYPT_N', 2 ** 11):   # the hash on file is cheaper than the cost now asked
+            self.sign_in('bob')
+        self.assertEqual(lines(self.conn, 'login'), 1)
+        self.assertRegex(self.conn.execute('SELECT password_hash FROM user WHERE id = ?', (self.bob['id'],)).fetchone()[0], r'^scrypt\$2048\$')
+
     def test_a_function_in_the_callers_transaction_joins_it_and_leaves_commit_and_rollback_to_the_caller(self):
         self.conn.execute('BEGIN IMMEDIATE')
         accounts.set_role(self.conn, self.admin, self.bob['id'], 'viewer')
