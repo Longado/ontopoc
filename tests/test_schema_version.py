@@ -209,29 +209,42 @@ class NewerFile(Base):
         self.assertEqual(sha(path), before)
         self.assertEqual([p.name for p in self.folder.iterdir()], ['workspace.sqlite'])   # no -wal, no -shm, no backup
 
-    def test_a_request_gets_the_message_and_one_log_line_not_a_500(self):   # card 3, section 11 item 7
+    def test_a_refused_file_gives_every_caller_one_generic_503_and_the_log_the_detail_once(self):   # card 3, section 11 item 7, security round 2
         path = self.v1()
         set_version(path, 0)
         open_workspace(path).close()
         server = ontology_server.make_server(port=0, output_dir=self.folder)
         thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
         thread.start()
+
+        def ask(url, language):
+            conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            conn.request('GET', url, headers={'Accept-Language': language})
+            reply = conn.getresponse()
+            body = reply.read().decode('utf-8', 'replace')
+            conn.close()
+            return reply.status, body
         try:
-            set_version(path, sv.current() + 1)
+            set_version(path, sv.current() + 1)   # a newer build opened it under the running service
             errors = io.StringIO()
             with redirect_stderr(errors):
-                answers = []
-                for _ in range(3):
-                    conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
-                    conn.request('GET', '/api/auth/me', headers={'Accept-Language': 'en'})
-                    reply = conn.getresponse()
-                    answers.append((reply.status, json.loads(reply.read())))
-                    conn.close()
+                answers = [ask(url, language) for url in ('/', '/api/me', '/api/v1/objects') for language in ('en', 'zh')]
             for status, body in answers:
-                self.assertEqual(status, 503)
-                self.assertIn('schema version', body['error'])
-                self.assertIn(str(sv.current() + 1), body['error'])
-            self.assertEqual(errors.getvalue().count('schema version'), 1)   # said once, not once per request
+                self.assertEqual(status, 503, body)
+                for secret in (str(sv.current() + 1), str(sv.current()), __import__('ontology_poc_generator').__version__, str(self.folder), 'sqlite', 'SQLite', 'schema version'):
+                    self.assertNotIn(secret, body)
+            self.assertEqual(errors.getvalue().count('schema version'), 1)   # the detail is in the log, once
+            self.assertIn(str(sv.current() + 1), errors.getvalue())
+            # an upgrade that cannot be made at run time (the folder opened to others, the file older) is as plain to the caller and keeps its detail for the log
+            set_version(path, 0)
+            os.chmod(self.folder, 0o770)
+            self.addCleanup(os.chmod, self.folder, 0o700)
+            with redirect_stderr(errors):
+                status, body = ask('/api/me', 'en')
+            self.assertEqual(status, 503)
+            for secret in (str(self.folder), 'chmod', 'sqlite', 'SQLite'):
+                self.assertNotIn(secret, body)
+            self.assertIn(str(self.folder), errors.getvalue())
         finally:
             server.shutdown()
             server.server_close()
