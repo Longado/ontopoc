@@ -373,6 +373,16 @@ def create_user(conn, username, display_name, role, password, by: str, must_chan
 def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -> dict:
     """The user for a right name and password. A wrong name, a wrong password, a disabled account and an account without a password all
     answer the same words after the same work; too many tries answer how long to wait. The try is counted before the password is checked."""
+    return _sign_in(conn, limiter, username, password, client, False, None)[0]
+
+
+def sign_in(conn, limiter: LoginLimiter, username, password, client: str, ending: str | None = None) -> tuple[dict, str]:
+    """(the user, a new session's token): authenticate, and the session is made in the same write as the sign-in line, so a password reset cannot fall between them
+    and leave a session made with the old password. `ending`: the session this browser already had, ended with it."""
+    return _sign_in(conn, limiter, username, password, client, True, ending)
+
+
+def _sign_in(conn, limiter: LoginLimiter, username, password, client: str, with_session: bool, ending: str | None) -> tuple[dict, str | None]:
     name = fold(username)[:64] if isinstance(username, str) else ''
     typed = name
     if not USERNAME.fullmatch(name):
@@ -391,21 +401,46 @@ def authenticate(conn, limiter: LoginLimiter, username, password, client: str) -
         limiter.refund(conn, name, client)   # nothing was checked, so nothing failed
         raise
     if row and good and stored and not row[4]:
-        rehashed = hash_password(password) if needs_rehash(stored) else None   # the slow part, before the write lock is taken
-        with log_chain.atomic(conn):   # the sign-in line, the time and a stronger hash: all or none
-            if conn.execute('SELECT password_hash FROM user WHERE id = ?', (row[0],)).fetchone() == (stored,):   # a reset since the password was checked ends this sign-in
-                _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
-                conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
-                if rehashed:
-                    conn.execute('UPDATE user SET password_hash = ? WHERE id = ? AND password_hash = ?', (rehashed, row[0], stored))
-                signed_in = True
-            else:
-                signed_in = False
-        if signed_in:
-            limiter.refund(conn, name, client)
-            return _public(row[:-1])
+        refused = None
+        for attempt in (0, 1):   # a second only when the stored hash moved (another sign-in upgraded it) and the typed password still fits the new one
+            rehashed = hash_password(password) if needs_rehash(stored) else None   # the slow part, before the write lock is taken
+            token = None
+            with log_chain.atomic(conn):   # the sign-in line, the time, a stronger hash and the session: all or none
+                now = conn.execute('SELECT password_hash, disabled FROM user WHERE id = ?', (row[0],)).fetchone()
+                if now is not None and now[1]:
+                    refused = 'disabled'   # disabled since it was read
+                elif now == (stored, 0):
+                    _log(conn, row[1], f'user:{row[0]}', 'login', user_id=row[0], ip=_printable(client))
+                    conn.execute('UPDATE user SET last_login_at = ? WHERE id = ?', (_stamp(_now()), row[0]))
+                    if rehashed:
+                        conn.execute('UPDATE user SET password_hash = ? WHERE id = ? AND password_hash = ?', (rehashed, row[0], stored))
+                    if with_session:
+                        end_session(conn, ending)   # signing in again ends the session this browser already had
+                        token = start_session(conn, row[0])
+                    refused = None
+                else:
+                    refused = now[0] if now and now[0] else 'changed'
+            if token is not None or (refused is None and not with_session):
+                limiter.refund(conn, name, client)   # once, whichever look it took
+                return _public(row[:-1]), token
+            if refused == 'disabled':
+                break
+            if attempt == 0 and refused != 'changed':
+                try:
+                    again = verify_password(password, refused)   # against the hash that is stored now, outside the lock
+                except Busy:
+                    limiter.refund(conn, name, client)
+                    raise
+                if again:
+                    stored = refused
+                    continue
+            refused = 'changed'
+            break
+        if refused == 'disabled':
+            limiter.refund(conn, name, client)   # the password was right: not a failed try, and the person is told why they cannot come in
+            raise AccountError(disabled_failure(), 403)
         # the password was changed under this sign-in: what was typed is not the password any more, so it fails as a wrong one (and stays counted)
-    if row and good and stored and row[4]:
+    elif row and good and stored and row[4]:
         limiter.refund(conn, name, client)   # the password was right: not a failed try, and the person is told why they cannot come in
         raise AccountError(disabled_failure(), 403)
     _log(conn, '(sign-in)', 'login', 'login_failed', {'name': _printable(typed) if row else '(unknown name)'}, user_id=None, ip=_printable(client))   # what a stranger typed is data, not a signature; a name no account has is not kept: it may be a password typed into the wrong box; the address in its own column, which retention reaches (audit_log)
