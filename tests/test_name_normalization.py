@@ -29,6 +29,7 @@ from pathlib import Path
 
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from ontology_poc_generator import company_sources, name_text
+from tests.test_dashboards import BoardCase
 from tests.test_sources import COLUMNS, FakeDb, SourceCase
 from tests.test_two_person import SigningTestCase
 from tests.test_which_ones import Sample
@@ -284,6 +285,12 @@ class TypeNameTests(Service):
                 with self.subTest(given=ascii(given)):
                     self.assertEqual(ann.post('/api/workspace/types', type_payload(f'n{i}', given))[0], 200)
                     self.assertEqual(ann.get(f'/api/workspace/types/n{i}')[1]['name'], stored)
+
+    def test_r9_a_machine_id_is_still_ascii(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world(base)['ann']
+            self.assertEqual(ann.post('/api/workspace/types', type_payload('\uff2frders', 'Wide id'))[0], 400)
+            self.assertEqual(ann.post('/api/workspace/types', type_payload('Orders_2', 'Narrow id'))[0], 200)
 
     def test_r4_a_word_of_two_scripts_is_refused_naming_the_letter_and_the_field_in_both_languages(self):
         with self.service(gateway=None) as (base, out):
@@ -636,16 +643,65 @@ class AccountNameTests(Service):
     def test_s2_a_display_name_that_reads_as_a_reserved_name_is_refused(self):
         with self.service(gateway=None) as (base, out):
             admin = self.world(base)['admin']
-            for i, name in enumerate(('\u0455ystem', '\u04bb\u043e\u0455\u0442', 'SYSTEM')):   # the second is host in four Cyrillic letters
+            for i, (name, statuses) in enumerate((('\u0455ystem', (400, 409)), ('\u04bb\u043e\u0455\u0442', (409,)), ('SYSTEM', (409,)))):   # the first is refused as a word of two scripts, the second is host in four Cyrillic letters
                 status, body = admin.post('/api/users', {'username': f'r{i}', 'display_name': name, 'role': 'builder', 'password': 'first password 1'}, **EN)
-                self.assertEqual(status, 409, (name, body))
+                self.assertIn(status, statuses, (name, body))
             status, body = admin.post('/api/users/roles', {'name': 'Reader', 'base': 'viewer', 'caps': []})
             self.assertEqual(status, 200, body)
             status, body = admin.post('/api/users/roles', {'name': 'READER', 'base': 'viewer', 'caps': []}, **EN)
             self.assertEqual(status, 409, body)
 
 
+class LegacyAccountNameTests(Service):
+    def test_s4_s6_a_display_name_and_a_role_name_stored_before_the_filter_pass_unchanged_and_not_in_another_field(self):
+        with self.service(gateway=None) as (base, out):
+            admin = self.world(base)['admin']
+            self.assertEqual(admin.post('/api/users', {'username': 'old', 'display_name': 'Old Person', 'role': 'builder', 'password': 'first password 1'})[0], 200)
+            role = admin.post('/api/users/roles', {'name': 'Plain role', 'base': 'viewer', 'caps': []})[1]['role']
+            Rows.edit(out, lambda c: (c.execute('UPDATE user SET display_name = ? WHERE username = ?', ('Old\u3164Person', 'old')), c.execute('UPDATE role_def SET name = ? WHERE id = ?', ('Plain\u3164role', role['id']))))
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            same = admin.post('/api/users/update', {'id': ids['old'], 'display_name': 'Old\u3164Person'}, **EN)
+            self.assertEqual(same[0], 200, same)
+            status, body = admin.post('/api/users/update', {'id': ids['old'], 'display_name': 'New\u3164Person'}, **EN)
+            self.assertEqual((status, 'U+3164' in body['error']), (400, True), body)
+            status, body = admin.post('/api/users/roles/update', {'id': role['id'], 'version': role['version'], 'name': 'Plain\u3164role', 'caps': ['view']}, **EN)
+            self.assertNotEqual(status, 500, body)
+            self.assertNotIn('U+3164', json.dumps(body))   # its own name, as it was written: not asked again (a caps problem, if any, is another matter)
+            status, body = admin.post('/api/users/roles/update', {'id': role['id'], 'version': role['version'], 'name': 'Other\u3164role'}, **EN)
+            self.assertEqual((status, 'U+3164' in body['error']), (400, True), body)
+
+
 # --- the read-only count of names that already clash (section 6, item 4) ---------------------------------------------------------------------------------------
+
+class OtherNameSitesTests(BoardCase):
+    def test_r1_r6_a_board_name_and_a_template_name_are_kept_nfc_with_one_space_and_a_second_of_one_name_is_still_made(self):
+        """Boards, templates and scheduled questions have no unique name today (two may be made with one name: the tests of the boards do), so no rule of the table says
+        what a twin is for them; they take the stored form only. The report names the gap."""
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            first = self.make(ann, name=CAFE_NFD + '  x')
+            self.assertEqual(first['name'], CAFE + ' x')
+            self.assertEqual(self.make(ann, name=CAFE + ' x')['name'], CAFE + ' x')
+            status, body = ann.post('/api/workspace/report-templates', {'name': 'Big\u3000lab', 'sections': [{'heading': 'Orders', 'query': 'SELECT count(o) FROM (o:订单)'}]})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body['name'], 'Big lab')
+
+
+class SourceNameTests(SourceCase):
+    def test_r1_r2_a_second_source_whose_name_reads_like_one_that_exists_is_refused(self):
+        with self.service() as (base, out):
+            team = self.team(base)   # the first source is named in Chinese
+            admin = team['admin']
+            base_fields = {'kind': self.KIND, 'host': 'localhost', 'port': 15432, 'database': 'shop', 'username': 'reader', 'password': 'pw'}
+            self.assertEqual(admin.post('/api/workspace/sources', {**base_fields, 'name': CAFE})[0], 200)
+            for name in (CAFE_NFD, CAFE.upper(), CAFE + ' '):
+                status, body = admin.post('/api/workspace/sources', {**base_fields, 'name': name}, headers={'Accept-Language': 'en'})
+                self.assertEqual(status, 400, (ascii(name), body))
+                self.assertIn('already', body['error'])
+            self.assertEqual(admin.post('/api/workspace/sources', {**base_fields, 'name': CAFE_NFD + ' 2'})[0], 200)
+
 
 class CollisionTests(Service):
     def test_a_workspace_lists_the_groups_of_stored_names_that_share_a_key_per_kind_with_the_count_of_rows(self):
