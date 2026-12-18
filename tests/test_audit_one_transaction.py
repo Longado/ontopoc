@@ -105,10 +105,11 @@ class AccountSites(AccountTestCase):
         self.assertEqual(lines(self.conn, 'user_disabled'), 1)
 
     def test_create_user_and_its_line_are_one_write(self):
+        before = lines(self.conn, 'user_created')
         with failing_append(), self.assertRaises(sqlite3.OperationalError):
             self.make('carol')
         self.assertIsNone(self.conn.execute("SELECT id FROM user WHERE username = 'carol'").fetchone())
-        self.assertEqual(lines(self.conn, 'user_created'), 0)
+        self.assertEqual(lines(self.conn, 'user_created'), before)
 
     def test_create_user_normal_path_writes_both(self):
         carol = self.make('carol')
@@ -170,7 +171,8 @@ class AccountSites(AccountTestCase):
 
 
 class SourceSites(unittest.TestCase):
-    CONFIG = {'url': 'https://example.org/orders', 'auth': 'bearer', 'paging': {'mode': 'page'}}
+    CONFIG = {'url': 'https://example.org/orders', 'auth': 'bearer', 'records_path': 'data', 'paging': {'mode': 'page'}, 'max_pages': 10, 'on_cap': 'error',
+              'timeout_seconds': 1, 'deadline_seconds': 30, 'max_bytes': 1000, 'max_total_bytes': 5000}
     PG = {'name': 'shop', 'kind': 'postgresql', 'host': 'localhost', 'port': 15432, 'database': 'd', 'username': 'u', 'password': 'pw-one'}
 
     def setUp(self):
