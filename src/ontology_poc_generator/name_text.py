@@ -7,9 +7,9 @@ allow-list lets through only the sequences scripts and emoji need:
   pictographs, past VS16 and skin-tone modifiers);
 - VS16 and VS15 after a pictograph, VS16 after a keycap base (0-9, #, *); an ideographic variation selector (U+E0100-U+E01EF) after a Han ideograph; no other
   variation selector;
-- tag characters (U+E0020-U+E007E) only in a flag sequence: they follow U+1F3F4 right away and end with U+E007F.
+- tag characters only as one of the three RGI subdivision flags: U+1F3F4, the tags of gbeng, gbsct or gbwls, U+E007F; any other run is refused.
 Prose (a description, a note) refuses only the control characters (a tab and a line break are let through; a caller that wants one line says so itself), the
-bidi class (the Trojan-source class) and tag characters outside a flag sequence; LRM, RLM, ALM, joiners and selectors pass. A refusal names the character as
+bidi class (the Trojan-source class) and tag characters outside those three flags; LRM, RLM, ALM, joiners and selectors pass. A refusal names the character as
 U+XXXX and the field."""
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ SPACERS = frozenset('\u200b\u2060\ufeff\u00ad\u180e\u115f\u1160\u3164\uffa0')
 JOINERS = frozenset('\u200c\u200d')
 KEYCAP_BASES = frozenset('0123456789#*')
 FLAG_BASE, TAG_END = '\U0001f3f4', '\U000e007f'
+RGI_FLAGS = ('gbeng', 'gbsct', 'gbwls')   # England, Scotland, Wales: the only tag sequences the emoji standard lists
 
 # Scripts whose words use the zero-width (non-)joiner, by Unicode block (the standard library has no script property).
 JOINING_SCRIPTS = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x0870, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x0700, 0x074F), (0x0860, 0x086F), (0x07C0, 0x07FF),
@@ -58,15 +59,15 @@ def _tag(c: str) -> bool:
 
 
 def _flag_tags(text: str) -> set[int]:
-    """The places of the tag characters that make flag sequences: a run of U+E0020-U+E007E right after U+1F3F4, ended by U+E007F."""
+    """The places of the tag characters that make a flag: U+1F3F4 followed by the tags of exactly one of the three RGI subdivision flags (RGI_FLAGS) and U+E007F.
+    Any other run is text a reader cannot see, whatever its letters."""
     kept = set()
     for i, c in enumerate(text):
         if c == FLAG_BASE:
-            j = i + 1
-            while j < len(text) and '\U000e0020' <= text[j] <= '\U000e007e':
-                j += 1
-            if j > i + 1 and j < len(text) and text[j] == TAG_END:
-                kept.update(range(i + 1, j + 1))
+            for code in RGI_FLAGS:
+                end = i + 1 + len(code)
+                if text[i + 1:end] == ''.join(chr(0xE0000 + ord(letter)) for letter in code) and text[end:end + 1] == TAG_END:
+                    kept.update(range(i + 1, end + 1))
     return kept
 
 
