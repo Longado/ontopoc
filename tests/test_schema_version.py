@@ -114,12 +114,12 @@ class OldFile(Base):
         self.assertEqual({t: after[t] for t in before}, before)   # every row that was there is there (the upgrade adds empty tables)
         self.assertEqual({t for t in after if t not in before and after[t]}, set())
         lines = upgrade_lines(path)
-        self.assertEqual(len(lines), 1)
-        who, element, change, was, now, user_id = lines[0]
-        self.assertEqual((json.loads(was), json.loads(now)), ({'version': 0}, {'version': 1, 'step': 'legacy_open'}))
+        self.assertEqual(len(lines), len(sv.STEPS))   # one line for each step the file had not had
+        self.assertEqual([(json.loads(was), json.loads(now)) for _, _, _, was, now, _ in lines],
+                         [({'version': n - 1}, {'version': n, 'step': name}) for n, name, _ in sv.STEPS])
         with closing(open_workspace(path)) as conn:
             self.assertEqual(audit_log.verify(conn)['breaks'], 0)
-        self.assertEqual(len(upgrade_lines(path)), 1)   # reopening writes nothing more
+        self.assertEqual(len(upgrade_lines(path)), len(sv.STEPS))   # reopening writes nothing more
 
     def test_one_step_behind_runs_that_step_once_after_a_backup(self):   # card 2
         path = self.v1()
@@ -337,8 +337,8 @@ class Races(Base):
             a_done.set()
             b.join(30)
         self.assertEqual(errors, [])
-        self.assertEqual(version_of(path), 1)
-        self.assertEqual(len(upgrade_lines(path)), 1)
+        self.assertEqual(version_of(path), sv.current())
+        self.assertEqual(len(upgrade_lines(path)), len(sv.STEPS))
         self.assertEqual(self.backups(), ['workspace.sqlite.before-v0'])   # B, finding the job done under the lock, made no second copy
 
     def test_two_processes_open_one_file_and_one_runs_the_step(self):   # card 5, second case
@@ -396,7 +396,7 @@ class Races(Base):
 
 class CurrentFile(Base):
     def test_opening_a_current_file_reads_one_number_and_writes_nothing(self):   # card 11
-        path = self.v1()
+        path = self.current_file()
         watcher = raw(path)
         data_version = watcher.execute('PRAGMA data_version').fetchone()[0]
         mtime, wal = os.stat(path).st_mtime_ns, Path(f'{path}-wal').stat().st_size if Path(f'{path}-wal').exists() else 0
@@ -417,7 +417,7 @@ class CurrentFile(Base):
         watcher.close()
 
     def test_a_backup_copy_and_a_vacuum_keep_the_version(self):   # card 9, section 11 item 9
-        path = self.v1()
+        path = self.current_file()
         with closing(open_workspace(path)) as conn:
             copy = self.folder / 'copy.sqlite'
             with closing(sqlite3.connect(str(copy))) as target:
@@ -430,7 +430,7 @@ class CurrentFile(Base):
             self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], sv.current())
 
     def test_a_preview_copy_opens_at_the_same_version_and_makes_no_backup_or_line(self):   # section 11 item 9
-        path = self.v1()
+        path = self.current_file()
         with closing(open_workspace(path)) as conn:
             with change_preview.workspace_copy(conn) as copy:
                 self.assertEqual(copy.execute('PRAGMA user_version').fetchone()[0], sv.current())
@@ -594,6 +594,8 @@ class BackupSafety(Base):
     def test_the_upgrade_line_is_written_by_ontopoc_not_by_system(self):   # section 11 item 5
         path = self.v0()
         open_workspace(path).close()
-        ((who, element, change, was, now, user_id),) = upgrade_lines(path)
-        self.assertEqual((who, change, user_id), ('OntoPoc', 'schema_upgrade', None))
-        self.assertNotEqual(who, 'system')
+        lines = upgrade_lines(path)
+        self.assertEqual(len(lines), len(sv.STEPS))
+        for who, element, change, was, now, user_id in lines:
+            self.assertEqual((who, change, user_id), ('OntoPoc', 'schema_upgrade', None))
+            self.assertNotEqual(who, 'system')
