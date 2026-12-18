@@ -11,7 +11,7 @@ grows by additions only: [api/openapi-v1.0.0.json](api/openapi-v1.0.0.json) is t
 
 Send a token an admin made for you (Users, then Tokens) as `Authorization: Bearer <token>`. A read token may load, aggregate and call functions; an
 action request with a read token is refused, and the call is kept. A signed-in page session works too. Nothing here confirms or approves: an action
-request is a pending record a person approves.
+request is a pending record a person approves. A personal or agent token cannot change permissions, row rules, column access, users or settings; those need a signed-in person.
 
 ## Operations
 

@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -31,7 +32,7 @@ GUEST_PER_ADDRESS = 5   # new guests one address may make in an hour
 GUEST_AGE = timedelta(hours=24)
 CLEANUP_EVERY = 3600   # seconds
 MARKER = '.ontopoc-demo'
-PASSWORD_FILE = 'demo-admin-password.txt'   # the seed command writes the admin's password here (mode 0600) and does not print it
+PASSWORD_FILE = 'demo-admin-password.txt'   # the seed writes the admin's password here (mode 0600, before READY) and does not print it
 READY = '.ontopoc-demo-ready'   # written last: a seed that stopped halfway has the marker but not this
 def sample_dir() -> Path:
     """docs/pilot/sample: beside the source in a checkout, or under the working folder in an installed copy (the image has it at /app/docs/pilot)."""
@@ -211,6 +212,38 @@ def _confirm(builder: _Client, type_id: str, column: str | None = None) -> None:
     builder.must('POST', '/api/workspace/types/confirm', {**body, 'column': column} if column else body)
 
 
+def _check_password_slot(data_dir: Path) -> bool:
+    """Whether the password file's place holds a regular file this seed wrote (owned by this user, mode 0600); False when it is free. Stops, touching nothing, at
+    a symlink, a directory or any other file: they are never followed, overwritten or removed. It removes nothing: the file is replaced only when the new one is
+    written (_write_password), so a seed that stops earlier leaves what was there."""
+    file = data_dir / PASSWORD_FILE
+    try:
+        found = file.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(found.st_mode):
+        raise SystemExit(f'{file} is a symlink; the seed will not write the admin password through it. Remove it and run the seed again')
+    if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or stat.S_IMODE(found.st_mode) != 0o600:
+        raise SystemExit(f'{file} exists and is not a file this seed wrote (a regular file of this user, mode 0600). Move it away and run the seed again')
+    return True
+
+
+def _write_password(data_dir: Path, password: str) -> Path:
+    """Writes the admin's password to PASSWORD_FILE, mode 0600: created new (O_EXCL), never through a symlink (O_NOFOLLOW)."""
+    if _check_password_slot(data_dir):   # a stale file of an earlier seed that stopped: replaced now, once the new password is ready to be written
+        (data_dir / PASSWORD_FILE).unlink()
+    file = data_dir / PASSWORD_FILE
+    try:
+        descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except (FileExistsError, OSError) as exc:
+        if isinstance(exc, FileExistsError) or file.is_symlink():
+            raise SystemExit(f'{file} appeared while the seed ran; it will not write the admin password into it. Remove it and run the seed again') from None
+        raise
+    with os.fdopen(descriptor, 'w') as handle:
+        handle.write(password + '\n')
+    return file
+
+
 def seed(data_dir: Path, admin_name: str = 'demo-admin', force_fresh: bool = False) -> dict:
     """Builds the demo workspace in data_dir and returns {'admin': name, 'password': password, 'data_dir': path}. What a visitor meets: Order with its status
     meanings, the view Valid orders and the board Orders overview, all confirmed; and Customer, confirmed and then sent back to needs_look by a later customers
@@ -225,6 +258,7 @@ def seed(data_dir: Path, admin_name: str = 'demo-admin', force_fresh: bool = Fal
         for child in data_dir.iterdir():
             shutil.rmtree(child) if child.is_dir() else child.unlink()
     data_dir.mkdir(parents=True, exist_ok=True)
+    _check_password_slot(data_dir)   # before anything is made: a place that cannot hold the password stops the seed at once (nothing is removed here)
     db = data_dir / 'workspace.sqlite'
     conn = open_workspace(db)
     try:
@@ -285,6 +319,7 @@ def seed(data_dir: Path, admin_name: str = 'demo-admin', force_fresh: bool = Fal
         accounts.set_disabled(conn, accounts.get_user(conn, admin_id), builder_id, True)
     finally:
         conn.close()
+    _write_password(data_dir, admin_pw)   # before the ready marker: a seeded volume without its password never reads as finished
     (data_dir / READY).write_text('the demo seed finished\n')
     return {'admin': admin_name, 'password': admin_pw, 'data_dir': str(data_dir), 'types': types}
 
@@ -300,11 +335,7 @@ def main(argv=None) -> int:
     result = seed(args.data_dir, args.admin_name, args.force_fresh)
     print(f'Demo workspace built in {result["data_dir"]} (datasets orders, customers; types {", ".join(result["types"])}).')
     print(f'Admin account: {result["admin"]}')
-    file = Path(result['data_dir']) / PASSWORD_FILE   # not the log: a container's log is read by whoever may read logs
-    descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, 'w') as handle:
-        handle.write(result['password'] + '\n')
-    os.chmod(file, 0o600)
+    file = Path(result['data_dir']) / PASSWORD_FILE   # written by the seed, not the log: a container's log is read by whoever may read logs
     print(f'Admin password: written to {file} (readable by its owner only); it is not printed here.')
     print(f'Serve it:  ONTOPOC_DEMO=1 python -m ontology_poc_generator.ontology_server --demo --data-dir {result["data_dir"]}')
     return 0

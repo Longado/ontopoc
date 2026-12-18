@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from ontology_poc_generator import other_names, value_types
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, MAX_DESCRIPTION, MAX_NAME, TYPE_NAME, TypeRefused, _content, _flag_readers, _rule_pass, _text, _visible, current_dataset,
     dataset_columns, element_row, held_note, type_id, write_confirmation, write_elements)
@@ -163,6 +164,12 @@ def _narrowing(conn, content: dict) -> list[str]:
 
 
 def _check(conn, payload: dict, prefix: str, old: dict | None = None) -> dict:
+    """The definition as written, checked; what an edit already holds (its old name and description) is not refused again by a newer rule."""
+    with keeping(old):
+        return _check_body(conn, payload, prefix, old)
+
+
+def _check_body(conn, payload: dict, prefix: str, old: dict | None = None) -> dict:
     """The definition as written (an edit: what it does not say is kept), checked. Unknown fields are refused."""
     allowed = {*FIELDS[prefix], 'kind', 'who', *(('id', 'version') if old is not None else ())}
     extra = sorted(set(payload) - allowed)
@@ -174,9 +181,9 @@ def _check(conn, payload: dict, prefix: str, old: dict | None = None) -> dict:
     english = given.get('english_name')
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'The English name may use only letters, digits and underscores, must start with a letter, and is at most 40 characters'))
-    name = _text(given.get('name'), tr('名称', 'The name'), MAX_NAME)
-    description = _text(given.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
-    also = other_names.clean(given.get('other_names'), tr(f'“{name}”', f'"{name}"'))
+    name = _text(given.get('name'), tr('名称', 'The name'), MAX_NAME, field='name')
+    description = _text(given.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
+    also = other_names.clean(given.get('other_names'), tr(f'“{name}”', f'"{name}"'), 'other_names')
     content = other_names.put({'name': name, 'english_name': english, 'description': description}, also)
     if prefix == VALUE_TYPE_PREFIX:
         base = given.get('base')

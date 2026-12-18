@@ -23,7 +23,7 @@ git clone https://github.com/Longado/ontopoc.git && cd ontopoc && ./scripts/onto
 PYTHONPATH=src python3 -m ontology_poc_generator.accounts create-admin    # 问账号和密码（至少 12 个字符）；忘了用同一工具的 reset-password
 ```
 
-终端的语言环境是英文（`LANG=en_US.UTF-8`）时这个工具说英文，否则说中文；`--lang en` 或 `--lang zh` 可以指定。公开演示站（`deploy/demo`）在服务启动前就建好了管理员，所以不会出现设置页。
+终端的语言环境是英文（`LANG=en_US.UTF-8`）时这个工具说英文，否则说中文；`--lang en` 或 `--lang zh` 可以指定。公开演示站（`deploy/demo`）在服务启动前就建好了管理员，所以不会出现设置页。种子把这个管理员的密码写在演示数据文件夹里的 `demo-admin-password.txt`（只有所有者能读，不写进日志）；第一次登录后请删掉这个文件。
 
 其他人由管理员在页面“用户”里建：**查看**只能看和提问，**建设**还能上传数据、改定义、确认别人的定义，**管理员**还能管人、数据源和权限。新账号第一次登录必须先改掉临时密码。令牌有两种：自己在“我的账号”里建的，在本人的角色范围内办事，但在团队应用里不能确认、批准或记核对过的数（这些要本人登录页面来做），给自己的脚本用；管理员在“智能体”页替某个人发的，默认只读、90 天到期，给外部智能体用。
 

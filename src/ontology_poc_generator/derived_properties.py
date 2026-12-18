@@ -64,6 +64,7 @@ from ontology_poc_generator.row_rules import restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 from ontology_poc_generator.sql_names import free_name, table_row
 
 KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})   # the kinds the form of a derived property writes
@@ -847,8 +848,8 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     english = payload.get('english_name') if english_name is None else english_name
     if not isinstance(english, str) or not ENGLISH_NAME.fullmatch(english):
         raise TypeRefused(tr('英文名只能用字母、数字和下划线，字母开头，最多 40 个字符', 'An English name can only use letters, digits and underscores, start with a letter, and be at most 40 characters'))
-    name = _text(payload.get('name'), tr('名称', 'Name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False)
+    name = _text(payload.get('name'), tr('名称', 'Name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'Description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     owner_row = whole_type_row(conn, payload.get('type'), user)
     owner = _content(owner_row)
     dataset = current_dataset(conn, owner['dataset'])
@@ -861,7 +862,7 @@ def check_definition(conn, payload: dict, user: dict | None, english_name: str |
     if kind not in KINDS and kind != 'ai':
         raise TypeRefused(tr('种类要选函数或统计', 'Choose function or statistic as the kind'))
     base = other_names.put({'english_name': english, 'name': name, 'description': description, 'type': owner['english_name'], 'kind': kind},
-                           other_names.clean(payload.get('other_names'), tr(f'派生属性“{name}”', f'the derived property "{name}"')))
+                           other_names.clean(payload.get('other_names'), tr(f'派生属性“{name}”', f'the derived property "{name}"'), 'other_names'))
     if kind == 'ai':
         body = ai_properties.check_body(conn, payload, owner, cols, model)
         content = {**base, **body, 'types': [owner['english_name']], 'path': [], 'measure': None, 'fn': None, 'latest': None, 'conditions': [], 'expression': None}
@@ -1049,8 +1050,9 @@ def update_derived(conn, payload: dict, who: str | None, user: dict | None, mode
     if ai_properties.is_ai(old) != ai:
         raise TypeRefused(tr('AI 生成的派生属性要由本人登录页面来改（POST /api/workspace/types/derived/ai/update）', 'An AI-generated derived property is changed by a person signed in to the page (POST /api/workspace/types/derived/ai/update)') if not ai
                           else tr('这不是 AI 生成的派生属性', 'This is not an AI-generated derived property'))
-    content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
-                               model=model, ai=ai)
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
+                                   model=model, ai=ai)
     check_names_free(conn, content)
     others = other_names.of(old) != other_names.of(content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']), others)

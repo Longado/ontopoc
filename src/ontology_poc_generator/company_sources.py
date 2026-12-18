@@ -10,6 +10,7 @@ import re
 import zipfile
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import header_refusal, refusal
 from ontology_poc_generator.sql_names import ROW_NAMES
 
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
@@ -65,6 +66,11 @@ def _cell(value) -> str | None:
 
 def _headers(row) -> list[str]:
     labels = [_cell(cell) for cell in row]
+    labels = [(label.lstrip('\ufeff').strip() or None) if label is not None else None for label in labels]   # a byte-order mark a program left in front of the first header
+    for i, label in enumerate(labels, start=1):   # a header is a name: one that reads otherwise than it is stored (U+202E) is refused; a line break, CR or tab in it
+        # (Excel wraps long headers) is what the file wrote and is let through
+        if label is not None and (code := header_refusal(label)):
+            raise SourceFileError(refusal(tr(f'第 {i} 列的表头', f'The header of column {i}'), code))
     owners = {}
     for i, label in enumerate(labels, start=1):
         if label is not None:

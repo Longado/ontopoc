@@ -42,6 +42,7 @@ from ontology_poc_generator.workspace_store import (
     DRAFTED_BY_MODEL, DRAFTED_MODEL_COLUMNS, SelfConfirmation, StaleElement, _key_of, _whole, apply_upload, carry_model_marks, current_dataset, dataset_records, declared_key, element_state_writes, fan_origins, input_versions, keys_made_one, log_line, not_measured, now_text, pipeline_editors, plan_upload)
 from ontology_poc_generator.object_views import view_summary, view_visible
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import keeping
 
 PREVIEW_ROWS = 100
 TRIAL_ROWS = 100
@@ -305,10 +306,10 @@ def check_definition(conn, engine, payload: dict, user: dict | None, name: str |
     """{'content' (name, description, spec), 'reads', 'outputs', 'versions', 'ctx', 'resolved'} for a pipeline as a person wrote it: its inputs may be used, every step
     and operator checks against the columns it reads (names and types), the outputs are free to write (unless `outputs_free` is off: a preview of a draft does not write).
     TypeRefused says what is wrong. The caller drops the temporary tables (drop_temporary) when done."""
-    name = _text(payload.get('name') if name is None else name, tr('管道的名字', 'the pipeline name'), MAX_NAME)
+    name = _text(payload.get('name') if name is None else name, tr('管道的名字', 'the pipeline name'), MAX_NAME, field='name')
     if ':' in name or '/' in name or '?' in name or '#' in name or name in ('options', 'new'):
         raise TypeRefused(tr('管道的名字不能有冒号、斜杠、问号、井号，也不能叫 options 或 new', 'A pipeline name cannot contain a colon, slash, question mark or hash, and cannot be called options or new'))
-    description = _text(payload.get('description') or '', tr('说明', 'description'), MAX_DESCRIPTION, required=False)
+    description = _text(payload.get('description') or '', tr('说明', 'description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     spec = payload.get('spec')
     if not isinstance(spec, dict) or len(_canonical(spec)) > MAX_BODY_SPEC:
         raise TypeRefused(tr('管道要写成 {"steps": […]}，不能太大', 'A pipeline must be written as {"steps": [...]} and cannot be too big'))
@@ -417,7 +418,8 @@ def update_pipeline(conn, payload: dict, who: str | None, user: dict | None, eng
         raise TypeRefused(tr('这条管道在你打开之后被改了，请刷新后再改', 'This pipeline was changed after you opened it. Refresh and edit again'), 409)
     old = _content(row)
     refuse_token_python(user, old['spec'], payload.get('spec', old['spec']))
-    found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        found = check_definition(conn, engine, keep_unsaid({**payload, 'spec': payload.get('spec', old['spec'])}, old), user, old['name'], row['element_id'])   # what is not sent stays
     try:
         _may_write(conn, [*_outputs(old['spec']), *found['outputs']], user)   # what it wrote and what it will write
         new, element_id = found['content'], row['element_id']

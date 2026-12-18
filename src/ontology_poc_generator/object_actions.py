@@ -51,6 +51,7 @@ nor approve a chain (agent_requests; access.PERSON_ONLY_POSTS), and a chain cann
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import keeping
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -123,8 +124,8 @@ def conditions_of(content: dict) -> list[dict]:
 def check_definition(conn, payload: dict, user: dict | None, name: str | None = None) -> dict:
     """The content of an action as a person wrote it: a name, its kind, a type this person may see, the properties it writes (not the key), its conditions and
     who may submit it. TypeRefused says what is wrong."""
-    name = _text(payload.get('name') if name is None else name, tr('行为的名字', 'The action name'), MAX_NAME)
-    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False)
+    name = _text(payload.get('name') if name is None else name, tr('行为的名字', 'The action name'), MAX_NAME, field='name')
+    description = _text(payload.get('description') or '', tr('说明', 'The description'), MAX_DESCRIPTION, required=False, prose=True, field='description')
     kind = payload.get('kind') or 'edit'
     if kind not in KINDS:
         raise TypeRefused(tr('kind 只能是 edit（改）、create（新建）、delete（删除）或 chain（链）', 'kind must be edit, create, delete or chain'))
@@ -715,7 +716,8 @@ def update_action(conn, payload: dict, who: str | None, user: dict | None) -> di
     old = _content(row)
     if 'form' not in payload and old.get('form'):   # a save that leaves the form settings out keeps them
         payload = {**payload, 'form': old['form']}
-    content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
+    with keeping(old):   # a name or text it already holds is not refused again by a newer rule
+        content = check_definition(conn, keep_unsaid(payload, old), user, old['name'])
     if old.get('writeback'):   # set on its own route (writeback.save); an edit here keeps it, and is refused when it would leave a reference naming nothing
         from ontology_poc_generator.writeback import carry
         content = carry(conn, old, content)
