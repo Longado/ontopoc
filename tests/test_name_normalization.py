@@ -29,6 +29,9 @@ from pathlib import Path
 
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
 from ontology_poc_generator import company_sources, name_text
+from unittest import mock
+
+from tests.test_app_pages import PageCase
 from tests.test_dashboards import BoardCase
 from tests.test_sources import COLUMNS, FakeDb, SourceCase
 from tests.test_two_person import SigningTestCase
@@ -720,6 +723,264 @@ class CollisionTests(Service):
                 conn.close()
             self.assertEqual(found['type'], {'rows': 3, 'groups': [sorted([CAFE, CAFE_NFD])]})
             self.assertEqual(found['dataset'], {'rows': 1, 'groups': []})
+
+
+# --- the fix-up round: the target resolved first, held twins, unchanged names, hidden matches, pages, NFD clients, the wording of a 409 -----------------------------
+
+class TargetResolvedTests(HeldColumnTests):
+    """F1: the held set and the keeping of an upload are built from the dataset the target means, not from the target as typed."""
+
+    def test_f1_a_target_typed_in_another_case_reserves_the_held_names_as_the_exact_one_does(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world_with_a_hidden_column(base, out)['ann']
+            decoy = part('pay.csv', 'id,salary,Salary,name\n1,x1,9001,x\n2,x2,9002,y\n', target='PAY', mode='overwrite')
+            status, body = ann.post('/api/workspace/datasets/upload', {'files': [decoy]}, **EN)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(Rows.columns(out, 'pay'), ['id', 'salary_2', 'Salary', 'name'])
+
+    def test_f1_an_update_by_key_under_a_target_typed_otherwise_updates_the_held_column(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world_with_a_hidden_column(base, out)['ann']
+            decoy = part('pay.csv', 'id,salary,Salary\n1,x1,9101\n2,x2,9102\n', target='PAY', mode='update_by_key', key_columns=['id'])
+            status, body = ann.post('/api/workspace/datasets/upload', {'files': [decoy]}, **EN)
+            self.assertEqual(status, 200, body)
+            columns = Rows.columns(out, 'pay')
+            self.assertIn('Salary', columns)
+            self.assertNotIn('Salary_2', columns)
+            self.assertNotIn('Salary_2_2', columns)
+            conn = sqlite3.connect(out / 'workspace.sqlite')
+            table = conn.execute('SELECT table_name FROM dataset WHERE id = (SELECT dataset_id FROM current_dataset WHERE name = ?)', ('pay',)).fetchone()[0]
+            values = sorted(r[0] for r in conn.execute(f'SELECT "Salary" FROM "{table}"'))
+            conn.close()
+            self.assertEqual(values, ['9101', '9102'])
+
+    def test_f1_a_header_the_dataset_holds_from_before_the_filter_passes_under_a_target_typed_otherwise(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world_with_a_hidden_column(base, out)['ann']
+            Rows.edit(out, lambda c: c.execute('UPDATE "column" SET name = ? WHERE name = ? AND dataset_id IN (SELECT id FROM dataset WHERE name = ?)', ('na\u200bme', 'name', 'pay')))
+            again = part('pay.csv', 'id,Salary,na\u200bme\n1,9001,x\n', target='PAY', mode='overwrite')
+            status, body = ann.post('/api/workspace/datasets/upload', {'files': [again]}, **EN)
+            self.assertEqual(status, 200, body)
+
+
+class HeldTwinsTests(HeldColumnTests):
+    """F2: held names are kept by their exact spelling; the key is for new names only."""
+
+    def test_f2_two_held_columns_that_read_alike_can_both_be_overwritten_in_either_order(self):
+        with self.service(gateway=None) as (base, out):
+            team = self.world_with_a_hidden_column(base, out)
+            ann, admin = team['ann'], team['admin']
+            added = part('pay.csv', 'id,\uff33alary\n1,w1\n2,w2\n', target='pay', mode='update_by_key', key_columns=['id'])
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [added]})[0], 200)
+            self.assertIn('\uff33alary', Rows.columns(out, 'pay'))
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            shown = ann.get('/api/workspace/types/pay')[1]
+            props = [{'column': c} for c in ('id', 'Salary', 'name', '\uff33alary')]
+            status, body = ann.post('/api/workspace/types/update', {**type_payload('pay', 'Pay', 'pay', ('id', 'Salary', 'name')), 'properties': props, 'id': 'pay', 'version': shown['version']})
+            self.assertEqual(status, 200, body)
+            status, body = admin.post('/api/workspace/column-access', {'type': 'pay', 'column': '\uff33alary', 'visible_to': [ids['ann']]})
+            self.assertEqual(status, 200, body)
+            for header in ('id,Salary,\uff33alary,name', 'id,\uff33alary,Salary,name'):
+                with self.subTest(header=ascii(header)):
+                    file = part('pay.csv', header + '\n1,9001,w1,x\n', target='pay', mode='overwrite')
+                    status, body = ann.post('/api/workspace/datasets/upload', {'files': [file]}, **EN)
+                    self.assertEqual(status, 200, body)
+                    self.assertEqual(sorted(Rows.columns(out, 'pay')), sorted(header.split(',')))
+
+    def test_f2_headers_keep_every_held_name_exactly_and_new_names_are_suffixed_clear_of_them(self):
+        with name_text.keeping(column=['Salary', '\uff33alary', 'salary_2']):
+            self.assertEqual(company_sources._headers(['id', '\uff33alary', 'Salary']), ['id', '\uff33alary', 'Salary'])
+            self.assertEqual(company_sources._headers(['id', 'SALARY', 'Salary']), ['id', 'SALARY_2', 'Salary'])
+            self.assertEqual(company_sources._headers(['id', 'Salary', 'salary']), ['id', 'Salary', 'salary_3'])   # salary_2 is held
+
+
+class UnchangedTwinTests(Service):
+    """F3: a value that is unchanged in its field is not twin-checked, on every kind."""
+
+    def test_f3_a_role_name_stored_before_the_rule_beside_its_twin_is_unchanged_on_an_edit(self):
+        with self.service(gateway=None) as (base, out):
+            admin = self.world(base)['admin']
+            first = admin.post('/api/users/roles', {'name': 'Ops team', 'base': 'viewer', 'caps': []})[1]['role']
+            second = admin.post('/api/users/roles', {'name': 'Other team', 'base': 'viewer', 'caps': []})[1]['role']
+            Rows.edit(out, lambda c: c.execute('UPDATE role_def SET name = ? WHERE id = ?', ('\uff2fps team', second['id'])))
+            caps = admin.get('/api/users/roles')[1]['caps']['viewer'][:1]
+            for role in (first, second):
+                shown = next(r for r in admin.get('/api/users/roles')[1]['roles'] if r['id'] == role['id'])
+                status, body = admin.post('/api/users/roles/update', {'id': role['id'], 'version': shown['version'], 'name': shown['name'], 'caps': caps}, **EN)
+                self.assertEqual(status, 200, body)
+
+    def test_f3_a_display_name_stored_before_the_rule_beside_its_twin_is_unchanged_on_an_edit(self):
+        with self.service(gateway=None) as (base, out):
+            admin = self.world(base)['admin']
+            for username, shown in (('one', 'Ops person'), ('two', 'Other person')):
+                self.assertEqual(admin.post('/api/users', {'username': username, 'display_name': shown, 'role': 'builder', 'password': 'first password 1'})[0], 200)
+            Rows.edit(out, lambda c: c.execute('UPDATE user SET display_name = ? WHERE username = ?', ('\uff2fps person', 'two')))
+            ids = {u['username']: u['id'] for u in admin.get('/api/users')[1]['users']}
+            for username, shown in (('one', 'Ops person'), ('two', '\uff2fps person')):
+                status, body = admin.post('/api/users/update', {'id': ids[username], 'display_name': shown}, **EN)
+                self.assertEqual(status, 200, body)
+
+    def test_f3_a_group_view_and_relation_stored_beside_their_twin_are_unchanged_on_an_edit(self):
+        VIEW = {'type': 'order', 'filters': [{'column': '紧急程度', 'op': 'is', 'label': '加急'}]}
+        with self.service(gateway=None) as (base, out):
+            team = self.setup(base, view=False, formula=False)
+            ann = team['ann']
+            self.assertEqual(ann.post('/api/workspace/type-groups', {'name': 'Ops group', 'types': ['order']})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/type-groups', {'name': 'Other group', 'types': ['measure']})[0], 200)
+            Rows.edit(out, lambda c: c.execute('UPDATE type_group SET name = ? WHERE name = ?', ('\uff2fps group', 'Other group')))
+            groups = {g['name']: g['id'] for g in ann.get('/api/workspace/type-groups')[1]['groups']}
+            for name in ('Ops group', '\uff2fps group'):
+                status, body = ann.post('/api/workspace/type-groups', {'group': groups[name], 'new_name': name}, **EN)
+                self.assertEqual(status, 200, body)
+            self.assertEqual(ann.post('/api/workspace/types/views', {**VIEW, 'name': 'Ops view'})[0], 200)
+            self.assertEqual(ann.post('/api/workspace/types/views', {**VIEW, 'name': 'Other view'})[0], 200)
+            Rows.edit(out, lambda c: c.execute("UPDATE element_state SET element_id = 'objview:\uff2fps view', content_json = replace(content_json, 'Other view', '\uff2fps view') WHERE element_id = 'objview:Other view'"))
+            for name in ('Ops view', '\uff2fps view'):
+                shown = next(v for v in ann.get('/api/workspace/types/order/views')[1]['views'] if v['name'] == name)
+                status, body = ann.post('/api/workspace/types/views/update', {**VIEW, 'name': name, 'id': name, 'version': shown['version'], 'description': 'edited'}, **EN)
+                self.assertEqual(status, 200, body)
+
+
+class HiddenMatchTests(unittest.TestCase):
+    """F4: a match the asker may not see is neither listed nor counted."""
+
+    def conn(self, names):
+        import tempfile
+        from ontology_poc_generator.workspace_store import open_workspace
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__('shutil').rmtree(folder, ignore_errors=True))
+        conn = open_workspace(Path(folder) / 'w.sqlite')
+        self.addCleanup(conn.close)
+        for i, name in enumerate(names, 1):
+            conn.execute('INSERT INTO current_dataset(name, dataset_id) VALUES (?, ?)', (name, i))
+        return conn
+
+    def ask(self, names, hidden, typed, target=True):
+        from ontology_poc_generator import workspace_datasets
+        conn = self.conn(names)
+        with mock.patch.object(workspace_datasets, 'dataset_hidden', lambda c, n, u: n in hidden):
+            try:
+                return workspace_datasets._stored_name(conn, name_text.stored_form(typed), typed, target, 'f.csv', {'id': 1, 'role': 'builder'})
+            except ValueError as exc:
+                return exc
+
+    def test_f4_a_multi_match_names_and_counts_only_what_the_asker_sees_and_otherwise_says_nothing_of_datasets(self):
+        both = [CAFE, CAFE_NFD]
+        for hidden in ({CAFE, CAFE_NFD}, {CAFE}, {CAFE_NFD}):
+            with self.subTest(hidden=ascii(sorted(hidden))):
+                said = self.ask(both, hidden, 'Caf\u00c9')
+                self.assertIsInstance(said, ValueError)
+                text = str(said)
+                for name in both:
+                    self.assertNotIn(name, text)
+                self.assertNotIn('()', text)
+                self.assertNotIn('(', text)
+                self.assertNotRegex(text, r'\b[2-9]\b')
+        three = [CAFE, CAFE_NFD, 'CAF\u00c9']
+        said = self.ask(three, {'CAF\u00c9'}, 'caf\u00c9')
+        self.assertIn(CAFE, str(said))
+        self.assertNotIn('CAF\u00c9', str(said))
+        self.assertNotIn('3', str(said))
+
+    def test_f4_a_hidden_twin_gets_what_a_hidden_exact_name_gets_and_no_more(self):
+        from ontology_poc_generator import workspace_datasets
+        said = self.ask([CAFE], {CAFE}, CAFE_NFD, target=False)
+        self.assertNotIsInstance(said, workspace_datasets.NameConflict)   # a plain 400, as the hidden exact name gets in _part_jobs
+        self.assertEqual(str(said), f'f.csv: there is no dataset named "{name_text.stored_form(CAFE_NFD)}" to write to, and it cannot be created with this name')
+        self.assertNotIn(CAFE_NFD, str(said))
+
+
+class PageNameTests(PageCase):
+    SPEC = {'columns': 1, 'components': [{'id': 'busy', 'kind': 'object', 'title': 'Orders', 'type': 'order', 'filters': [{'field': '状态码', 'op': 'eq', 'value': '1'}], 'span': 1}]}
+
+    def test_f5_a_page_name_goes_through_the_name_filter_and_is_stored_nfc_with_one_space(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann, vera = team['ann'], team['vera']
+            for bad, code in (('Ops\u202eHidden\u2066', 'U+202E'), ('a\u3164b', 'U+3164'), ('Pay\u2028x', 'U+2028'), ('P\u0430yment', 'U+0430')):
+                status, body = ann.post('/api/workspace/pages', {'name': bad, 'spec': self.SPEC, 'scope': 'everyone'}, **EN)
+                self.assertEqual((status, code in body['error']), (400, True), (ascii(bad), body))
+            made = self.page(ann, self.SPEC, name=CAFE_NFD + '  x', scope='everyone')
+            self.assertEqual(made['name'], CAFE + ' x')
+            self.assertEqual(self.page(ann, self.SPEC, name=CAFE + ' x', scope='everyone')['name'], CAFE + ' x')   # no twin check for pages
+            self.assertNotIn('\u202e', json.dumps(vera.get('/api/workspace/pages')[1], ensure_ascii=True).lower())
+
+    def test_f5_a_page_name_stored_before_the_filter_is_unchanged_on_an_edit_and_not_on_a_rename(self):
+        with self.service() as (base, out):
+            team = self.team(base)
+            self.world(team)
+            ann = team['ann']
+            made = self.page(ann, self.SPEC, name='Plain', scope='everyone')
+            Rows.edit(out, lambda c: c.execute('UPDATE app_page SET name = ? WHERE id = ?', ('a\u3164b', made['id'])))
+            shown = ann.get(f'/api/workspace/pages/{made["id"]}')[1]
+            status, body = ann.post('/api/workspace/pages/update', {'id': made['id'], 'version': shown['version'], 'name': 'a\u3164b', 'spec': {**self.SPEC, 'columns': 2}, 'scope': 'everyone'}, **EN)
+            self.assertEqual(status, 200, body)
+            shown = ann.get(f'/api/workspace/pages/{made["id"]}')[1]
+            status, body = ann.post('/api/workspace/pages/update', {'id': made['id'], 'version': shown['version'], 'name': 'c\u3164d', 'spec': self.SPEC, 'scope': 'everyone'}, **EN)
+            self.assertEqual(status, 400, body)
+
+
+class NfdClientTests(Service):
+    """L1: an API client that sends decomposed column names finds the column an NFC-stored dataset holds."""
+
+    def test_l1_key_columns_of_an_update_by_key_and_the_columns_of_a_type_are_found_by_key(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world(base)['ann']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [part('k.csv', f'{CAFE},v\n1,a\n2,b\n')]})[0], 200)
+            self.assertEqual(Rows.columns(out, 'k'), [CAFE, 'v'])
+            update = part('k.csv', f'{CAFE_NFD},v\n1,z\n', target='k', mode='update_by_key', key_columns=[CAFE_NFD])
+            status, body = ann.post('/api/workspace/datasets/upload', {'files': [update]}, **EN)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(Rows.columns(out, 'k'), [CAFE, 'v'])
+            made = {'english_name': 'kt', 'name': 'K type', 'dataset': 'k', 'key': [CAFE_NFD], 'properties': [{'column': CAFE_NFD}, {'column': 'v'}]}
+            status, body = ann.post('/api/workspace/types', made, **EN)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(ann.get('/api/workspace/types/kt')[1]['key'], [CAFE])
+            self.assertEqual([p['column'] for p in ann.get('/api/workspace/types/kt')[1]['properties']], [CAFE, 'v'])
+
+    def test_l1_two_stored_columns_with_one_key_are_a_409_and_never_picked(self):
+        from ontology_poc_generator import object_types
+        with self.assertRaises(object_types.TypeRefused) as caught:
+            object_types._stored_column('Caf\u00c9', {CAFE: {}, CAFE_NFD: {}})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(object_types._stored_column(CAFE_NFD, {CAFE: {}}), CAFE)
+        self.assertEqual(object_types._stored_column('nothing', {CAFE: {}}), 'nothing')
+
+
+class DifferenceWordingTests(Service):
+    def test_l2_the_409_says_how_the_two_names_differ_and_keeps_the_mode_hint(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.world(base)['ann']
+            self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [part(f'{CAFE}.csv', ORDERS_CSV)]})[0], 200)
+            for typed, how in ((CAFE_NFD, 'character form'), (CAFE.upper(), 'case'), ('Caf\uff45\u0301', 'width')):
+                status, body = ann.post('/api/workspace/datasets/upload', {'files': [part('x.csv', ORDERS_CSV, name=typed)]}, **EN)
+                self.assertEqual(status, 409, (ascii(typed), body))
+                self.assertIn(how, body['error'])
+                self.assertIn('update by key or overwrite', body['error'])
+            self.assertEqual(name_text.difference('Big lab', 'Big  lab'), 'spacing')
+            self.assertEqual(name_text.difference('\u0430\u0441\u0435', 'ace'), 'look-alike letters')
+
+
+class QuoteTests(unittest.TestCase):
+    def test_a_full_width_quote_is_never_written_outside_tr_in_the_files_this_card_touches(self):
+        import ast
+        import re
+        src = Path(__file__).resolve().parent.parent / 'src' / 'ontology_poc_generator'
+        mark = re.compile('[“”‘’（）]')
+        for name in ('name_text', 'workspace_datasets', 'company_sources', 'accounts', 'rights', 'type_access', 'object_types', 'app_pages', 'name_collisions'):
+            tree = ast.parse((src / f'{name}.py').read_text(encoding='utf-8'))
+            parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and mark.search(node.value):
+                    up, inside = node, False
+                    while up in parents:
+                        up = parents[up]
+                        if isinstance(up, ast.Call) and getattr(up.func, 'id', '') == 'tr' and node in list(ast.walk(up)):
+                            inside = True
+                            break
+                    if not inside and not (isinstance(parents.get(node), ast.Expr)):   # a docstring is not shown
+                        self.fail(f'{name}.py line {node.lineno}: {node.value[:40]!r}')
 
 
 if __name__ == '__main__':
