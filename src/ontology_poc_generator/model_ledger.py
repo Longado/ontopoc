@@ -83,14 +83,16 @@ def clean_name(text) -> str:
     return ''.join(c for c in str(text) if unicodedata.category(c) not in _DROPPED)[:MAX_NAME]
 
 
-_CONTAINERS = frozenset({'columns', 'fields', 'facts', 'inputs', 'attributes', 'headers'})   # a request's keys whose entries are column names (list) or are named by them (dict)
-_NAME_KEYS = ('name', 'path', 'column')
-_LONE_KEYS = frozenset({'column', 'path', 'field'})
+_NAMED = frozenset({'columns', 'fields', 'facts', 'inputs', 'attributes', 'headers'})   # a request's keys whose entries are column names (a list of names, or of objects that carry one) or are named by them
+_ENTRY_KEYS = ('name', 'path', 'column')   # the key of an entry of such a list that holds the name
+_DESCEND = frozenset({'ontology', 'object_types', 'sources', 'datasets', 'types', 'selected'})   # keys whose value is more structure of the request: tables, types, datasets
 
 
 def names_in(request) -> set[str]:
-    """The column names a built request actually holds, found by walking it: the entries of `columns`, `fields`, `facts`, `inputs`, `attributes` and `headers` (a list of
-    names, a list of objects with name, path or column, or an object keyed by name) and any `column`, `path` or `field` that is text. Values are never names: nothing else is read."""
+    """The column names a built request actually holds. Only the known shapes are read, by their place: the entries of `columns`, `fields`, `facts`, `inputs`, `attributes` and
+    `headers` (a list of names, a list of objects with name, path or column, or an object keyed by name: its KEYS), reached through `ontology`, `object_types`, `sources`,
+    `datasets`, `types` and `selected`. What is inside an entry (values seen, examples, a row's cells under `inputs`, any key called path or column there) is never read: a column may be
+    called path, and what its cells hold is a value."""
     found: set[str] = set()
 
     def add(text) -> None:
@@ -99,27 +101,35 @@ def names_in(request) -> set[str]:
             if name:
                 found.add(name)
 
-    stack = [request]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
+    def named(value) -> None:
+        if isinstance(value, dict):
+            for key in value:
+                add(key)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    add(item)
+                elif isinstance(item, dict):
+                    add(next((item[k] for k in _ENTRY_KEYS if isinstance(item.get(k), str)), None))
+
+    def walk(node, depth: int) -> None:
+        if depth > 12:
+            return
+        if isinstance(node, list):
+            for item in node:
+                walk(item, depth + 1)
+        elif isinstance(node, dict):
             for key, value in node.items():
-                if key in _LONE_KEYS:
-                    add(value)
-                if key in _CONTAINERS:
-                    if isinstance(value, dict):
-                        for name in value:
-                            add(name)
-                    elif isinstance(value, list):
-                        for item in value:
-                            if isinstance(item, str):
-                                add(item)
-                            elif isinstance(item, dict):
-                                add(next((item[k] for k in _NAME_KEYS if isinstance(item.get(k), str)), None))
-                if isinstance(value, (dict, list)):
-                    stack.append(value)
-        elif isinstance(node, list):
-            stack.extend(item for item in node if isinstance(item, (dict, list)))
+                if key in _NAMED:
+                    named(value)
+                elif key in _DESCEND:
+                    if key == 'sources' and isinstance(value, dict):
+                        for table in value.values():
+                            walk(table, depth + 1)
+                    else:
+                        walk(value, depth + 1)
+
+    walk(request, 0)
     return found
 
 

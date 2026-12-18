@@ -85,6 +85,24 @@ def values_seen(conn, table: str, columns: list[dict], ctx: dict) -> dict:
     return seen
 
 
+def _step_columns(steps) -> list[str]:
+    """The columns the steps name: the text under a `column` key and the entries of a `columns` list, wherever they sit; nothing under a value or values key, or any other key, is read."""
+    found, stack = [], [steps]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if key == 'column' and isinstance(value, str):
+                    found.append(value)
+                elif key == 'columns' and isinstance(value, list):
+                    found.extend(v for v in value if isinstance(v, str))
+                elif key not in ('value', 'values') and isinstance(value, (dict, list)):
+                    stack.append(value)
+    return found
+
+
 def _sent_of(facts: list[dict]) -> model_ledger.Sent:
     """What a call that shows the model column facts sends: their names, and the values seen or the meanings when a fact carries them."""
     kinds = ('names', 'categories') if any('values_seen' in f or 'meanings' in f for f in facts) else ('names',)
@@ -290,7 +308,7 @@ def settle_plan(raw: dict, selected: dict, seen: dict, taken: set[str], model: s
 
 def explain(gateway, steps: list[dict]) -> dict:
     """{'text', 'basis'} in plain words for the selected steps, or {'error'}."""
-    got = ask_model(gateway, 'pipeline_explainer', EXPLAIN_VERSION, _in_language(EXPLAIN_SYSTEM_PROMPT), {'steps': steps}, sent=model_ledger.Sent.of((None, model_ledger.names_in(steps)), kinds=('names', 'categories')))   # the steps are free-form: the names they hold, and the values a filter was written with
+    got = ask_model(gateway, 'pipeline_explainer', EXPLAIN_VERSION, _in_language(EXPLAIN_SYSTEM_PROMPT), {'steps': steps}, sent=model_ledger.Sent.of((None, _step_columns(steps)), kinds=('names', 'categories')))   # the columns the steps name, and the values a filter was written with
     if got.failure == 'request':
         return {'error': model_failure_text(got.message)}
     if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('text'), str) or not got.reply['text'].strip():
