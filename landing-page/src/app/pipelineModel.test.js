@@ -395,3 +395,11 @@ test("after a link the steps are put in reading order (the engine reads only ste
   const fine = [steps[0], steps[2], steps[4], steps[1], steps[3]];
   assert.equal(inReadingOrder(fine), fine);   // already in order: the same list
 });
+
+import { runStart } from "./pipelineModel.js";
+
+test("a request to run goes through the cost dialog when the pipeline has a model step, Replace once included, and carries the flag", () => {
+  assert.deepEqual(runStart({ hasAi: true }), { dialog: true, replaceOnce: false });
+  assert.deepEqual(runStart({ hasAi: true, replaceOnce: true }), { dialog: true, replaceOnce: true });
+  assert.deepEqual(runStart({ hasAi: false, replaceOnce: true }), { dialog: false, replaceOnce: true });
+});

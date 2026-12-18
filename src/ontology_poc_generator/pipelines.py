@@ -56,6 +56,8 @@ MAX_STEPS = 60
 KEY_EXAMPLES = 20
 PREVIEW_SECONDS, RUN_SECONDS = 5, 20   # the longest one call may compute: trying a pipeline, and running it
 OUTPUT_CAP = 200_000   # the most rows all the outputs of one run may hold together
+OUTPUT_STORED_CAP = 1_000_000   # the most rows an output that is updated by key may already hold: the merge reads both versions into memory (a proposed constant until it is measured at this size)
+WRITES = ('replace', 'upsert', 'append')   # what an output does with the dataset it writes to: replace it (the default), update it by key, or add to it
 _ENGINE_LIMIT = re.compile(r'interrupted|too large|too many|too complex|too deep')
 
 
@@ -460,6 +462,11 @@ def check_pipeline(spec, datasets: dict, views: dict | None = None, ctx: dict | 
             if name in outputs:
                 raise ValueError(tr(f'步骤 {sid}：已经有一个输出叫「{name}」，两个输出不能写到同一个数据集', f'Step {sid}: there is already an output called "{name}", and two outputs cannot write to the same dataset'))
             outputs.add(name)
+            write = step.get('write', 'replace')
+            if write not in WRITES:
+                raise ValueError(tr(f'步骤 {sid}：输出的写入方式（write）只能是 replace（整表替换，默认）、upsert（按主键更新）或 append（追加）', f'Step {sid}: the write of an output must be replace (replace the whole dataset, the default), upsert (update by key) or append (add rows)'))
+            if write == 'upsert' and not step.get('key'):
+                raise ValueError(tr(f'步骤 {sid}：按主键更新（upsert）要写主键（key）', f'Step {sid}: an output that updates by key (upsert) needs a key'))
             columns[sid] = _output(step, sid, source)['columns']
         if kind in ('join', 'llm', 'python', 'union'):   # columns from two sides, or named by a model or a script: the next step reads them by row order
             refs = [step.get('left'), step.get('right')] if kind == 'join' else step.get('inputs') or [] if kind == 'union' else [step.get('from')]

@@ -216,7 +216,8 @@ export const getPipelineLog = (name) => request(pipelinePath(name, "/log")).then
 export const createPipeline = (name, description, spec) => send("/api/workspace/pipelines", { name, description, spec });
 /** Saves a changed definition as the version the person had open (409 when it moved since). */
 export const savePipeline = (name, version, spec, receipt = null) => send("/api/workspace/pipelines/update", { id: name, version, spec, ...(receipt ? { draft_receipt: receipt } : {}) });
-export const runPipeline = (name) => send("/api/workspace/pipelines/run", { id: name });
+/** `replaceOnce`: write the outputs a run was held for (a changed key, a column no longer written) once as a replace, which drops the rows and columns people added. */
+export const runPipeline = (name, replaceOnce = false) => send("/api/workspace/pipelines/run", { id: name, ...(replaceOnce ? { replace_once: true } : {}) });
 /** Confirms what the person looked at: the definition version and the input versions they saw. */
 export const confirmPipeline = (name, version, inputs) => send("/api/workspace/pipelines/confirm", { id: name, version, seen: { inputs } });
 export const reviewPipeline = (name) => tryOut("/api/workspace/pipelines/review", { id: name });

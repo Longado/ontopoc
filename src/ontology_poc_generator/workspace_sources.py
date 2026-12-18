@@ -482,7 +482,7 @@ def visible_run(conn, run: dict, user: dict | None) -> dict | None:
             elif not names and run['schedule_id'] is not None:
                 names.append(None)   # a scheduled pull uses an existing binding that can no longer be verified
     else:
-        names = [w['dataset'] for w in detail.get('outputs') or []] or [n for n in (run['dataset'] or '').split('、') if n]
+        names = [w['dataset'] for w in detail.get('outputs') or []] or [n for n in (run['dataset'] or '').split('、') if n] or list(detail.get('stored_refusal') or [])
     out = {k: v for k, v in run.items() if k != 'error_public'}
     if any(n is None or dataset_hidden(conn, n, user) for n in set(names)):
         return {**out, 'item': '', 'dataset': None, 'rows': None, 'version': None, 'changed': None, 'detail': None, 'hidden': True, 'error': hidden_error() if run['error'] else None}
