@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import log_chain, pipeline_llm, pipeline_python, pipeline_regex, rights
+from ontology_poc_generator import log_chain, model_ledger, pipeline_llm, pipeline_python, pipeline_regex, rights
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -790,7 +790,8 @@ def fill_answers(conn, engine, payload: dict, user: dict | None, llm: LlmService
         register(engine)
         with deadline(engine, RUN_SECONDS) as lease:
             run = llm_run(conn, llm, element_id, 'run', lease, limit=pipeline_llm.MAX_RUN_CALLS)
-            _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, needed_steps(content['spec'], asking), None, run)
+            with model_ledger.acting(job_kind='pipeline', job_id=element_id):   # the rows' model calls are one job of this pipeline (model_ledger)
+                _execute(engine, content['spec'], resolved, {**ctx, 'pattern_budget': pipeline_regex.BUDGET_RUN}, needed_steps(content['spec'], asking), None, run)
     except (ValueError, PipelineRunError) as exc:
         if isinstance(exc, TypeRefused):
             raise

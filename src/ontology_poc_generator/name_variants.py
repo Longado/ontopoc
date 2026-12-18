@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
@@ -77,7 +78,7 @@ def propose_name_variants(ontology: dict, bundle: dict, gateway) -> dict:
     if not catalog:
         return {**out, 'note': '这份数据里没有需要对应写法的对象：对象要么按编号识别、要么取值太多，写法不一致的问题请看数据体检。'}
     request = {t: {'label': e['label'], 'names': [[v['value'], v['records']] for v in e['values']]} for t, e in catalog.items()}
-    judgement = ask_model(gateway, 'variant_matcher', VARIANT_PROMPT_VERSION, VARIANT_SYSTEM_PROMPT, request)
+    judgement = ask_model(gateway, 'variant_matcher', VARIANT_PROMPT_VERSION, VARIANT_SYSTEM_PROMPT, request, sent=model_ledger.Sent(kinds=('categories',)))   # the names of objects, with counts
     out['model'] = judgement.model
     if judgement.failure == 'request':
         return {**out, 'error': model_failure_text(judgement.message)}

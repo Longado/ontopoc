@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import re
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.public_ontology import CATEGORY_LIMIT, build_graph, key_matcher, linked, normalize_proposal, normalize_value, resolve
 from ontology_poc_generator.repeated_keys import data_error_uses
 from ontology_poc_generator.agent_harness import ask_model
@@ -1072,7 +1073,7 @@ def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = 
     version, system = (QUESTION_PROMPT_VERSION, system) if more is None else (f'{QUESTION_PROMPT_VERSION}+{more[0]}', system + more[1])   # after it, every word of it as it was
     out = {'prompt_version': version, 'model': None, 'asked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
            'items': [], 'answered': 0, 'total': 0, 'error': None}
-    judgement = ask_model(gateway, 'question_writer', version, system, request)
+    judgement = ask_model(gateway, 'question_writer', version, system, request, sent=model_ledger.from_catalog(request['ontology'], None, ('names', 'categories', 'examples')))
     out['model'] = judgement.model
     if judgement.failure == 'request':
         return {**out, 'error': model_failure_text(judgement.message), 'request_failed': True}   # nothing came back: told apart from a reply that could not be read

@@ -28,6 +28,7 @@ import json
 import re
 from contextlib import nullcontext
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import change_walk, document_answers, rule_items
 from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
 from ontology_poc_generator.lang import tr
@@ -549,7 +550,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             request['figures'] = [{'id': f['id'], 'clause': f['clause']} for f in going]
             system, prompt_version = SYSTEM_PROMPT + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
         judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
-                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None,
+                              sent=model_ledger.Sent(kinds=('passages', 'rows')))   # clause text, and the vocabulary's terms and values (rows of a dataset); figures are images, not names
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply

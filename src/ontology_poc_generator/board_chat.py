@@ -13,6 +13,7 @@ from_model while the model proposed it. A change that reads a column or type the
 model's text for it: the refusal is one sentence of code's own."""
 import json
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import dashboards
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.board_drafter import AGENT, KINDS, BoardDraftRefused, Calls, _Drop, _component, _drafting_catalog, _dry_run, _readable, _reads, _shape, _shown
@@ -348,7 +349,7 @@ def propose(conn, gateway, user: dict | None, payload) -> dict:
     system = SYSTEM_PROMPT + ('\n\nThe person works in English: write captions and titles in English.' if english() else '')
     calls = Calls()
     calls.spend()
-    judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, request)
+    judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, request, sent=model_ledger.from_catalog(sent, sc['types']))
     if judgement.failure == 'request':
         raise BoardDraftRefused(model_failure_text(judgement.message), 502)
     problem = None

@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import re
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, visible
 from ontology_poc_generator.recognition import model_failure_text
@@ -82,6 +83,30 @@ def values_seen(conn, table: str, columns: list[dict], ctx: dict) -> dict:
             seen[c['name']] = Seen({'value': str(v), 'rows': n} for v, n in rows[:FEW_VALUES])
             seen[c['name']].complete = len(rows) <= FEW_VALUES
     return seen
+
+
+def _step_columns(steps) -> list[str]:
+    """The columns the steps name: the text under a `column` key and the entries of a `columns` list, wherever they sit; nothing under a value or values key, or any other key, is read."""
+    found, stack = [], [steps]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if key == 'column' and isinstance(value, str):
+                    found.append(value)
+                elif key == 'columns' and isinstance(value, list):
+                    found.extend(v for v in value if isinstance(v, str))
+                elif key not in ('value', 'values') and isinstance(value, (dict, list)):
+                    stack.append(value)
+    return found
+
+
+def _sent_of(facts: list[dict]) -> model_ledger.Sent:
+    """What a call that shows the model column facts sends: their names, and the values seen or the meanings when a fact carries them."""
+    kinds = ('names', 'categories') if any('values_seen' in f or 'meanings' in f for f in facts) else ('names',)
+    return model_ledger.Sent.of((None, [f.get('name') for f in facts]), kinds=kinds)
 
 
 def column_facts(columns: list[dict], ctx: dict, seen: dict) -> list[dict]:
@@ -204,7 +229,7 @@ def settle(node, facts: dict, seen: dict, sentence: str, answers: dict, question
 def parse_condition(gateway, sentence: str, facts: list[dict], seen: dict, answers: dict, by: dict, raw: dict | None = None) -> dict:
     """{'raw' (what the model said), 'where' (what stands, or None), 'questions', 'cites', 'basis'} or {'error'}; with `raw` the model is not asked again (a person answered a question)."""
     if raw is None:
-        got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'filter', 'sentence': sentence, 'columns': facts})
+        got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'filter', 'sentence': sentence, 'columns': facts}, sent=_sent_of(facts))
         if got.failure == 'request':
             return {'error': model_failure_text(got.message)}
         if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('where'), dict):
@@ -217,7 +242,7 @@ def parse_condition(gateway, sentence: str, facts: list[dict], seen: dict, answe
 
 def parse_expression(gateway, sentence: str, facts: list[dict], functions: list[str]) -> dict:
     """{'name', 'expression', 'basis'} the model wrote for a calculated column, or {'error'}; the expression is for the caller to check against the columns."""
-    got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'calc', 'sentence': sentence, 'columns': facts, 'functions': functions})
+    got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'calc', 'sentence': sentence, 'columns': facts, 'functions': functions}, sent=_sent_of(facts))
     if got.failure == 'request':
         return {'error': model_failure_text(got.message)}
     reply = got.reply
@@ -230,7 +255,8 @@ def parse_expression(gateway, sentence: str, facts: list[dict], functions: list[
 
 def ask_plan(gateway, sentence: str, selected: dict) -> dict:
     """The model's draft as it said it ({'basis', 'steps'}), or {'error'}. `selected` is {node id: its column facts}."""
-    got = ask_model(gateway, 'pipeline_planner', PLAN_VERSION, _in_language(PLAN_SYSTEM_PROMPT), {'sentence': sentence, 'selected': [{'id': i, 'columns': f} for i, f in selected.items()]})
+    got = ask_model(gateway, 'pipeline_planner', PLAN_VERSION, _in_language(PLAN_SYSTEM_PROMPT), {'sentence': sentence, 'selected': [{'id': i, 'columns': f} for i, f in selected.items()]},
+                    sent=_sent_of([x for f in selected.values() for x in f]))
     if got.failure == 'request':
         return {'error': model_failure_text(got.message)}
     if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('steps'), list):
@@ -282,7 +308,7 @@ def settle_plan(raw: dict, selected: dict, seen: dict, taken: set[str], model: s
 
 def explain(gateway, steps: list[dict]) -> dict:
     """{'text', 'basis'} in plain words for the selected steps, or {'error'}."""
-    got = ask_model(gateway, 'pipeline_explainer', EXPLAIN_VERSION, _in_language(EXPLAIN_SYSTEM_PROMPT), {'steps': steps})
+    got = ask_model(gateway, 'pipeline_explainer', EXPLAIN_VERSION, _in_language(EXPLAIN_SYSTEM_PROMPT), {'steps': steps}, sent=model_ledger.Sent.of((None, _step_columns(steps)), kinds=('names', 'categories')))   # the columns the steps name, and the values a filter was written with
     if got.failure == 'request':
         return {'error': model_failure_text(got.message)}
     if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('text'), str) or not got.reply['text'].strip():

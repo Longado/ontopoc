@@ -33,6 +33,7 @@ import sqlite3
 import time
 import unicodedata
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import pipeline_llm, pipeline_python, rights
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
@@ -696,7 +697,8 @@ def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], r
     answers, calls, failed = {}, [], []
     for key in distinct:
         started = time.monotonic()
-        got = ask_model(gateway, 'row_judge', pipeline_llm.PROMPT_VERSION, pipeline_llm.SYSTEM_PROMPT, json.loads(key))
+        asked = json.loads(key)
+        got = ask_model(gateway, 'row_judge', pipeline_llm.PROMPT_VERSION, pipeline_llm.SYSTEM_PROMPT, asked, sent=model_ledger.Sent.of((None, list(asked.get('inputs') or {})), kinds=('rows',)))
         if got.failure == 'request':
             outcome, why = 'request', model_failure_text(got.message)
         elif got.failure == 'not_json' or not isinstance(got.reply, dict):
