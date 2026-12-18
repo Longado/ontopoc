@@ -235,6 +235,16 @@ def table_ok(name: str, sql: str, datasets=()) -> bool:
     return False
 
 
+def _user_version(conn) -> int:
+    return conn.execute('PRAGMA user_version').fetchone()[0]
+
+
+def _trigger_table(sql: str) -> str | None:
+    """The table a CREATE TRIGGER statement is on."""
+    found = re.search(r'\bON\s+["`\[]?(\w+)', sql or '', re.I)
+    return found.group(1) if found else None
+
+
 def schema_problems(conn) -> tuple[dict, list[str]]:
     """({kind: how many} of what the file holds that this build does not make, [names of run views]). Reads sqlite_master only: nothing runs."""
     fresh, known = _fresh(), known_objects()
@@ -270,7 +280,13 @@ def schema_problems(conn) -> tuple[dict, list[str]]:
             tables.add(name)
         elif kind == 'trigger':
             triggers[name] = sql
-    expected = {name: _flat(text) for (kind, name), text in fresh.items() if kind == 'trigger'}   # a new file's triggers are all expected
+    at_this_version = _user_version(conn) >= schema_version.current()   # an older file gets a later step's tables and triggers when it is opened (upgraded)
+    if at_this_version:
+        gone = sum(1 for (kind, name) in fresh if kind == 'table' and not name.startswith('sqlite_') and name not in tables)
+        if gone:   # a table the new file has is not made again on opening a file already at this version
+            bad['missing table'] = gone
+    expected = {name: _flat(text) for (kind, name), text in fresh.items()
+                if kind == 'trigger' and (at_this_version or _trigger_table(text) in tables)}   # a new file's triggers: all at this version, else those of the tables the file holds
     expected.update({f'{t}_no_{k}': _trigger_sql(t, k) for t in APPEND_ONLY if t in tables for k in ('update', 'delete')})   # and a first-use table's, once the table is there
     missing = sum(1 for name, text in expected.items() if triggers.get(name) != text)
     if missing:   # a dropped trigger is not repaired on opening a file that is already at this version, so a file that lacks one is refused
