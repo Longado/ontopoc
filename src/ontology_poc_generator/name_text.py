@@ -342,3 +342,8 @@ def resolve_name(text: str, names) -> str | None:
 def unchanged(text: str, field: str | None) -> bool:
     """Whether `text` is what the same field of the old definition held (keeping): a clash check is skipped for it, field by field and never for a whole row."""
     return _kept(text, field)
+
+
+def kept_values(field: str) -> frozenset:
+    """The texts the old definition (or the dataset an upload updates) holds in `field` while a keeping() block runs: for 'column', the dataset's own column names."""
+    return _KEPT.get().get(field, frozenset())

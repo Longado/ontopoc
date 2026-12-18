@@ -7,10 +7,11 @@ import hashlib
 import io
 from pathlib import PurePath
 import re
+import unicodedata
 import zipfile
 
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import header_refusal, refusal
+from ontology_poc_generator.name_text import header_refusal, key, kept_values, refusal
 from ontology_poc_generator.sql_names import ROW_NAMES
 
 MAX_BYTES = 10 * 1024 * 1024  # ponytail: whole file in memory; stream rows if customers bring bigger exports
@@ -71,25 +72,53 @@ def _headers(row) -> list[str]:
         # (Excel wraps long headers) is what the file wrote and is let through
         if label is not None and (code := header_refusal(label)):
             raise SourceFileError(refusal(tr(f'第 {i} 列的表头', f'The header of column {i}'), code))
+    held = kept_values('column')   # the columns of the dataset an upload updates, as it holds them (workspace_datasets._held)
+    labels = [label if label is None or label in held else unicodedata.normalize('NFC', label) for label in labels]   # a header is kept NFC, as the file wrote it otherwise; a held one as it is held
     owners = {}
+    for i, label in enumerate(labels, start=1):   # the name a dataset holds is the one that keeps it, whatever order the file lists its look-alikes in: a rule is on the exact name
+        if label is not None and label in held:
+            owners.setdefault(key(label), i)
     for i, label in enumerate(labels, start=1):
         if label is not None:
-            owners.setdefault(label.lower(), i)   # reserve the first spelling, even if a generated name would appear earlier
+            owners.setdefault(key(label), i)   # reserve the first spelling, even if a generated name would appear earlier
     names = []
     next_suffix = {}
     for i, label in enumerate(labels, start=1):
         name = label or f'列{i}'
-        key = name.lower()
-        third = key in ROW_NAMES and {*ROW_NAMES} - {key} <= {n.lower() for n in names}   # the third of rowid, _rowid_, oid: one is kept for the row's number
-        if owners.get(key, i) != i or third:
-            suffix = next_suffix.get(key, 2)
-            while f'{key}_{suffix}' in owners:
+        same = key(name)
+        third = same in ROW_NAMES and {*ROW_NAMES} - {same} <= {key(n) for n in names}   # the third of rowid, _rowid_, oid: one is kept for the row's number
+        if owners.get(same, i) != i or third:
+            suffix = next_suffix.get(same, 2)
+            while key(f'{name}_{suffix}') in owners:
                 suffix += 1
-            next_suffix[key] = suffix + 1
+            next_suffix[same] = suffix + 1
             name = f'{name}_{suffix}'
-        owners[name.lower()] = i
+        owners[key(name)] = i
         names.append(name)
     return names
+
+
+def pulled_names(columns, held=()) -> list[str]:
+    """The names a pull's columns are stored under, in the order the pull gives them: each NFC (one a dataset holds as it holds it), and a column whose key is an
+    earlier column's gets _2, _3 as a file's header does, so two spellings of one name never overwrite each other. A column named twice with the same spelling is
+    still one (the later cell's), as before."""
+    held = set(held)
+    spellings = list(dict.fromkeys(columns))
+    nfc = {c: c if c in held or not isinstance(c, str) else unicodedata.normalize('NFC', c) for c in spellings}
+    owners: dict = {}
+    for c in (*(c for c in spellings if c in held), *spellings):
+        owners.setdefault(key(nfc[c]) if isinstance(nfc[c], str) else nfc[c], c)
+    made: dict = {}
+    for c in spellings:
+        name = nfc[c]
+        if isinstance(name, str) and owners[key(name)] != c:
+            suffix = 2
+            while key(f'{name}_{suffix}') in owners:
+                suffix += 1
+            name = f'{name}_{suffix}'
+            owners[key(name)] = c
+        made[c] = name
+    return [made[c] for c in columns]
 
 
 def _width(row) -> int:

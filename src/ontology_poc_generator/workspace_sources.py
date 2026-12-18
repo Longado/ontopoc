@@ -13,6 +13,7 @@ failed) are an admin's. Everything a person reads of a pull, a table or a schedu
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator import company_sources
 from ontology_poc_generator.name_text import refusal, refused_column, refused_in_name
 import contextlib
 import ipaddress
@@ -587,10 +588,12 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                                            reserve=(counted or 0) > source_connect.MAX_PULL_ROWS)   # past the old row cap: the reserve holds too
                 columns, batches = live.stream(table, cap + 1)
                 held = current_dataset(conn, dataset) if not dataset_hidden(conn, dataset, user) and rights.may_write_dataset(conn, user, dataset).ok else None   # the one this person may write
-                found = refused_column(columns, [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else ())
+                held_columns = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else []
+                found = refused_column(columns, held_columns)
                 if found:   # a column named so that it reads otherwise than it is stored: the pull stops before anything is staged or written, saying only where and what
                     getattr(batches, 'close', lambda: None)()
                     raise SourceError(refusal(tr(f'表“{table}”第 {found[0]} 列的名字', f'The name of column {found[0]} of "{table}"'), found[1]))
+                columns = company_sources.pulled_names(columns, held_columns)   # NFC, and two spellings of one name are two columns (_2), not one over the other
                 try:
                     staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
                 except import_staging.TooWide as exc:   # said of the table, not of a file
