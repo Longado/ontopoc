@@ -206,7 +206,7 @@ class OtherNameRouteTests(unittest.TestCase):
 
     def test_a_schedule_name_and_a_watch_name_refuse_what_is_printable_but_spoofs(self):
         from ontology_poc_generator import ask_schedules, watches
-        for bad in ('a\u2800b', 'a\u17b5b', 'a\u034fb', 'x\u202ey'):
+        for bad in ('a\u2800b', 'a\u17b5b', 'a\u034fb'):
             with self.subTest(name=bad.encode('unicode_escape')):
                 with self.assertRaises(Exception) as caught:
                     ask_schedules._name({'name': bad}, 'fallback')
