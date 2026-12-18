@@ -341,6 +341,25 @@ class Seed(unittest.TestCase):
             self.assertEqual(stale.read_text(), result['password'] + '\n')
             self.assertEqual(stat.S_IMODE(stale.stat().st_mode), 0o600)
 
+    def test_a_second_seed_on_a_seeded_volume_leaves_the_password_file_alone(self):
+        """Review round 1: a seed that stops at 'already has accounts' must not delete the password file (or any file) it did not make this time."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'demo'
+            result = demo.seed(target)
+            file = target / demo.PASSWORD_FILE
+            before = (file.read_text(), file.stat().st_ino)
+            with self.assertRaises(SystemExit):
+                demo.seed(target)
+            self.assertEqual((file.read_text(), file.stat().st_ino), before)
+            self.assertEqual(file.read_text(), result['password'] + '\n')
+            self.assertTrue((target / demo.READY).is_file())
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    demo.main(['seed', '--data-dir', str(target)])
+            self.assertEqual(file.read_text(), result['password'] + '\n')
+
     def test_a_failed_password_write_leaves_no_ready_marker(self):
         """Review follow-up: the password is written before the ready marker, so a seeded but passwordless volume never reads as finished."""
         from unittest import mock
