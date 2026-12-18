@@ -11,6 +11,7 @@ import io
 import json
 import re
 import sqlite3
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -213,6 +214,37 @@ class HeldColumnTests(DatasetRightsCase):
             self.assertNotIn(self.BAD, json.dumps(run, ensure_ascii=False))
             run = self.ok(team['ann'].post('/api/workspace/sources/refresh', {'dataset': '订单'}))['run']
             self.assertEqual(run['status'], 'success', run)   # its own dataset: the header it holds passes
+
+    def pulled_by(self, out, ids, who):
+        """refresh_table (the pull's own function: the places that call it refuse a writer-less caller earlier, rights.refuse_dataset in pull_table, so no route reaches the held-column
+        line with one) run for `who` into the existing dataset 订单, whose stored column holds BAD. Returns the run as the log holds it."""
+        from ontology_poc_generator import workspace_sources
+        conn = open_workspace(out / 'workspace.sqlite')
+        try:
+            source = workspace_sources._row(conn, '订单库')
+            binding = workspace_sources._binding(conn, source['id'], 'orders')
+            return workspace_sources.refresh_table(conn, source, 'orders', '订单', binding['mode'], binding['key_columns'], who, 'manual', threading.Lock(), user=accounts.get_user(conn, ids[who]))
+        finally:
+            conn.close()
+
+    def test_a_pull_by_one_who_may_not_write_the_dataset_is_held_to_the_header_rule_not_the_held_column(self):
+        for hide in (False, True):   # a builder off the list; then the dataset kept from him
+            with self.subTest(hidden=hide), self.service() as (base, out):
+                self.db = FakeDb({'orders': (COLUMNS, orders())})   # the world pulls the plain orders first
+                team, ids = self.world(base)
+                self.legacy(out)
+                if hide:
+                    self.ok(team['admin'].post('/api/workspace/permissions', {'type': 'order', 'visible_to': [ids['ann'], ids['bob']]}))
+                self.db = FakeDb({'orders': (['订单号', self.BAD], [('N1', '1')])})
+                before = self.versions(out)
+                run = self.pulled_by(out, ids, 'carl')
+                text = json.dumps(run, ensure_ascii=False)
+                self.assertEqual(run['status'], 'failed', run)
+                self.assertIn('U+200B', text)   # stopped by the header rule, saying where and what, before anything was staged: not by the rights check under the lock
+                self.assertNotIn(self.BAD, text)
+                self.assertEqual(self.versions(out), before)
+                run = self.pulled_by(out, ids, 'bob')   # the writer: the header the dataset holds passes
+                self.assertEqual(run['status'], 'success', run)
 
 
 class ScheduleRightsTests(DatasetRightsCase):
