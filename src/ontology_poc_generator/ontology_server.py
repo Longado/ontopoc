@@ -3427,13 +3427,14 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 self.drain()
 
         def schema_refused(self, exc):
-            """The words of a refusal to open the file, to the person; the service's log gets it once, not once for every request that meets it."""
+            """A refusal to open the file, to the caller: one plain 503 that names nothing (the caller may be anyone: no versions, build, folder or SQLite text).
+            The detail goes to the service's log once, not once for every request that meets it."""
             with schema_said_lock:
                 first = exc.en not in schema_said
                 schema_said.add(exc.en)
             if first:
                 print(f'{self.command} {self.path.split("?")[0]}: {exc.en}', file=sys.stderr, flush=True)
-            self.reply(503, {'error': str(exc)})
+            self.reply(503, {'error': tr('工作区文件现在打不开，详情见服务日志', 'The workspace file cannot be opened now; see the service log for details')})
 
         def drain(self):
             """After the answer to a request whose body was not read (too large, the wrong type, refused at the gate): read the body and throw it away, up to

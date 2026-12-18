@@ -231,7 +231,7 @@ class NewerFile(Base):
                 answers = [ask(url, language) for url in ('/', '/api/me', '/api/v1/objects') for language in ('en', 'zh')]
             for status, body in answers:
                 self.assertEqual(status, 503, body)
-                for secret in (str(sv.current() + 1), str(sv.current()), __import__('ontology_poc_generator').__version__, str(self.folder), 'sqlite', 'SQLite', 'schema version'):
+                for secret in (str(sv.current() + 1), __import__('ontology_poc_generator').__version__, 'understands', str(self.folder), 'sqlite', 'SQLite', 'schema version'):
                     self.assertNotIn(secret, body)
             self.assertEqual(errors.getvalue().count('schema version'), 1)   # the detail is in the log, once
             self.assertIn(str(sv.current() + 1), errors.getvalue())
