@@ -1172,6 +1172,79 @@ class ExactMatchTests(Base):   # round 4: a known table's text is a shipped form
         self.assertFalse(self.root.exists() and os.listdir(self.root))
 
 
+class TriggerPresenceTests(Base):   # round 6: every trigger the build expects must be there, with its own text
+    def with_table(self, table: str) -> str:
+        from ontology_poc_generator import agent_requests, function_asks, outside_mcp
+        statements = {'agent_request': agent_requests.STATEMENTS, 'function_ask_call': function_asks._STATEMENTS, 'outside_call': outside_mcp.STATEMENTS}[table]
+        return ';\n'.join(statements) + ';\n'
+
+    def refused(self, sql):
+        folder = self.tampered(sql)
+        self.both_languages(wb().verify, folder)
+        self.both_languages(wb().restore, folder, self.base / 'new')
+        self.assertFalse((self.base / 'new').exists() and os.listdir(self.base / 'new'))
+        self.no_temp(self.root)
+        shutil.rmtree(folder)
+
+    def test_a_file_with_the_table_and_its_triggers_as_the_build_makes_them_passes(self):
+        for table in wb().APPEND_ONLY:
+            with self.subTest(table):
+                folder = self.tampered(self.with_table(table))
+                self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
+                shutil.rmtree(folder)
+
+    def test_a_file_made_before_a_first_use_table_existed_has_no_trigger_for_it_and_passes(self):
+        folder = Base.made(self)   # a workspace with none of the first-use tables
+        self.assertEqual(wb().verify(folder)['audit_breaks'], 0)
+
+    def test_a_dropped_trigger_is_refused_by_verify_and_restore(self):
+        for table in wb().APPEND_ONLY:
+            for kind in ('update', 'delete'):
+                with self.subTest(f'{table}_no_{kind}'):
+                    self.refused(self.with_table(table) + f'DROP TRIGGER {table}_no_{kind};')
+
+    def test_a_trigger_replaced_by_different_text_is_refused(self):
+        for table in wb().APPEND_ONLY:
+            with self.subTest(table):
+                self.refused(self.with_table(table) + f"DROP TRIGGER {table}_no_update; CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} BEGIN SELECT 1; END;")
+
+    def test_both_missing_at_once_and_the_table_without_any_trigger_are_refused(self):
+        self.refused(self.with_table('agent_request') + 'DROP TRIGGER agent_request_no_update; DROP TRIGGER agent_request_no_delete;')
+
+
+class HarvestScopeTests(unittest.TestCase):   # round 6: only what main shipped becomes an accepted form
+    def test_a_form_only_a_side_branch_commit_held_is_not_harvested(self):
+        import importlib.util
+        import subprocess
+        spec = importlib.util.spec_from_file_location('harvest', Path(__file__).resolve().parent.parent / 'scripts' / 'harvest_table_history.py')
+        harvest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harvest)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', *args], cwd=repo, check=True, capture_output=True)
+
+            def write(sql):
+                (repo / 'src').mkdir(exist_ok=True)
+                (repo / 'src' / 'm.py').write_text(f'SQL = "{sql}"\n')
+            git('init', '-q', '-b', 'main')
+            write('CREATE TABLE t (a TEXT)')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'shipped first')
+            git('checkout', '-q', '-b', 'side')
+            write('CREATE TABLE t (a TEXT, weak TEXT)')   # an intermediate commit: never shipped
+            git('commit', '-q', '-am', 'weak')
+            write('CREATE TABLE t (a TEXT, b TEXT NOT NULL CHECK (b IN (\'x\')))')
+            git('commit', '-q', '-am', 'final')
+            git('checkout', '-q', 'main')
+            git('merge', '-q', '--no-ff', '-m', 'Merge pull request', 'side')
+            forms, _, commits = harvest.harvest(repo, 'main', working_tree=False)
+            texts = sorted(forms.values())
+            self.assertEqual(commits, 2)   # the first commit and the merge
+            self.assertEqual(texts, ["CREATE TABLE t (a TEXT)", "CREATE TABLE t (a TEXT, b TEXT NOT NULL CHECK (b IN ('x')))"])
+
+
 # --- guards ---------------------------------------------------------------------------------------------------------------------------------------------------
 
 class GuardTests(unittest.TestCase):
