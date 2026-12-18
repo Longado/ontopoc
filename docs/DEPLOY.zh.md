@@ -101,7 +101,56 @@ CPU 限额（5 秒）用 wasmtime 的燃料计，每秒多少燃料按架构（`
 | `workspace.sqlite` | 全部数据集、定义、确认记录、回答、日志，以及账号的密码哈希和登录会话 |
 | `sources.key` | 封存数据源密码的钥匙。没有它，数据源的密码读不出来，要重新填 |
 
-两样文件只给运行服务的那个系统账号读写（服务启动时会收紧权限）。备份同样要放在只有自己能读的地方：拷走 `workspace.sqlite` 等于把密码哈希交了出去。备份时先停服务，或用 `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`。这个文件用 SQLite 的预写日志（WAL）模式：服务运行时，最近的提交可能还在旁边的 `workspace.sqlite-wal` 里，运行中只拷 `workspace.sqlite` 一个文件会漏掉它们；`.backup` 两个都读。数据目录要放在本机磁盘上：日志要用共享内存，网络文件系统给不了。
+两样文件只给运行服务的那个系统账号读写（服务启动时会收紧权限）。备份同样要放在只有自己能读的地方：拷走 `workspace.sqlite` 等于把密码哈希交了出去。请用下面的备份命令，不要手工拷文件。这个文件用 SQLite 的预写日志（WAL）模式：服务运行时，最近的提交可能还在旁边的 `workspace.sqlite-wal` 里，运行中只拷 `workspace.sqlite` 一个文件会漏掉它们；备份命令把两个当作同一个快照一起读。数据目录要放在本机磁盘上：日志要用共享内存，网络文件系统给不了。
+
+**备份、恢复和检查（`ontopoc backup`、`ontopoc verify-backup`、`ontopoc restore`）。** 用运行服务的那个用户，在放数据的那台机器上运行，不要用 root（用 root 会被拒绝：只读地打开 WAL 文件会在旁边留下 `-wal`、`-shm`，root 创建的这两个文件服务就改不了）。没有网页、HTTP 接口或 MCP 工具能做这件事。
+
+```bash
+ontopoc backup --data-dir ~/.ontopoc/data --to /srv/backups/ontopoc --keep 14 --verify
+ontopoc verify-backup /srv/backups/ontopoc/ontopoc-backup-20260101T021700Z-ab12 [--key /safe/place/sources.key] [--json]
+ontopoc restore /srv/backups/ontopoc/ontopoc-backup-20260101T021700Z-ab12 --data-dir ~/.ontopoc/restored [--key /safe/place/sources.key]
+```
+
+- **备份是什么。** `--to` 下的一个文件夹 `ontopoc-backup-<UTC 时间>-<4 位十六进制>`，服务运行时就能做（不停服务，也不往服务的数据目录里写）：`workspace.sqlite`（一份一致的拷贝）、`files/`（运行文件和它们的文件夹，视图要用）和 `MANIFEST.json`（每个文件的大小和 sha256、计数，不含名称或数据）。文件夹定名之前，拷贝会被读回来检查：哈希、完整性、审计日志的哈希链。备份失败不留任何东西。`jobs/`、`staged/`、`model_calls.jsonl`、`first-admin-code` 和升级留下的 `workspace.sqlite.before-v<N>` 不在备份里；数据目录里其他不认识的名字会被跳过并给出提示。
+- **钥匙不在备份里。** `sources.key` 从不被复制进去。请把这个 32 字节的文件一次性存到另一个地方，和备份分开（密码管理器或密钥库；至少放在同一块加密盘的另一个文件夹）。数据库拷贝加上钥匙能打开所有封存的口令；和钥匙分开，封存的值什么也看不出来。没有钥匙也能恢复，但数据源、邮件密码、外部 MCP 服务器和回写目标的口令要重新填（恢复报告会说有几个）。给 restore 和 verify-backup 加 `--key`，可检查存着的钥匙能不能打开它们。
+- **这个文件夹有多敏感。** 备份文件夹和线上的工作区文件一样敏感：里面有账号的密码哈希、登录记录和全部数据集。请只让自己能读写（备份文件夹不属于你或别人可写，命令会拒绝），把它复制到加密或有访问控制的存储、离开这台机器，不要只放在同一块磁盘上。清单里的哈希只能发现损坏，发现不了篡改：**能往备份文件夹写文件的人，可以把数据库和清单一起改掉，恢复后就是管理员。** 请限制谁能往那里写。
+- **保留 N 份。** `--keep N`（N 至少为 1）保留最新的 N 份备份（含这次新做的），在一次成功的备份之后才删除更早的，失败时绝不删。只删名字像备份、是真正的文件夹、属于你、里面有清单的文件夹；链接、别人的文件夹或其他东西都留着，并在提示里说明。不加 `--keep` 就从不删除。
+- **恢复。** 恢复到不存在的文件夹（建成 0700），或你自己的、里面没有 `workspace.sqlite`、`sources.key` 和运行文件的现有文件夹。没有 `--force`：要替换现有安装，先停掉用它的服务、把旧文件夹移开（这也是回退办法）。旧版本 OntoPoc 做的备份会被升级到当前版本，并留下它自己的 `workspace.sqlite.before-v<N>`。所有人都会被退出登录（拷贝里的会话被删掉），审计日志加一行 `restore`。API 令牌保留，报告里给出数量；如果备份可能过旧或已被偷走，请在用户页吊销。备份里的数据库如果带有本版本不会建立的触发器、视图、索引或表，会被拒绝（可能被人改过）；运行视图会被删掉，再由运行文件重建。
+- **检查。** `ontopoc verify-backup` 在备份所在的文件夹下的私有临时文件夹里打开备份的一份拷贝（所以那里要有约三倍备份大小的空闲空间），检查清单、每个哈希、数据库的结构、完整性、审计链，以及它能不能正常打开；只输出计数，不输出名称、行或路径。每周对最新的备份跑一次；这一步，加上在备用文件夹里演练一次恢复，就是备份可用的证明。退出码：0 通过，1 检查失败，2 用法错误，3 文件比这个 OntoPoc 新。
+- **同一块磁盘不算备份。** `--to` 和数据在同一块磁盘上时命令会提示。恢复点就是你两次运行的间隔；恢复时间就是 `verify-backup` 在你自己的文件上跑出来的时间。
+
+*用系统自己的定时器来跑*（不用服务里的：服务停了备份也要能跑）：
+
+```cron
+# cron，用服务的用户（crontab -e）：每天 02:17，保留 14 份，每份都演练检查
+17 2 * * * ontopoc backup --data-dir ~/.ontopoc/data --to /srv/backups/ontopoc --keep 14 --verify
+```
+
+```ini
+# /etc/systemd/system/ontopoc-backup.service
+[Service]
+Type=oneshot
+User=ontopoc
+ExecStart=/usr/local/bin/ontopoc backup --data-dir /var/lib/ontopoc --to /srv/backups/ontopoc --keep 14 --verify
+
+# /etc/systemd/system/ontopoc-backup.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+再加一个每周的定时器（`OnCalendar=weekly`），运行 `ExecStart` 为 `ontopoc verify-backup <最新的文件夹>` 的 `.service`；最新的文件夹用 `ls -d /srv/backups/ontopoc/ontopoc-backup-* | tail -1` 找。
+
+*在 Docker 里*，服务以 uid 10001 运行，所以备份文件夹必须是这个 uid 拥有的卷（root 拥有的会被命令拒绝）：`docker run --rm -v ontopoc-backups:/backups alpine chown 10001 /backups && chmod 700 /backups`，再把 `ontopoc-backups:/backups` 加到服务的卷里，然后运行
+
+```bash
+docker compose exec -T ontopoc ontopoc backup --data-dir /data --to /backups --keep 14 --verify
+docker cp ontopoc:/data/sources.key /safe/place/sources.key   # 只做一次，存到另一个地方
+```
+
+之后把备份文件夹复制出这台机器（`docker cp`，或同步这个卷），钥匙和它分开保管。
 
 **升级：结构版本与备份。** `workspace.sqlite` 带一个结构版本（SQLite 的 `PRAGMA user_version`，可用 `sqlite3 workspace.sqlite "PRAGMA user_version"` 查看）。在有版本之前做的文件读出来是 0，这个版本第一次打开时静默记为 1，并在审计日志里写一行 `schema_upgrade`（署名 OntoPoc）。以后的版本改了文件结构，升级后的第一次启动会先在旁边做一份私有备份 `workspace.sqlite.before-v<N>`（N 是文件原来的版本），再在一个事务里完成升级。备份权限 0600，因为里面有和文件一样的密码哈希和加密的来源口令；`sources.key` 不会被复制。同名备份已经存在时不覆盖，新的叫 `workspace.sqlite.before-v<N>.<UTC 时间>`。OntoPoc 不会删除这些备份：确认升级无误后自行删除；要退回，先停服务，再把备份放回成 `workspace.sqlite`。只有数据目录属于运行服务的用户、且组和其他人都不可写（用 `chmod 700`）时才会备份和升级；否则启动停止，提示里写明目录，文件保持原样。某一步失败会整体回滚：文件仍是旧版本，提示里写明是哪一步。
 

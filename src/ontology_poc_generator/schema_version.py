@@ -32,6 +32,7 @@ folder, a file of someone else or one with more than one name stops the upgrade,
 to <file>.before-v<N>.<UTC time>. The key file (sources.key) is not copied. OntoPoc never deletes a backup; the operator may."""
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -194,14 +195,27 @@ def _upgrade(conn) -> None:
 
 # --- the backup ---------------------------------------------------------------------------------------------------------------------------------------------
 
-def _owner() -> int | None:
+UPGRADE_COPY = re.compile(r'^workspace\.sqlite\.before-v\d+(\.\d{8}T\d{12}Z)?$')   # the names backup() gives (workspace_backup leaves them out of a backup and removes the one a failed restore made)
+
+
+def owner() -> int | None:
     return os.geteuid() if hasattr(os, 'geteuid') else None
 
 
+def unsafe_folder(info) -> bool:
+    """True for a folder (its stat) that does not belong to this user or is writable by its group or others. Also what workspace_backup asks of a backup root."""
+    me = owner()
+    return bool((me is not None and info.st_uid != me) or info.st_mode & 0o022)
+
+
+def unsafe_name(info) -> bool:
+    """True for what is at a name (its lstat) that must not be written near: a link, a folder or special file, someone else's file, one with more than one name."""
+    me = owner()
+    return bool(stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or (me is not None and info.st_uid != me) or info.st_nlink > 1)
+
+
 def _check_folder(folder: str) -> None:
-    info = os.stat(folder)
-    owner = _owner()
-    if (owner is not None and info.st_uid != owner) or info.st_mode & 0o022:
+    if unsafe_folder(os.stat(folder)):
         raise SchemaUpgradeError(f'数据文件夹 {folder} 不属于运行服务的用户，或组、其他人可写，所以不能备份，也就不升级。请先改：chmod 700 {folder}（并确认它属于运行服务的用户）。文件保持原样。',
                                  f'The data folder {folder} is not owned by the user running the service, or is writable by its group or others, so no backup can be made '
                                  f'and the file is not upgraded. Fix it first: chmod 700 {folder} (and make sure that user owns it). The file is as it was.')
@@ -213,8 +227,7 @@ def _free(name: str) -> bool:
         info = os.lstat(name)
     except FileNotFoundError:
         return True
-    owner = _owner()
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or (owner is not None and info.st_uid != owner) or info.st_nlink > 1:
+    if unsafe_name(info):
         raise SchemaUpgradeError(f'备份用的名字 {name} 已被占用，而且它是链接、文件夹、别人的文件或有多个名字的文件，所以不升级。请把它移走。文件保持原样。',
                                  f'The backup name {name} is taken by a link, a folder, someone else\'s file or a file with more than one name, so the file is not '
                                  'upgraded. Move it away. The file is as it was.')

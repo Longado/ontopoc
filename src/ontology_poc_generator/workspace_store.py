@@ -201,14 +201,18 @@ def _quote(name: str) -> str:
 BUSY_TIMEOUT = 30   # seconds a connection waits for the write lock
 
 
-def open_workspace(path) -> sqlite3.Connection:
+def open_workspace(path, *, untrusted: bool = False) -> sqlite3.Connection:
     """Open (creating if needed) the workspace file; ':memory:' for a throwaway one. Transactions are explicit. The file's schema version (schema_version) is
-    read first: one PRAGMA, and for a file at this build's version nothing more; an older file is upgraded, a newer one refused before anything is written."""
+    read first: one PRAGMA, and for a file at this build's version nothing more; an older file is upgraded, a newer one refused before anything is written.
+    untrusted (a file that came from a backup: workspace_backup): PRAGMA trusted_schema = OFF is set before anything else, so a view, trigger, check or index of
+    the file's own can call no function that is not marked safe. Left False, the connection is as it always was."""
     memory = str(path) == ':memory:'
     if not memory and not os.path.exists(path):
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))   # made private from the start, not after a moment at the umask's mode
     conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT, isolation_level=None)
     try:
+        if untrusted:
+            conn.execute('PRAGMA trusted_schema = OFF')
         version = schema_version.read(conn)
         schema_version.refuse_if_newer(version)   # before the switch to write-ahead mode, which writes the header
         if not memory:
