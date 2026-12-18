@@ -110,7 +110,6 @@ export default {
   "tool.set_rules": "采纳或不要规则",
   "tool.draft_form": "让模型起草对象的中文名和描述，会调模型",
   "tool.save_form": "保存对象表单",
-  "tool.export_forms": "按对象表单导出 CSV",
   "tool.export_mermaid": "导出组织图（Mermaid）",
   "tool.export_ttl": "按 W3C 标准导出 Turtle",
   "tool.data_layout": "上传的每张表：行数、列类型、空值",

@@ -69,7 +69,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn('export_pipeline_spec', mcp_server.BY_NAME)
         self.assertNotIn('export_pipeline_spec', text)
         self.assertNotIn('编排需求单', text)
-        self.assertTrue({'export_forms', 'export_ttl', 'export_mermaid'} <= names)
+        self.assertTrue({'export_ttl', 'export_mermaid'} <= names)
+        self.assertNotIn('export_forms', names)
 
     def test_the_pipeline_requirements_sheet_has_no_module_and_no_route(self):
         import importlib.util
