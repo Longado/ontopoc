@@ -182,6 +182,7 @@ ALL_ROW_FACTS: dict[str, dict[str, tuple[str, str]]] = {
 # every function whose SQL or keys name the stored profile's columns (test_reader_rows_gate holds it to the source)
 PROFILE_SITES: dict[str, tuple[str, str]] = {
     'workspace_store.<module>': ('schema', 'the CREATE TABLE'),
+    'table_forms.<module>': ('schema', 'the shipped CREATE TABLE forms the restore check compares a backup with; text only, never run'),
     'workspace_store._describe': ('made', 'works the profile out over the rows it is given'),
     'workspace_store.describe_groups': ('made', 'works the same profile out from a staged column\'s value groups, for import_records (streaming import)'),
     'workspace_store.import_records': ('written', 'a version\'s profile written with it (every row: a write)'),
