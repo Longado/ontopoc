@@ -42,7 +42,8 @@ def stored(out: Path) -> dict:
                 # hash) and its start line, left out here, and an account's line names the actor's account (user_id), checked in accounts_named below
                 'log': rows("SELECT time, who, element_id, change, before_json, after_json, CASE WHEN element_id LIKE 'user:%' THEN NULL ELSE user_id END AS user_id, "
                             "via_token FROM log WHERE (element_id IS NULL OR element_id NOT LIKE 'session%') AND element_id IS NOT 'audit' ORDER BY rowid"),
-                'notice': rows('SELECT * FROM notice ORDER BY id')}
+                # the notice as kept before results-back, which added exactly one column: run_id (the run that told it), left out here
+                'notice': rows('SELECT id, user_id, at, action_name, record_id, text, read_at FROM notice ORDER BY id')}
     finally:
         conn.close()
 

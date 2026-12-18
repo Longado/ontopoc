@@ -527,6 +527,8 @@ RESOLVER_SITES: dict[str, str] = {
     'public_ontology.key_matcher': QUERY,
     'workspace_store.rows_with_key': 'surface: action submit',
     'workspace_store.version_diff': "a new version against the previous one, row by row, by the declared key as an update matches it (_key_of): it pairs the rows of two stored versions; no key is supplied to it",
+    'workspace_pipelines._key_changed': 'a pipeline output whose key went from none to one: whether the stored rows are unique and filled in it, by workspace_store._key_of as an update by key matches them (tests.test_pipeline_output_contract); no key is supplied to it',
+    'workspace_pipelines._merge_plan': 'a pipeline output that appends: the keys of the run rows against the keys stored, by workspace_store._key_of as an update by key matches them (tests.test_pipeline_output_contract); no key is supplied to it',
     'workspace_store.keys_made_one': 'a pipeline output: are the keys it checked still apart in the text a dataset keeps; no key is supplied to it',
     'case_check.run': 'the ids of an external case set, read as object keys are (_canonical) so that two spellings of one id are refused as a repeat; no object row is reached',
     'ontology_questions.condition_normalizer': QUERY,   # the key reading a query's WHERE matches with (moved out of _matcher, which calls it); a plan step's value anchors read it too
@@ -542,6 +544,7 @@ RESOLVER_SITES: dict[str, str] = {
     'notices.deliver': 'NOT COVERED: walks a relation from the changed object to the people to notify; needs written records',
     'notices._aggregate': 'NOT COVERED: finds the changed object again in its current data to read its aggregate for a notice condition; needs written records',
     'notices._matching': 'matches a person attribute to a value, not an object key',
+    'agent_requests._request_hash': 'the key of a request in the plain form (_canonical), for telling a replay from another request under one idempotency_key; no object row is reached',
     'object_actions._holds': VALUES, 'object_actions._allowed_values': VALUES, 'object_actions._check_values': VALUES, 'object_actions.check_submit': VALUES,
     'object_actions._moved': VALUES, 'object_actions._changed': VALUES + " (whether a chain step's new values differ from the objects' current ones)",
     'object_actions.chain_readable': 'NOT COVERED: finds the objects a kept chain record names again, by the keys kept on its steps (rows_with_key, as an action '

@@ -118,10 +118,10 @@ test("long numbers keep every digit, as the service keeps them", () => {
   assert.equal(holds({ op: "eq", value: "-0.0" }, "0"), true);
 });
 
-import { emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText } from "./actionModel.js";
+import { NOTICE_WHENS, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText } from "./actionModel.js";
 
 test("notice settings start from what is saved: the channel (in the app when none) and the conditions as form rows", () => {
-  assert.deepEqual(noticeForm(undefined), { channel: "in_app", conditions: [] });
+  assert.deepEqual(noticeForm(undefined), { channel: "in_app", when: "approved", conditions: [] });
   const notify = { recipients: [{ kind: "attr", column: "region", user_attr: "region" }], channel: "both",
     conditions: [{ column: "grade", op: "in", value: ["A", "B"] }, { aggregate: { relation: "order_line", fn: "count", column: null }, op: "gt", value: 3 }] };
   assert.deepEqual(noticeForm(notify).conditions, [
@@ -180,6 +180,26 @@ test("an approval says how many e-mails it queued, in both languages, and nothin
   setLocale("en");
   try {
     assert.equal(emailQueuedText({ email_queued: 3 }), "E-mail queued (3)");
+  } finally {
+    setLocale("zh");
+  }
+});
+
+test("the notice says when it goes: after approval unless the action says otherwise, or when an agent's request is received, or both", () => {
+  assert.deepEqual(NOTICE_WHENS, ["approved", "received", "both"]);
+  assert.equal(noticeForm({ channel: "in_app", when: "both", conditions: [] }).when, "both");
+  assert.equal(noticeForm({ channel: "in_app", conditions: [] }).when, "approved");   // an action saved before `when` goes at approval
+  const notify = { recipients: [], channel: "in_app", conditions: [] };
+  assert.equal(noticePayload("raise_grade", notify, { channel: "in_app", when: "received", conditions: [] }).when, "received");
+  assert.equal("when" in noticePayload("raise_grade", notify, { channel: "in_app", conditions: [] }), false);   // a form without it leaves the one on file
+});
+
+test("a run told at receipt says so in its line, one told at approval reads as before", () => {
+  const run = { outcome: "sent", counts: { in_app_sent: 1 } };
+  setLocale("en");
+  try {
+    assert.equal(noticeRunText({ ...run, trigger: "approved" }), noticeRunText(run));
+    assert.match(noticeRunText({ ...run, trigger: "received" }), /^Received: Sent: /);
   } finally {
     setLocale("zh");
   }

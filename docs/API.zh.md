@@ -48,6 +48,16 @@
 
 每个令牌（没有令牌时每个人）每秒 10 个请求，一次最多 20 个；超过返回 429 `rate_limited`，带 `Retry-After`。运维用 `ONTOPOC_API_RATE` 和 `ONTOPOC_API_BURST` 调整。汇总、超过 50 个对象的一页，以及其他要读整张表的请求，还要等服务的重活名额；名额都占满时返回 503 `busy`，带 `Retry-After`。
 
+## 行为请求和重试
+
+`POST /api/v1/actions/request` 收 `{action, key, params, reason?, profile?, idempotency_key?}`，回答 `{request, record, state: "waiting"}`：一条等人批准的待批准记录；批准之前什么都不写。
+
+`idempotency_key` 可不写，一行，1 到 64 个字，它标的是一次**尝试**，不是对象，也不是运行编号。同一个键、同一个请求再发一次（比如超时之后），得到第一次的请求现在的样子，带 `replayed: true`：不会多出一条待批准，也不占你的等待上限，`state` 是第一条记录现在的状态（`waiting`、`approved`、`rejected`、`withdrawn`、`expired`、`needs_look`）。同一个键换了请求是 409 `idempotency_conflict`。键是调用方自己的：按令牌和行为分开，别的令牌或别的行为可以用同样的字，谁也不能经它读到别人的请求。被拒绝的调用不占键，改好后可以用同一个键再发。
+
+被驳回的请求用原来的键只会一直得到 `rejected`，所以同一个对象要重做，就是一次新的尝试、一个新键，例如 `CUBE-0412#2`；不要拿对象自己的编号当键。重放在检查调用的人、行为和你能写的列之后才查：看不到这个行为、或者已经看不到这个对象的调用方，得到的回答和这个键从没用过时完全一样。
+
+收外部工具结果的行为，只写测得的值：把阶段（已报告、已审核）留给派生属性或批准的人，不让工具自己选阶段。
+
 ## Python 客户端
 
 `sdk/python` 里是一个不依赖其他包的小客户端（Python 3.11 及以上）：`pip install ./sdk/python`。见 [sdk/python/README.md](../sdk/python/README.md) 和 [examples/sdk/quickstart.py](../examples/sdk/quickstart.py)。

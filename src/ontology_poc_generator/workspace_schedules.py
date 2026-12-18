@@ -434,7 +434,15 @@ def _run_pipeline(conn, s: dict, reason: str, lock, engine, llm, user: dict) -> 
         return [finish_run(conn, run_id, 'success' if done['status'] == 'success' else 'failed', rows=sum(w['rows'] for w in written) if written else None,
                            dataset='、'.join(w['dataset'] for w in written) or None, version=written[0]['version'] if len(written) == 1 else None,
                            changed=any(w['created_version'] for w in written) if done['status'] == 'success' else None, error=done.get('error'),
-                           detail={'pipeline_run': done['id'], 'outputs': written})]
+                           detail={'pipeline_run': done['id'], 'outputs': written, **_stored_refusal(conn, done['id'])})]
+
+
+def _stored_refusal(conn, pipeline_run_id: int) -> dict:
+    """A run refused because of what an output already holds says its words from that data (keys, counts): the log marks it with the outputs it concerns, so a reader kept
+    from one of them reads the general line (visible_run), as for a run that wrote it."""
+    found = conn.execute('SELECT outputs_json FROM pipeline_run WHERE id = ?', (pipeline_run_id,)).fetchone()
+    kept = json.loads(found[0]) if found and found[0] else None
+    return {'stored_refusal': [k['dataset'] for k in kept.get('kept') or []]} if isinstance(kept, dict) and kept.get('stored') else {}
 
 
 def run_schedule(conn, s: dict, reason: str, lock, engine=None, llm=None) -> list[dict]:

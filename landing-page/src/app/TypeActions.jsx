@@ -11,7 +11,7 @@ import { Drawer } from "./ui/Drawer.jsx";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { Icon } from "./ui/Icon.jsx";
 import { sentBackLine } from "./relationModel.js";
-import { AGG_FNS, AGG_OPS, KIND_SHOWN, KIND_WORD, OP_WORD, ORDER_OPS, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyOrderCondition, isOrder, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
+import { AGG_FNS, AGG_OPS, KIND_SHOWN, NOTICE_WHENS, KIND_WORD, OP_WORD, ORDER_OPS, actionPayload, actionRow, emptyActionForm, emptyCondition, emptyOrderCondition, isOrder, emptyNoticeCondition, noticeForm, noticePayload, noticeProblem, noticeRunText, notifyRecipient, opsFor, recordChangeText, recordStateText, runPayload, runProblem, saveBlock } from "./actionModel.js";
 import { CHANNELS, channelText } from "./noticeModel.js";
 import { useAuth } from "./Auth.jsx";
 import { isAdmin } from "./authModel.js";
@@ -117,7 +117,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
     setError("");
     setSaved(false);
     try {
-      await setActionNotify(payload.action, payload.recipients, payload.channel, payload.conditions);
+      await setActionNotify(payload.action, payload.recipients, payload.channel, payload.conditions, undefined, payload.when);
       after?.();
       onSaved();
     } catch (e) {
@@ -132,7 +132,7 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
   const wantsEmail = settings.channel !== "in_app" || (notify.channel ?? "in_app") !== "in_app";
   return (
     <div className="trace">
-      <p className="small">{t("actions.notice.channel")}: {channelText(notify.channel ?? "in_app")}{lines.length > 0 ? ` · ${t("actions.notice.when", { lines: lines.join(t("types.semi")) })}` : ""}</p>
+      <p className="small">{t("actions.notice.channel")}: {channelText(notify.channel ?? "in_app")}{notify.when && notify.when !== "approved" ? ` · ${t(`actions.notice.timing.${notify.when}`)}` : ""}{lines.length > 0 ? ` · ${t("actions.notice.when", { lines: lines.join(t("types.semi")) })}` : ""}</p>
       {notify.conditions_hidden && <p className="muted small">{t("actions.notice.conditionsHidden")}</p>}
       {mayBuild && !notify.conditions_hidden && notify.recipients.length > 0 && (
         <ul className="checks">
@@ -173,6 +173,13 @@ function Notify({ name, type, notify, options, mayBuild, onSaved }) {
             </Select>
             {settings.channel !== "in_app" && <span className="muted small">{t("actions.notice.emailWho")}</span>}
             {!ready(readiness, "email") && !wantsEmail && <span className="muted small">{channelText("email")}: {notSetUpText(capabilityOf(readiness, "email"), isAdmin(user))}</span>}
+          </div>
+          <div className="field">
+            <span className="caption">{t("actions.notice.timing")}</span>
+            <Select label={t("actions.notice.timingAria", { name })} value={settings.when} onChange={(when) => setSettings({ ...settings, when })}>
+              {NOTICE_WHENS.map((w) => <option key={w} value={w}>{t(`actions.notice.timing.${w}`)}</option>)}
+            </Select>
+            {settings.when !== "approved" && <span className="muted small">{t("actions.notice.timingHint")}</span>}
           </div>
           <div className="field">
             <span className="caption">{t("actions.notice.conditions")}</span>

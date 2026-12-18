@@ -390,8 +390,14 @@ SCHEMAS = {
         'function': TEXT, 'profile': {'type': 'string', 'description': 'A confirmed agent profile that grants the function: needed with a token'}}},
     'FunctionCallData': {'type': 'object', 'additionalProperties': True, 'properties': {'record': OBJECT, 'table': OBJECT}},
     'ActionRequest': {'type': 'object', 'additionalProperties': True, 'required': ['action', 'key'], 'properties': {
-        'action': TEXT, 'key': OBJECT, 'params': OBJECT, 'reason': TEXT, 'profile': TEXT}},
-    'ActionRequestData': {'type': 'object', 'additionalProperties': True, 'properties': {'request': {'type': 'integer'}, 'record': {'type': 'integer'}, 'state': TEXT}},
+        'action': TEXT, 'key': OBJECT, 'params': OBJECT, 'reason': TEXT, 'profile': TEXT,
+        'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 64, 'description': (
+            'Optional. One key per ATTEMPT, never the object key or the run id: the same key with the same request again answers the first request as it stands, with '
+            'replayed: true, and makes no second pending record; the same key with another request is 409 idempotency_conflict. A key is the caller\'s own, scoped by '
+            'token and action. A refused call does not hold its key. A request that was rejected, withdrawn or expired still answers its own state under its key for ever, '
+            'so a rerun of the same object is a new key (for example CUBE-0412#2). One line, 1 to 64 characters.')}}},
+    'ActionRequestData': {'type': 'object', 'additionalProperties': True, 'properties': {
+        'request': {'type': 'integer'}, 'record': {'type': 'integer'}, 'state': TEXT, 'replayed': {'type': 'boolean'}}},
     'Definition': {'type': 'object', 'additionalProperties': True, 'properties': {
         'id': TEXT, 'kind': TEXT, 'name': TEXT, 'state': {'type': ['string', 'null']}, 'version': {'type': ['integer', 'null']},
         'confirmed_by': {'type': ['string', 'null']}, 'confirmed_on': {'type': ['string', 'null']}, 'self_confirmed': {'type': 'boolean'},

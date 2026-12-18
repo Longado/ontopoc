@@ -216,7 +216,8 @@ export const getPipelineLog = (name) => request(pipelinePath(name, "/log")).then
 export const createPipeline = (name, description, spec) => send("/api/workspace/pipelines", { name, description, spec });
 /** Saves a changed definition as the version the person had open (409 when it moved since). */
 export const savePipeline = (name, version, spec, receipt = null) => send("/api/workspace/pipelines/update", { id: name, version, spec, ...(receipt ? { draft_receipt: receipt } : {}) });
-export const runPipeline = (name) => send("/api/workspace/pipelines/run", { id: name });
+/** `replaceOnce`: write the outputs a run was held for (a changed key, a column no longer written) once as a replace, which drops the rows and columns people added. */
+export const runPipeline = (name, replaceOnce = false) => send("/api/workspace/pipelines/run", { id: name, ...(replaceOnce ? { replace_once: true } : {}) });
 /** Confirms what the person looked at: the definition version and the input versions they saw. */
 export const confirmPipeline = (name, version, inputs) => send("/api/workspace/pipelines/confirm", { id: name, version, seen: { inputs } });
 export const reviewPipeline = (name) => tryOut("/api/workspace/pipelines/review", { id: name });
@@ -282,8 +283,9 @@ export const getNotices = () => request("/api/workspace/notices");
 export const readNotices = (fields) => send("/api/workspace/notices/read", fields);
 /** The route replaces all four, so every save sends them all: `channel` "in_app" | "email" | "both", `conditions` the notice conditions (all must hold). */
 /** `template` (the notice's own text, or null to take it away) is sent only when given: a save without it keeps the text on file. */
-export const setActionNotify = (action, recipients, channel, conditions, template) =>
-  send("/api/workspace/actions/notify", { action, recipients, channel, conditions, ...(template === undefined ? {} : { template }) });
+/** `when` ("approved" | "received" | "both") likewise: a save without it keeps the one on file. */
+export const setActionNotify = (action, recipients, channel, conditions, template, when) =>
+  send("/api/workspace/actions/notify", { action, recipients, channel, conditions, ...(template === undefined ? {} : { template }), ...(when === undefined ? {} : { when }) });
 /** The notice text filled for one object (`key`: its key columns), as this person may read it; `template` is a draft, else the saved one. */
 export const previewNotice = (action, key, template) => send("/api/workspace/actions/notify/preview", { action, key, ...(template === undefined ? {} : { template }) });
 /** The saved notice text, e-mailed to the person themself for one object. */

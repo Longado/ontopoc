@@ -200,8 +200,11 @@ export const noticeConditionRows = (conditions) =>
     ? { kind: "aggregate", relation: c.aggregate.relation ?? "", fn: c.aggregate.fn ?? "count", column: c.aggregate.column ?? "", op: c.op ?? "gt", value: c.value == null ? "" : String(c.value) }
     : { kind: "column", column: c.column ?? "", op: c.op ?? "eq", value: Array.isArray(c.value) ? c.value.join(", ") : c.value == null ? "" : String(c.value) }));
 
-/** The notice settings as the form starts them: the saved channel (in the app when none) and conditions. */
-export const noticeForm = (notify) => ({ channel: notify?.channel ?? "in_app", conditions: noticeConditionRows(notify?.conditions) });
+/** When a notice goes: after approval (the default), when an agent's request is received (said as reported, not approved), or both (two runs). */
+export const NOTICE_WHENS = ["approved", "received", "both"];
+
+/** The notice settings as the form starts them: the saved channel (in the app when none), when it goes (after approval when none) and conditions. */
+export const noticeForm = (notify) => ({ channel: notify?.channel ?? "in_app", when: notify?.when ?? "approved", conditions: noticeConditionRows(notify?.conditions) });
 
 /** The first thing missing before the notice settings can be saved; "" when they can. The service checks each condition again. */
 export function noticeProblem(form) {
@@ -224,9 +227,9 @@ const noticeConditionPayload = (c) =>
     ? { aggregate: { relation: c.relation, fn: c.fn, column: c.fn === "count" ? null : c.column }, op: c.op, value: Number(plain(c.value)) }
     : conditionPayload(c);
 
-/** What "save" sends: all four parts, since the route replaces them all. `recipients` defaults to the saved ones. */
+/** What "save" sends: all four parts (and when it goes), since the route replaces them all. `recipients` defaults to the saved ones. */
 export const noticePayload = (action, notify, form, recipients = notify?.recipients ?? []) => ({
-  action, recipients, channel: form.channel, conditions: (form.conditions ?? []).map(noticeConditionPayload),
+  action, recipients, channel: form.channel, conditions: (form.conditions ?? []).map(noticeConditionPayload), ...(form.when ? { when: form.when } : {}),
 });
 
 /** What an approval says of the e-mails it queued ("E-mail queued (2)"); "" when none (or the service did not say: a condition the approver cannot read). The service sends them afterwards. */
@@ -237,7 +240,8 @@ const RUN_OUTCOMES = ["sent", "condition_false", "not_evaluated", "nobody"];
 export function noticeRunText(run) {
   const outcome = RUN_OUTCOMES.includes(run?.outcome) ? t(`actions.notice.outcome.${run.outcome}`) : run?.outcome ?? "";
   const counts = countsText(run?.counts);
-  return [counts ? t("actions.notice.runLine", { outcome, counts }) : outcome, run?.reason].filter(Boolean).join(" · ");
+  const line = [counts ? t("actions.notice.runLine", { outcome, counts }) : outcome, run?.reason].filter(Boolean).join(" · ");
+  return run?.trigger === "received" ? t("actions.notice.runReceived", { line }) : line;
 }
 
 /** One line of an action's log as a sentence: the service writes each as one (a chain's step is one line each: "#7 step 2: ..."). */

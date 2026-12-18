@@ -115,6 +115,8 @@ ALLOWED: list[tuple[str, str, str, str]] = [
      "the same approval notices read back (a notice about a definition sent back is code's words, checked when it is written)"),
     ('record', 'notice/approved', r'text',
      "an approval notice quotes the values one person submitted and another approved, after check_submit checked them"),
+    ('record', 'notice/received', r'text',
+     "a notice at receipt quotes the values an agent's request asked for, after check_submit checked them, and says they are reported and not approved"),
     ('http', r'GET /api/workspace/documents/.+', r'passages\[\d+\]\.text',
      "a document's own words: a model quote that matches one is the document's text"),
     ('http', r'POST /api/workspace/pipelines/ai/draft', r'(raw\.)?(steps\[\d+\]\.summary|basis)',

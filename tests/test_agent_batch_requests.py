@@ -139,7 +139,7 @@ class OlderLogTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             conn.execute("INSERT INTO agent_request(at, op, inputs_json, outcome) VALUES ('t', 'submit', '{}', 'other')")
         self.assertEqual({r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'agent_request' AND type IN ('index', 'trigger')")},
-                         {'agent_request_token', 'agent_request_record', 'agent_request_no_update', 'agent_request_no_delete'})
+                         {'agent_request_token', 'agent_request_record', 'agent_request_idem', 'agent_request_no_update', 'agent_request_no_delete'})   # the idempotency key's lookup index (results-back) is made with the rest
 
 
 class DatasetRightsTests(unittest.TestCase):
