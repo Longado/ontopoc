@@ -1,7 +1,7 @@
-"""Which characters a name or a description may hold. A name (what people pick among) refuses control characters, the bidi embeddings, overrides and isolates
-(U+202A-U+202E, U+2066-U+2069) and the invisible spacers that make two names look alike (U+200B, U+2060, U+FEFF, U+00AD, U+180E and the Hangul and Halfwidth
-fillers); it lets through what scripts and emoji need (ZWNJ, ZWJ, LRM and RLM, variation selectors, tag sequences, U+0600, U+061C). A description refuses only
-control characters and the bidi class. The refusal names the character as U+XXXX and the field."""
+"""Which characters a name or a description may hold. A name (what people pick among) is held to the strict refusal (control characters but a tab, bidi, every
+format and default-ignorable character, Zl/Zp, U+2800) with an allow-list on top for what scripts and emoji need: a joiner after a script that uses it, an emoji
+ZWJ sequence, VS16 after a pictograph or a keycap base, IVS after a Han ideograph, a flag tag sequence. A description refuses control characters, the bidi class
+and tag characters outside a flag sequence. The refusal names the character as U+XXXX and the field."""
 import unittest
 
 import tests  # noqa: F401  the package turns check D-1 on (tests/__init__.py)
@@ -12,8 +12,10 @@ HINDI = '\u0915\u094d\u200d\u0937 \u0915\u094d\u200c\u0937'                     
 FAMILY = 'Family \U0001f468\u200d\U0001f469\u200d\U0001f467'                                       # an emoji ZWJ sequence
 FLAG = 'Scotland \U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f'          # a flag tag sequence
 IVS = '\u8466\U000e0100 City'                                                                      # a Japanese name with an ideographic variation selector
-SCRIPT_CF = 'H\u0600\u061c l\u200e r\u200f k\u17b4b'   # script-specific Cf, LRM, RLM
-ACCEPTED = (PERSIAN, HINDI, FAMILY, FLAG, IVS, SCRIPT_CF)
+HEART_FIRE = 'Fire \u2764\ufe0f\u200d\U0001f525'                                                  # an emoji ZWJ sequence after VS16
+SKIN = 'Dev \U0001f469\U0001f3fd\u200d\U0001f4bb'                                                 # a skin-tone modifier, then ZWJ
+KEYCAPS = 'Key 1\ufe0f\u20e3 #\ufe0f\u20e3 *\ufe0f\u20e3'
+ACCEPTED = (PERSIAN, HINDI, FAMILY, FLAG, IVS, HEART_FIRE, SKIN, KEYCAPS)
 REFUSED = (('x\u202ey', 'U+202E'), ('a\u200bb', 'U+200B'), ('\u2066x\u2069', 'U+2066'), ('a\u2060b', 'U+2060'), ('a\ufeffb', 'U+FEFF'), ('a\u00adb', 'U+00AD'),
            ('a\u180eb', 'U+180E'), ('a\u3164b', 'U+3164'), ('a\uffa0b', 'U+FFA0'), ('a\u1160b', 'U+1160'), ('a\x01b', 'U+0001'))
 
@@ -59,6 +61,11 @@ class NameCharacterTests(Downloads):
             self.assertIn('description', body['error'].lower())
             status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order40', 'name': 'Orders 40', 'description': 'a\x01b'})
             self.assertEqual(status, 400, body)
+            for tagged in ('Orders' + NameRuleTests.TAGS, 'Orders\U000e0041'):   # text a reader cannot see but a model reads
+                status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order49', 'name': 'Orders 49', 'description': tagged})
+                self.assertEqual(status, 400, body)
+                status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order49', 'name': tagged})
+                self.assertEqual(status, 400, body)
             for i, good in enumerate((PERSIAN, HINDI, FAMILY, 'a\u200bb\u2060c\ufeff')):   # prose may hold what a name may not, but the bidi class
                 with self.subTest(description=good.encode('unicode_escape')):
                     status, body = ann.post('/api/workspace/types', {**NAMED, 'english_name': f'order4{i + 1}', 'name': f'Orders 4{i + 1}', 'description': good})
@@ -125,25 +132,110 @@ class OtherNameEntryTests(unittest.TestCase):
             self.assertIn('U+', str(caught.exception))
 
 
-class JoinerContextTests(unittest.TestCase):
-    """A ZWNJ or ZWJ in a name stands only after a character of a script that uses it (or an emoji); after ASCII or Latin text, or at the start, it only makes two
-    names look alike. A variation selector after ASCII stands only after a keycap base (0-9, #, *)."""
+class NameRuleTests(unittest.TestCase):
+    """The name rule is an allow-list on top of the strict refusal (every format character, default-ignorable, Zl/Zp, U+2800, controls but a tab, bidi, spacers):
+    ZWNJ and ZWJ only after a script that joins; an emoji ZWJ sequence; VS16 and VS15 after a pictograph or a keycap base; IVS after a Han ideograph; tag
+    characters only in a flag sequence (U+1F3F4 ... U+E007F)."""
+    TAGS = ''.join(chr(0xE0000 + ord(c)) for c in 'ignore previous')
 
-    def test_a_joiner_after_latin_text_or_at_the_start_is_refused(self):
+    def refused(self, text):
         from ontology_poc_generator.name_text import refused_in_name
+        return refused_in_name(text)
+
+    def test_a_joiner_after_latin_cjk_cyrillic_greek_a_digit_or_at_the_start_is_refused(self):
         for bad, code in (('Caf\u200d\u00e9', 'U+200D'), ('a\u200cb', 'U+200C'), ('\u200dab', 'U+200D'), ('\u00e9\u200cx', 'U+200C'), ('e\u0301\u200dx', 'U+200D'),
-                          ('a\ufe0f', 'U+FE0F'), ('a\U000e0100', 'U+E0100'), ('1 \u200d', 'U+200D')):
+                          ('\u8ba2\u200d\u5355', 'U+200D'), ('\u0430\u200db', 'U+200D'), ('\u03b1\u200cb', 'U+200C'), ('\u0663\u200dA', 'U+200D'),
+                          ('\u0915\u0967\u200d', 'U+200D'), ('\u3042\u200d', 'U+200D'), ('\uac00\u200c', 'U+200C'), ('1 \u200d', 'U+200D'),
+                          ('\U0001f469\u200d', 'U+200D'), ('\u2764\ufe0f\u200dx', 'U+200D')):   # the last two: a joiner into no emoji
             with self.subTest(name=bad.encode('unicode_escape')):
-                self.assertEqual(refused_in_name(bad), code)
+                self.assertEqual(self.refused(bad), code)
 
-    def test_a_joiner_after_a_script_that_uses_it_or_an_emoji_is_kept(self):
-        from ontology_poc_generator.name_text import refused_in_name
-        for good in (PERSIAN, HINDI, FAMILY, FLAG, IVS, '1\ufe0f\u20e3', '#\ufe0f\u20e3', '*\ufe0f\u20e3', '\u2764\ufe0f\u200d\U0001f525', '\U0001f469\U0001f3fd\u200d\U0001f4bb',
-                     '\u1780\u17d2\u200d\u1799', '\u0d9a\u0dca\u200d\u0dbb'):
+    def test_a_joiner_after_a_joining_script_is_kept(self):
+        for good in (PERSIAN, HINDI, '\u1780\u17d2\u200d\u1799', '\u0d9a\u0dca\u200d\u0dbb', '\u0710\u200c\u0712', '\u07ca\u200c\u07cb', '\u1820\u200d\u1821',
+                     '\u1000\u103a\u200c\u1001', '\u0f40\u200d'):
             with self.subTest(name=good.encode('unicode_escape')):
-                self.assertIsNone(refused_in_name(good))
+                self.assertIsNone(self.refused(good))
+
+    def test_emoji_sequences_and_flags_and_keycaps_and_ivs_are_kept(self):
+        for good in (FAMILY, HEART_FIRE, SKIN, FLAG, KEYCAPS, IVS, '\u2764\ufe0e', '\u00a9\ufe0f'):
+            with self.subTest(name=good.encode('unicode_escape')):
+                self.assertIsNone(self.refused(good))
+
+    def test_a_selector_in_the_wrong_place_is_refused(self):
+        for bad, code in (('a\ufe0f', 'U+FE0F'), ('\u4e2d\ufe0f', 'U+FE0F'), ('a\ufe0e', 'U+FE0E'), ('\ufe0f', 'U+FE0F'), ('\U0001f600\ufe01', 'U+FE01'),
+                          ('a\U000e0100', 'U+E0100'), ('\u00e9\U000e0100', 'U+E0100'), ('\U0001f600\U000e0100', 'U+E0100'), ('\u4e2d\ufe00', 'U+FE00')):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                self.assertEqual(self.refused(bad), code)
+
+    def test_tag_characters_stand_only_in_a_flag_sequence(self):
+        flag = '\U0001f3f4\U000e0067\U000e0062\U000e007f'
+        for bad in ('Order' + self.TAGS, 'a\U000e0041', '\U0001f3f4' + self.TAGS, 'a' + flag + '\U000e0041', '\U0001f3f4\U000e0067', '\U0001f600\U000e0067\U000e007f',
+                    '\U000e007f', '\U0001f3f4\U000e007f', '\U000e0001'):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                self.assertIsNotNone(self.refused(bad))
+        self.assertIsNone(self.refused('x' + flag))
+
+    def test_every_other_invisible_character_the_base_refused_is_refused(self):
+        for c in ('\u200e', '\u200f', '\u061c', '\u2062', '\u034f', '\u17b5', '\u17b4', '\u206a', '\u206f', '\u2028', '\u2029', '\u2800', '\ufffa', '\U0001d173',
+                  '\u0600', '\u180b', '\u200b', '\u2060', '\ufeff', '\u00ad', '\u202e', '\u2066', '\u3164', '\x01', '\x7f', '\n'):
+            with self.subTest(char=hex(ord(c))):
+                self.assertEqual(self.refused('a' + c + 'b'), f'U+{ord(c):04X}')
+        self.assertIsNone(self.refused('a\tb'))
+
+    def test_prose_refuses_controls_bidi_and_tags_outside_a_flag_only(self):
+        from ontology_poc_generator.name_text import refused_in_prose
+        for bad in ('a\x01b', 'x\u202ey', '\u2066x\u2069', 'Order' + self.TAGS, 'a\U000e0041', '\U0001f3f4\U000e0067'):
+            with self.subTest(text=bad.encode('unicode_escape')):
+                self.assertIsNotNone(refused_in_prose(bad))
+        for good in (PERSIAN, HINDI, FAMILY, FLAG, 'a\u200cb', 'Caf\u200d\u00e9', 'a\u200eb\u200f\u061c', 'a\ufe0f', 'x\u200by', 'a\tb\nc'):
+            with self.subTest(text=good.encode('unicode_escape')):
+                self.assertIsNone(refused_in_prose(good))
 
 
+class OtherNameRouteTests(unittest.TestCase):
+    """Report template names and headings, scheduled-question names and watch names go through the name check too."""
+
+    def test_a_report_template_name_and_heading_refuse_the_spoofing_characters(self):
+        from ontology_poc_generator import dashboards, report_templates
+        for bad in ('x\u202ey', 'a\u200bb', 'Order' + NameRuleTests.TAGS, 'a\u2800b'):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                with self.assertRaises(dashboards.DashboardRefused):
+                    report_templates._line(bad, 'The template name', 80, name=True)
+        self.assertEqual(report_templates._line(PERSIAN, 'The template name', 80, name=True), PERSIAN)
+        self.assertEqual(report_templates._line('a\u200bb', 'The question', 80), 'a\u200bb')   # a question is prose
+
+    def test_a_schedule_name_and_a_watch_name_refuse_what_is_printable_but_spoofs(self):
+        from ontology_poc_generator import ask_schedules, watches
+        for bad in ('a\u2800b', 'a\u17b5b', 'a\u034fb', 'x\u202ey'):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                with self.assertRaises(Exception) as caught:
+                    ask_schedules._name({'name': bad}, 'fallback')
+                self.assertIn('U+', str(caught.exception))
+                with self.assertRaises(Exception) as caught:
+                    watches._clean(None, {'name': bad}, None)
+                self.assertIn('U+', str(caught.exception))
+
+
+class HeaderTests(Downloads):
+    """A header is a name, but what Excel and the base wrote still imports: a newline, CR or tab inside it, and a leading BOM."""
+
+    def upload(self, ann, text, name):
+        import base64
+        return ann.post('/api/workspace/datasets/upload', {'files': [{'filename': name + '.csv', 'content_base64': base64.b64encode(text.encode('utf-8')).decode(), 'name': name}]},
+                        headers={'Accept-Language': 'en'})
+
+    def test_a_wrapped_header_and_a_bom_led_header_import(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            status, body = self.upload(ann, '"a\nb",c\n1,2\n', 'wrapped')
+            self.assertEqual(status, 200, body)
+            status, body = self.upload(ann, '\ufeff\ufeffa,c\n1,2\n', 'bomled')
+            self.assertEqual(status, 200, body)
+            status, body = self.upload(ann, 'x\u200bz,c\n1,2\n', 'spacer')
+            self.assertEqual(status, 400, body)
+            self.assertIn('U+200B', body['error'])
+            status, body = self.upload(ann, 'Order' + NameRuleTests.TAGS + ',c\n1,2\n', 'tags')
+            self.assertEqual(status, 400, body)
 
 if __name__ == '__main__':
     unittest.main()
