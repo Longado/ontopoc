@@ -308,10 +308,12 @@ class Staged:
                 Path(str(self.path) + suffix).unlink()
 
 
-def stage_pull(folder: Path, columns: list[str], batches, cap: int, refused) -> tuple[Staged, list[str]]:
+def stage_pull(folder: Path, columns: list[str], batches, cap: int, refused, names: list[str] | None = None) -> tuple[Staged, list[str]]:
     """The batches of a pull written into a staging file as they come: (the Staged, the columns left out because they held bytes). Past `cap` rows the read
     stops and refused(cap) is raised; the batches are closed either way, and the file is removed on any failure. The records are those records_of makes:
-    {column: text_of(cell)} for every column that never held bytes (a later name over an earlier one of the same spelling, as a dict keeps it)."""
+    {column: text_of(cell)} for every column that never held bytes (a later name over an earlier one of the same spelling, as a dict keeps it). `names`: the names the
+    columns are stored under when they are not their own (company_sources.pulled_names: NFC, and a suffix on a spelling that reads like an earlier one); the
+    fingerprint is still worked out on the columns as the source wrote them."""
     from ontology_poc_generator import source_connect
     width = len(columns)
     binary: set[int] = set()
@@ -335,7 +337,7 @@ def stage_pull(folder: Path, columns: list[str], batches, cap: int, refused) -> 
                     first = False
         finally:
             batches.close()
-        keep = [(i, c) for i, c in enumerate(columns) if i not in binary]
+        keep = [(i, c) for i, c in enumerate(names or columns) if i not in binary]
         last = {c: i for i, c in keep}   # a name read twice is the later cell's, as {c: … for i, c in keep} keeps it
         keys = list(dict.fromkeys(c for _, c in keep))
         digest.update(b']')
