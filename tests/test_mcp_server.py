@@ -62,15 +62,25 @@ class ProtocolTests(unittest.TestCase):
         for meaning in ('not_in_question', 'merged', 'found_elsewhere', 'query_limit', 'ontology_gap', 'needs_derived', 'answered', 'no_data'):
             self.assertIn(meaning, text)
 
-    def test_the_pipeline_spec_is_an_export_for_whoever_builds_the_pipeline_and_changes_no_data(self):
+    def test_the_pipeline_requirements_sheet_is_gone_from_the_tools_and_the_manual(self):
         text = handle(rpc('initialize', {'protocolVersion': '2025-06-18'}), None)['result']['instructions']
-        entry = next(e for e in text.split('\n- ') if 'export_forms' in e)   # the manual's line about the exports
-        self.assertIn('export_pipeline_spec', entry)
-        tool = next(t for t in handle(rpc('tools/list'), None)['result']['tools'] if t['name'] == 'export_pipeline_spec')
-        for words in ('编排需求单', '搭管道', '不执行加工', '不调用模型'):
-            self.assertIn(words, tool['description'])
-        self.assertEqual(tool['inputSchema']['required'], ['saved_as'])
-        self.assertEqual(sorted(tool['inputSchema']['properties']), ['out_dir', 'saved_as'])
+        names = {t['name'] for t in handle(rpc('tools/list'), None)['result']['tools']}
+        self.assertNotIn('export_pipeline_spec', names)
+        self.assertNotIn('export_pipeline_spec', mcp_server.BY_NAME)
+        self.assertNotIn('export_pipeline_spec', text)
+        self.assertNotIn('编排需求单', text)
+        self.assertTrue({'export_forms', 'export_ttl', 'export_mermaid'} <= names)
+
+    def test_the_pipeline_requirements_sheet_has_no_module_and_no_route(self):
+        import importlib.util
+        from urllib.error import HTTPError
+        from urllib.request import urlopen
+        self.assertIsNone(importlib.util.find_spec('ontology_poc_generator.pipeline_spec'))
+        with OntologyServerTests().server() as (base, _):
+            run = LocalService(base).request('/api/ontology/build', {'filename': 'orders.csv', 'content_base64': __import__('base64').b64encode(CSV).decode()})
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(f"{base}/api/ontology/runs/{run['saved_as']}/export/pipeline", timeout=30)
+            self.assertEqual(caught.exception.code, 404)
 
     def test_every_parameter_says_what_it_is_and_where_to_get_it(self):
         tools = {t['name']: t for t in handle(rpc('tools/list'), None)['result']['tools']}
