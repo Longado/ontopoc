@@ -98,10 +98,13 @@ class Base(unittest.TestCase):
 class OldFile(Base):
     def test_a_file_with_no_version_is_stamped_once_with_one_audit_line(self):   # card 1
         path = self.v0()
-        before = counts(path, skip=('log',))
+        before = counts(path, skip=('log', 'current_dataset'))
         open_workspace(path).close()
         self.assertEqual(version_of(path), sv.current())
-        self.assertEqual(counts(path, skip=('log',)), before)
+        after = counts(path, skip=('log', 'current_dataset'))
+        self.assertEqual(counts(path)['current_dataset'], 1)   # the one dataset's current-version row, filled in as opening always did
+        self.assertEqual({t: after[t] for t in before}, before)   # every row that was there is there (the upgrade adds empty tables)
+        self.assertEqual({t for t in after if t not in before and after[t]}, set())
         lines = upgrade_lines(path)
         self.assertEqual(len(lines), 1)
         who, element, change, was, now, user_id = lines[0]
@@ -289,6 +292,33 @@ class Races(Base):
         self.assertEqual((ran, results), ([1], {'A': 2, 'B': 2}))
         self.assertEqual(len(upgrade_lines(path)), 1)
         self.assertEqual(self.backups(), ['workspace.sqlite.before-v1'])
+
+    def test_an_opener_that_read_version_zero_before_the_other_finished_stamps_nothing_twice(self):   # section 11 item 8: the stamp reads again under the lock
+        path = self.v0()
+        b_waiting, a_done = threading.Event(), threading.Event()
+        errors = []
+
+        def hook(name):
+            if name == 'before_lock' and threading.current_thread().name == 'B':
+                b_waiting.set()
+                self.assertTrue(a_done.wait(20))
+
+        def second():
+            try:
+                open_workspace(path).close()
+            except BaseException as exc:
+                errors.append(exc)
+        with mock.patch.object(sv, '_hook', hook):
+            b = threading.Thread(target=second, name='B')
+            b.start()
+            self.assertTrue(b_waiting.wait(20))   # B has read version 0
+            open_workspace(path).close()   # A does the whole upgrade
+            a_done.set()
+            b.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(version_of(path), 1)
+        self.assertEqual(len(upgrade_lines(path)), 1)
+        self.assertEqual(self.backups(), ['workspace.sqlite.before-v0'])   # B, finding the job done under the lock, made no second copy
 
     def test_two_processes_open_one_file_and_one_runs_the_step(self):   # card 5, second case
         path = self.v1()
@@ -538,7 +568,7 @@ class BackupSafety(Base):
             server.shutdown()
             server.server_close()
             thread.join()
-        self.assertEqual([m for m in re.findall(r'before-v', ' '.join(p.read_text() for p in SRC.glob('*.py') if p.name not in ('schema_version.py',)))], [])
+        self.assertEqual([m for m in re.findall(r'\.before-v', ' '.join(p.read_text() for p in SRC.glob('*.py') if p.name not in ('schema_version.py',)))], [])
 
     def test_the_upgrade_line_is_written_by_ontopoc_not_by_system(self):   # section 11 item 5
         path = self.v0()

@@ -7,7 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work, log_chain
+from ontology_poc_generator import heavy_work, log_chain, schema_version
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.sql_names import ROW_NAMES, row_name, table_row
@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sqlite3
+from pathlib import Path
 
 from ontology_poc_generator.accounts import SCHEMA as ACCOUNTS_SCHEMA, two_person
 from ontology_poc_generator.rights import SCHEMA as RIGHTS_SCHEMA, withheld
@@ -196,16 +197,45 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+BUSY_TIMEOUT = 30   # seconds a connection waits for the write lock
+
+
 def open_workspace(path) -> sqlite3.Connection:
-    """Open (creating if needed) the workspace file; ':memory:' for a throwaway one. Transactions are explicit."""
-    if str(path) != ':memory:' and not os.path.exists(path):
+    """Open (creating if needed) the workspace file; ':memory:' for a throwaway one. Transactions are explicit. The file's schema version (schema_version) is
+    read first: one PRAGMA, and for a file at this build's version nothing more; an older file is upgraded, a newer one refused before anything is written."""
+    memory = str(path) == ':memory:'
+    if not memory and not os.path.exists(path):
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))   # made private from the start, not after a moment at the umask's mode
-    conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
-    if str(path) != ':memory:':
-        _write_ahead(conn)
+    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT, isolation_level=None)
+    try:
+        version = schema_version.read(conn)
+        schema_version.refuse_if_newer(version)   # before the switch to write-ahead mode, which writes the header
+        if not memory:
+            _write_ahead(conn)
+        if version != schema_version.current():
+            schema_version.prepare(conn, version)
+        if not memory:
+            os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def open_workspace_readonly(path) -> sqlite3.Connection:
+    """The file opened for reading only (it must exist): nothing is made or upgraded, and a file newer than this build is refused as open_workspace refuses it."""
+    conn = sqlite3.connect(f'{Path(path).resolve().as_uri()}?mode=ro', uri=True)
+    try:
+        schema_version.refuse_if_newer(schema_version.read(conn))
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def legacy_open(conn) -> None:
+    """Step 1 of schema_version: what opening a workspace did before it had a version, unchanged. Every part is safe to repeat and looks again under the write lock."""
     conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
-    if str(path) != ':memory:':
-        os.chmod(path, 0o600)   # the file holds password hashes and sessions: this account only
     for table, column in (('dataset', 'dropped_json'), ('dataset', 'who'), ('dataset', 'mode'), ('dataset', 'changes_json'), ('check_result', 'dataset_id'), ('check_result', 'null_key_rows'),
                           ('element_state', 'content_json'), ('element_state', 'anchors_json'), ('element_state', 'proposed_by'), ('element_state', 'reason'),
                           ('dataset', 'who_user_id'), ('element_state', 'confirmed_by_user_id'), ('element_state', 'proposed_by_user_id'), ('log', 'user_id'), ('log', 'via_token'),
@@ -229,7 +259,6 @@ def open_workspace(path) -> sqlite3.Connection:
     if conn.execute('SELECT 1 FROM dataset WHERE name NOT IN (SELECT name FROM current_dataset) LIMIT 1').fetchall():   # only then a write: opening takes no write lock
         conn.execute('INSERT OR IGNORE INTO current_dataset SELECT name, id FROM dataset WHERE version = '
                      '(SELECT MAX(version) FROM dataset d WHERE d.name = dataset.name)')
-    return conn
 
 
 TYPE_GROUP_TABLES = ('CREATE TABLE IF NOT EXISTS type_group (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)',   # groups on object types (type_groups)
