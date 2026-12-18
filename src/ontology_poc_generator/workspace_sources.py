@@ -13,6 +13,7 @@ failed) are an admin's. Everything a person reads of a pull, a table or a schedu
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import refusal, refused_in_name
 import contextlib
 import ipaddress
 import json
@@ -223,6 +224,8 @@ def _name_taken(conn, name: str) -> bool:
 def create_source(conn, payload: dict, who: str | None) -> dict:
     """{name, kind, host, port?, database, username, password, tls?}: save a source, status 未测试. The password is sealed on the way in."""
     name = _text(payload, 'name', tr('数据源的名字', 'The source name'), NAME_LIMIT)
+    if (code := refused_in_name(name)):
+        raise ValueError(refusal(tr('数据源的名字', 'The source name'), code))
     if re.search(r'[/@\\]', name):
         raise ValueError(tr('数据源的名字里不能有 / @ \\（它会写进数据集的来源里）', 'A source name cannot contain / @ \\ (it is written into the source of a dataset)'))
     kind = payload.get('kind')
