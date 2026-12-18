@@ -275,6 +275,6 @@ test("the card page shows the noise line, and nothing on the header or the card 
   const studio = readFileSync(new URL("./OntologyStudio.jsx", import.meta.url), "utf8");
   const section = readFileSync(new URL("./CardSection.jsx", import.meta.url), "utf8");
   assert.match(section, /noiseLine\(a\.noise\)/);
-  assert.ok(studio.includes("export/forms") && studio.includes("export/ttl"));
+  assert.ok(studio.includes("export/ttl") && !studio.includes("export/forms"));
   assert.doesNotMatch(studio + section, /export\/pipeline|pipelineUrl|PIPELINE_EXPORT|CARD_PIPELINE_NOTE/);
 });
