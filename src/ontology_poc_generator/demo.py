@@ -212,24 +212,26 @@ def _confirm(builder: _Client, type_id: str, column: str | None = None) -> None:
     builder.must('POST', '/api/workspace/types/confirm', {**body, 'column': column} if column else body)
 
 
-def _clear_password_slot(data_dir: Path) -> None:
-    """Makes the password file's place free, or stops: a regular file this seed wrote (owned by this user, mode 0600) is removed; a symlink, a directory or any
-    other file is never followed, overwritten or removed."""
+def _check_password_slot(data_dir: Path) -> bool:
+    """Whether the password file's place holds a regular file this seed wrote (owned by this user, mode 0600); False when it is free. Stops, touching nothing, at
+    a symlink, a directory or any other file: they are never followed, overwritten or removed. It removes nothing: the file is replaced only when the new one is
+    written (_write_password), so a seed that stops earlier leaves what was there."""
     file = data_dir / PASSWORD_FILE
     try:
         found = file.lstat()
     except FileNotFoundError:
-        return
+        return False
     if stat.S_ISLNK(found.st_mode):
         raise SystemExit(f'{file} is a symlink; the seed will not write the admin password through it. Remove it and run the seed again')
     if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or stat.S_IMODE(found.st_mode) != 0o600:
         raise SystemExit(f'{file} exists and is not a file this seed wrote (a regular file of this user, mode 0600). Move it away and run the seed again')
-    file.unlink()
+    return True
 
 
 def _write_password(data_dir: Path, password: str) -> Path:
     """Writes the admin's password to PASSWORD_FILE, mode 0600: created new (O_EXCL), never through a symlink (O_NOFOLLOW)."""
-    _clear_password_slot(data_dir)
+    if _check_password_slot(data_dir):   # a stale file of an earlier seed that stopped: replaced now, once the new password is ready to be written
+        (data_dir / PASSWORD_FILE).unlink()
     file = data_dir / PASSWORD_FILE
     try:
         descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -256,7 +258,7 @@ def seed(data_dir: Path, admin_name: str = 'demo-admin', force_fresh: bool = Fal
         for child in data_dir.iterdir():
             shutil.rmtree(child) if child.is_dir() else child.unlink()
     data_dir.mkdir(parents=True, exist_ok=True)
-    _clear_password_slot(data_dir)   # before anything is made: a place that cannot hold the password stops the seed at once
+    _check_password_slot(data_dir)   # before anything is made: a place that cannot hold the password stops the seed at once (nothing is removed here)
     db = data_dir / 'workspace.sqlite'
     conn = open_workspace(db)
     try:
