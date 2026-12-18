@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 
-from ontology_poc_generator import pipeline_llm, pipeline_python, pipeline_regex, rights
+from ontology_poc_generator import log_chain, pipeline_llm, pipeline_python, pipeline_regex, rights
 from ontology_poc_generator.accounts import two_person
 from ontology_poc_generator.assistant_checks import drafted_mark
 from ontology_poc_generator.draft_receipts import spend as spend_receipt
@@ -851,9 +851,10 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
             raise stopped
         written = _write_outputs(conn, content, row, run_id, resolved['versions'], result['nodes'], outputs, who, result.get('repeated') or {}, result.get('copies') or {}, user, replace_once)
     except (TypeRefused, ValueError) as exc:   # PipelineRunError is a ValueError
-        _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec']), **({'stored': True} if isinstance(exc, StoredDataError) or getattr(exc, 'holds', None) else {}), **({'holds': exc.holds} if getattr(exc, 'holds', None) else {})},   # a failed run wrote nothing: what it keeps stands where its writes would
-                **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
-        log_line(conn, who or '未署名', element_id, 'run_failed', after={'run': run_id, 'error': STORED_REFUSED() if isinstance(exc, StoredDataError) or getattr(exc, 'holds', None) else str(exc)})   # the audit is read by people who may not see the output
+        with log_chain.atomic(conn):   # the failed record and its line: both or neither
+            _record(conn, run_id, status='failed', error=str(exc), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec']), **({'stored': True} if isinstance(exc, StoredDataError) or getattr(exc, 'holds', None) else {}), **({'holds': exc.holds} if getattr(exc, 'holds', None) else {})},   # a failed run wrote nothing: what it keeps stands where its writes would
+                    **({'nodes_json': [{'id': exc.detail.get('id'), 'type': 'python', 'python': exc.detail}]} if isinstance(exc, pipeline_python.PythonStepFailed) else {}))   # the guest's words stay in the record, never in the error
+            log_line(conn, who or '未署名', element_id, 'run_failed', after={'run': run_id, 'error': STORED_REFUSED() if isinstance(exc, StoredDataError) or getattr(exc, 'holds', None) else str(exc)})   # the audit is read by people who may not see the output
         return run_detail(conn, content['name'], run_id, user)
     except BaseException as exc:   # something not ours (the database): the run is not left "running"
         _record(conn, run_id, status='failed', error=tr(f'运行出错：{exc}', f'Run failed: {exc}'), finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), outputs_json={'kept': _kept(conn, content['spec'])})
@@ -862,10 +863,11 @@ def run_now(conn, engine, payload: dict, who: str | None, user: dict | None, llm
         if resolved:
             drop_temporary(engine, resolved)
     failures = {n['id']: n['failures'] for n in result['nodes'] if n.get('failures')}
-    _record(conn, run_id, status='success', finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), nodes_json=_compact(result['nodes']),
-            failures_json=failures, outputs_json=written)
-    log_line(conn, who or '未署名', element_id, 'run', after={'run': run_id, 'outputs': [w['dataset'] for w in written],
-                                                              **({'replace_once': who or '未署名'} if any(w.get('replace_once') for w in written) else {})})
+    with log_chain.atomic(conn):   # the success record and its line: both or neither
+        _record(conn, run_id, status='success', finished_at=now_text(), duration_ms=round((time.monotonic() - started) * 1000), nodes_json=_compact(result['nodes']),
+                failures_json=failures, outputs_json=written)
+        log_line(conn, who or '未署名', element_id, 'run', after={'run': run_id, 'outputs': [w['dataset'] for w in written],
+                                                                  **({'replace_once': who or '未署名'} if any(w.get('replace_once') for w in written) else {})})
     return run_detail(conn, content['name'], run_id, user)
 
 

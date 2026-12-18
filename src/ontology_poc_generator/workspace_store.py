@@ -1414,9 +1414,10 @@ def _set_current(conn, who: str, dataset: dict) -> None:
     """Uploading content an earlier version already holds makes that version current again."""
     before = conn.execute('SELECT dataset_id FROM current_dataset WHERE name = ?', (dataset['name'],)).fetchone()
     if before is None or before[0] != dataset['id']:
-        conn.execute('INSERT OR REPLACE INTO current_dataset(name, dataset_id) VALUES (?, ?)', (dataset['name'], dataset['id']))
-        _log(conn, who, f'dataset:{dataset["name"]}', f'v{dataset["version"]} is current again',
-             before={'dataset_id': before[0] if before else None}, after={'dataset_id': dataset['id']})
+        with log_chain.atomic(conn):   # the switch and its line: both or neither
+            conn.execute('INSERT OR REPLACE INTO current_dataset(name, dataset_id) VALUES (?, ?)', (dataset['name'], dataset['id']))
+            _log(conn, who, f'dataset:{dataset["name"]}', f'v{dataset["version"]} is current again',
+                 before={'dataset_id': before[0] if before else None}, after={'dataset_id': dataset['id']})
 
 
 READ_CHUNK = 5000   # rows handed to Python as one value by dataset_records

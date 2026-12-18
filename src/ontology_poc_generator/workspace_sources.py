@@ -412,9 +412,10 @@ def test_source(conn, name: str, who: str | None) -> dict:
     except (SourceError, ValueError) as exc:
         note = str(exc)
         _table_cache.pop(row['name'], None)   # what a failed look found is that the last list can no longer be trusted
-    conn.execute('UPDATE data_source SET status = ?, status_at = ?, status_note = ?, can_write = ?, write_note = ? WHERE id = ?',
-                 (result['status'], now_text(), note, None if result['can_write'] is None else int(result['can_write']), result['write_note'], row['id']))
-    log_write(conn, str(who or '').strip() or tr('未署名', 'unsigned'), f'source:{row["name"]}', 'tested', {'status': result['status']})
+    with log_chain.atomic(conn):   # what the test found and its line (the connection to the database is closed by now): both or neither
+        conn.execute('UPDATE data_source SET status = ?, status_at = ?, status_note = ?, can_write = ?, write_note = ? WHERE id = ?',
+                     (result['status'], now_text(), note, None if result['can_write'] is None else int(result['can_write']), result['write_note'], row['id']))
+        log_write(conn, str(who or '').strip() or tr('未署名', 'unsigned'), f'source:{row["name"]}', 'tested', {'status': result['status']})
     return {**result, 'status_label': STATUS_WORDS[result['status']], 'note': note, 'tables': _annotated(conn, row, result['tables'], None)}
 
 
@@ -429,8 +430,9 @@ def _test_rest(conn, row: dict, who: str | None) -> dict:
         note = None
     except (SourceError, ValueError) as exc:
         note = str(exc)
-    conn.execute('UPDATE data_source SET status = ?, status_at = ?, status_note = ? WHERE id = ?', (result['status'], now_text(), note, row['id']))
-    log_write(conn, str(who or '').strip() or tr('未署名', 'unsigned'), f'source:{row["name"]}', 'tested', {'status': result['status']})
+    with log_chain.atomic(conn):   # what the test found and its line (the fetch is over): both or neither
+        conn.execute('UPDATE data_source SET status = ?, status_at = ?, status_note = ? WHERE id = ?', (result['status'], now_text(), note, row['id']))
+        log_write(conn, str(who or '').strip() or tr('未署名', 'unsigned'), f'source:{row["name"]}', 'tested', {'status': result['status']})
     return {**result, 'status_label': STATUS_WORDS[result['status']], 'note': note, 'tables': _annotated(conn, row, result['tables'], None)}
 
 
