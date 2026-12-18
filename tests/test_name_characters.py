@@ -12,7 +12,7 @@ HINDI = '\u0915\u094d\u200d\u0937 \u0915\u094d\u200c\u0937'                     
 FAMILY = 'Family \U0001f468\u200d\U0001f469\u200d\U0001f467'                                       # an emoji ZWJ sequence
 FLAG = 'Scotland \U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f'          # a flag tag sequence
 IVS = '\u8466\U000e0100 City'                                                                      # a Japanese name with an ideographic variation selector
-SCRIPT_CF = 'Heading \u0600 and \u061c mark, left\u200e right\u200f, Khmer a\u17b4b'            # script-specific Cf, LRM, RLM
+SCRIPT_CF = 'H\u0600\u061c l\u200e r\u200f k\u17b4b'   # script-specific Cf, LRM, RLM
 ACCEPTED = (PERSIAN, HINDI, FAMILY, FLAG, IVS, SCRIPT_CF)
 REFUSED = (('x\u202ey', 'U+202E'), ('a\u200bb', 'U+200B'), ('\u2066x\u2069', 'U+2066'), ('a\u2060b', 'U+2060'), ('a\ufeffb', 'U+FEFF'), ('a\u00adb', 'U+00AD'),
            ('a\u180eb', 'U+180E'), ('a\u3164b', 'U+3164'), ('a\uffa0b', 'U+FFA0'), ('a\u1160b', 'U+1160'), ('a\x01b', 'U+0001'))
