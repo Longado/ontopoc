@@ -205,7 +205,6 @@
 "test_pipeline_ops_main": 2.8,
 "test_pipeline_python": 2.5,
 "test_pipeline_server": 9.5,
-"test_pipeline_spec": 0.7,
 "test_pipeline_split_rows": 1.4,
 "test_pipeline_union_split": 0.7,
 "test_pipelines": 1.6,
