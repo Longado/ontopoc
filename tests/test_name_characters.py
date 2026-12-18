@@ -99,5 +99,31 @@ class NameCharacterTests(Downloads):
             self.assertEqual(ann.post('/api/workspace/datasets/upload', {'files': [{**part('ok.csv', rows), 'name': 'okheaders'}]})[0], 200)
 
 
+class OtherNameEntryTests(unittest.TestCase):
+    """The other places a person types a name: a published function's name, a case template's name and a data source's name refuse what a type's name refuses."""
+
+    def test_a_function_name_and_a_template_name_refuse_a_bidi_override_and_a_description_too(self):
+        from ontology_poc_generator import case_template, published_functions
+        for bad in ('x\u202ey', 'a\u200bb', '\u2066x\u2069'):
+            with self.subTest(name=bad.encode('unicode_escape')):
+                with self.assertRaises(published_functions.FunctionRefused):
+                    published_functions._line(bad, 80, '名称', 'The name')
+                if bad != 'a\u200bb':   # prose refuses the bidi class only
+                    with self.assertRaises(published_functions.FunctionRefused):
+                        published_functions._line(bad, 80, '说明', 'The description', required=False, prose=True)
+                with self.assertRaises(case_template.TemplateRefused):
+                    case_template._line(bad, 80)
+        self.assertEqual(published_functions._line(PERSIAN, 80, '名称', 'The name'), PERSIAN)
+        self.assertEqual(published_functions._line('a\u200bb', 80, '说明', 'The description', required=False, prose=True), 'a\u200bb')
+        self.assertEqual(case_template._line(HINDI, 80), HINDI)
+
+    def test_a_source_name_refuses_a_bidi_override(self):
+        from ontology_poc_generator import workspace_sources
+        for bad in ('x\u202ey', 'a\u200bb'):
+            with self.assertRaises(ValueError) as caught:
+                workspace_sources.create_source(None, {'name': bad, 'kind': 'rest'}, None)
+            self.assertIn('U+', str(caught.exception))
+
+
 if __name__ == '__main__':
     unittest.main()
