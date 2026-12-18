@@ -13,6 +13,7 @@ from __future__ import annotations
 from ontology_poc_generator.lang import TrMap, tr
 from ontology_poc_generator import log_chain
 from ontology_poc_generator.actor import current_actor
+from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, twin
 import argparse
 import getpass
 import hashlib
@@ -339,11 +340,24 @@ def _name(value, what: str, limit: int = 64) -> str:
     return value
 
 
+def _filtered(name: str, what: str) -> str:
+    """A name as it is stored: through the name filter (name_text.refused_in_name: no invisible, spacer or direction character, no unassigned one, no word of two
+    look-alike scripts) and in its stored form. AccountError (400) names the character and the field."""
+    if (code := refused_in_name(name)):
+        raise AccountError(refusal(what, code))
+    return stored_form(name)
+
+
 def _display_name(conn, value, owner: int | None) -> str:
-    """A display name is what every signature shows, so it must name one person: not another's (case aside) and not one the service signs with."""
+    """A display name is what every signature shows, so it must name one person: not another's (case aside, or in any spelling that reads the same: name_text.twin) and
+    not one the service signs with. One a person already has, sent back unchanged, is not asked again."""
     name = _name(value, tr('显示名', 'The display name'), MAX_DISPLAY)
-    taken = [fold(r[0]) for r in conn.execute('SELECT display_name FROM user WHERE id IS NOT ?', (owner,))] + [fold(n) for n in RESERVED_NAMES]
-    if fold(name) in taken:
+    mine = conn.execute('SELECT display_name FROM user WHERE id = ?', (owner,)).fetchone() if owner is not None else None
+    if mine is None or mine[0] != name:
+        name = _filtered(name, tr('显示名', 'The display name'))
+    others = [r[0] for r in conn.execute('SELECT display_name FROM user WHERE id IS NOT ?', (owner,))]
+    taken = [fold(n) for n in others] + [fold(n) for n in RESERVED_NAMES]
+    if fold(name) in taken or twin(name, [*others, *RESERVED_NAMES]) is not None:
         raise AccountError(tr(f'“{name}”已经是别人的显示名，或是服务自己用的名字，换一个', f'"{name}" is already someone else\'s display name, or a name the service signs with. Pick another'), 409)
     return name
 
@@ -703,7 +717,7 @@ def revoke_tokens(conn, user_id: int) -> None:
 def create_token(conn, user: dict, label, now: datetime | None = None, by: dict | None = None, scope='all', days: int | None = None) -> tuple[dict, str]:
     """(the token's record, the token itself). The token is shown once; only its hash is kept. `by` is the admin who made it for `user` (the log says so). `scope` is
     what it may do (read or all), `days` how long it works (None: no end)."""
-    label, scope = _name(label, tr('用途说明', 'The purpose note')), _scope(scope)
+    label, scope = _filtered(_name(label, tr('用途说明', 'The purpose note')), tr('用途说明', 'The purpose note')), _scope(scope)
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     made = now or _now()
     working = conn.execute('SELECT COUNT(*) FROM api_token WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
