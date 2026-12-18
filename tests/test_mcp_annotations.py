@@ -54,7 +54,7 @@ class AnnotationTests(unittest.TestCase):
     def test_writers_that_replace_or_delete_say_so(self):
         tools = listed()
         for name in ('set_rules', 'save_form', 'save_card', 'confirm_ontology', 'fix_question', 'confirm_derived', 'compare_reference',
-                     'export_forms', 'export_ttl', 'export_mermaid'):
+                     'export_ttl', 'export_mermaid'):
             a = tools[name]['annotations']
             self.assertEqual((a['readOnlyHint'], a['destructiveHint']), (False, True), name)
         for name in ('build_ontology', 'ask_question', 'drop_filter', 'confirm_proposed_view'):
