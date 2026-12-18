@@ -113,7 +113,7 @@ class Names(Base):
 
     def test_format_characters_never_reach_the_stored_names_or_the_label(self):
         inner, logged = self.gateway()
-        actor.set_actor({**PERSON, 'display_name': 'An\u202en\u2066n'})
+        actor.set_actor({**PERSON, 'display_name': 'A\u202en\u2066n'})
         ask_model(logged, 'condition_parser', 'v', 's', {'task': 'filter', 'columns': [{'name': 'to\u202etal'}, {'name': 'x\u2066y'}]}, sent=ml().NONE)
         row = self.rows()[0]
         self.assertEqual(row['actor_label'], 'Ann')
@@ -279,11 +279,13 @@ class OneRowPerCall(Base):
         self.assertEqual((row['tokens_in'], row['tokens_out']), (None, None))
         self.assertIsNotNone(row['tokens_est'])
 
-    def test_the_old_call_file_is_no_longer_written_when_the_ledger_is_on(self):
+    def test_the_call_file_line_is_as_it_was_and_holds_nothing_of_the_record(self):
         actor.set_actor(PERSON)
-        inner, logged = self.gateway()
-        ask_model(logged, 'row_judge', 'v', 's', {}, sent=ml().NONE)
-        self.assertFalse((self.folder / 'model_calls.jsonl').exists())
+        inner, logged = self.gateway(usage={'prompt_tokens': 3, 'completion_tokens': 2})
+        ask_model(logged, 'row_judge', 'v', 's', {'inputs': {'c': PLANT}}, sent=ml().NONE)
+        (line,) = [json.loads(x) for x in (self.folder / 'model_calls.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(sorted(line), sorted(['at', 'agent', 'label', 'prompt_version', 'model', 'ms', 'outcome', 'error', 'usage', 'tokens_in', 'tokens_out', 'cost']))
+        self.assertNotIn(PLANT, json.dumps(line))
 
     def test_the_model_page_reads_the_table(self):
         actor.set_actor(PERSON)
@@ -300,6 +302,16 @@ class OneRowPerCall(Base):
         self.assertEqual(ask_model(logged, 'row_judge', 'v', 's', {}, sent=ml().NONE).failure, None)
         self.assertTrue((self.folder / 'model_calls.jsonl').exists())
         self.assertEqual(ask_model(Fake(), 'row_judge', 'v', 's', {}).failure, None)   # a plain fake, and `sent` left out, as every older test calls it
+
+
+class Images(Base):
+    def test_figures_sent_as_images_are_a_kind_of_what_went_out(self):
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway()
+        inner.reads_images = True
+        ask_model(logged, 'rule_drafter', 'v', 's', {'clauses': [{'id': 'a', 'text': 't'}]}, images=[{'id': 'f1', 'mime': 'image/png', 'data': 'AAAA'}], sent=ml().PASSAGES)
+        self.assertEqual(json.loads(self.rows()[0]['kinds_json']), ['images', 'passages'])
+        self.assertNotIn('AAAA', self.dump())
 
 
 class Who(Base):

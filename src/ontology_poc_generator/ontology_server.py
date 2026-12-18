@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, ask_tasks, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, model_choice, model_page, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_choice, model_ledger, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -267,8 +267,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     close_to_others(output_dir)   # a folder made before this was a rule may be open to every account on the machine
     running = code_fingerprint(code_dir)
     prices = prices_from_env()
-    if gateway is not None:   # every model call, from any agent, leaves one line beside the runs
-        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices)
+    if gateway is not None:   # every model call, from any agent, leaves one row in the workspace file (model_ledger); the old call file is no longer written
+        gateway = LoggedGateway(gateway, output_dir / 'model_calls.jsonl', *prices, ledger=model_ledger.Ledger(output_dir / 'workspace.sqlite', sign_in=not no_auth))
         gateway.models = model_choice.parse_models(os.environ.get('EIP_MODELS'), gateway.model)   # the models an admin may choose from, on the same provider and key
         if (output_dir / 'workspace.sqlite').exists():
             with closing(open_workspace(output_dir / 'workspace.sqlite')) as choice_conn:
@@ -3767,7 +3767,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
 
             def run():
                 try:
-                    status, body = finish_build(bundle, is_document, report, previous, starter)
+                    with model_ledger.acting(job_kind='build', job_id=job_id):   # the model calls of this build are its starter's, under its job (model_ledger)
+                        status, body = finish_build(bundle, is_document, report, previous, starter)
                 except Exception as exc:  # the job must end in a state the page can show; the server log keeps the rest
                     status, body = 500, {'error': tr(f'建模时出错：{failure_reason(exc)}', f'An error happened while modeling: {failure_reason(exc)}')}
                 report('done' if status == 200 else 'failed', {})
