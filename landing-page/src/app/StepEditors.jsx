@@ -349,6 +349,13 @@ function OutputEditor({ step, draft, setDraft, nodes }) {
       <label className="field"><span className="caption">{t("steps.edit.out.name")}</span>
         <input type="text" value={step.name ?? ""} onChange={(e) => set({ name: e.target.value })} />
       </label>
+      <div className="field"><span className="caption">{t("steps.edit.out.write")}</span>
+        <Select label={t("steps.edit.out.write")} value={step.write ?? "replace"} onChange={(write) => set({ write: write === "replace" ? undefined : write })}>
+          {["replace", "upsert", "append"].map((w) => <option key={w} value={w}>{t(`steps.edit.out.write.${w}`)}</option>)}
+        </Select>
+        {step.write === "upsert" && <p className="muted small">{t("steps.edit.out.write.upsertHint")}</p>}
+        {step.write === "append" && <p className="muted small">{t("steps.edit.out.write.appendHint")}</p>}
+      </div>
       {status && <p className={`output-status status-${status.state}`}>{status.text}</p>}
       <fieldset className="keys">
         <legend>{t("steps.edit.out.keep")}</legend>
