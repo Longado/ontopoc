@@ -10,7 +10,17 @@ allow-list lets through only the sequences scripts and emoji need:
 - tag characters only as one of the three RGI subdivision flags: U+1F3F4, the tags of gbeng, gbsct or gbwls, U+E007F; any other run is refused.
 Prose (a description, a note) refuses only the control characters (a tab and a line break are let through; a caller that wants one line says so itself), the
 bidi class (the Trojan-source class) and tag characters outside those three flags; LRM, RLM, ALM, joiners and selectors pass. A refusal names the character as
-U+XXXX and the field."""
+U+XXXX and the field.
+
+Beside the character rules a name has a stored form and two ways to compare (the rule table of the name-normalization card):
+- stored_form(text): NFC with every run of whitespace one space, trimmed. A name a person chooses is stored so; a header is stored NFC only.
+- key(text): NFKC(casefold(NFKC(text with its spaces folded))). Two names with one key are one name: a person-chosen name that takes another's key is refused (a twin).
+  Stored text is never rewritten; the key is worked out, never stored. It is the same on Unicode 14 and 17 for every character Unicode 14 assigns
+  (tests/name_key_unicode14.json), and a character a later Unicode assigns is refused in a name apart from the emoji and three Han blocks.
+- skeleton(text): the key with the look-alike letters of other scripts read as the Latin letter they pass for. A name is also a twin of one it has the skeleton of.
+- mixed_script_refusal(text): a word (a run of letters and marks) that mixes Latin letters with Cyrillic, Armenian, Cherokee, Coptic or Lisu ones. Refused in a
+  name a person chooses (refused_in_name), kept in a column header (header_refusal), where the file's own words stand.
+- resolve_name(text, names): the stored name a text means: the text itself, its NFC form, or the one name with its key; two with one key raise AmbiguousName."""
 from __future__ import annotations
 
 import contextlib
@@ -18,7 +28,7 @@ import contextvars
 import unicodedata
 
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.marker_text import invisible
+from ontology_poc_generator.marker_text import LOOK_ALIKE_LETTERS, invisible
 
 BIDI = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 SPACERS = frozenset('\u200b\u2060\ufeff\u00ad\u180e\u115f\u1160\u3164\uffa0')
@@ -49,6 +59,12 @@ PICTOGRAPHS = ((0xA9, 0xA9), (0xAE, 0xAE), (0x203C, 0x203C), (0x2049, 0x2049), (
                (0x1F23C, 0x1F23F), (0x1F249, 0x1F3FA), (0x1F400, 0x1FAFF), (0x1FC00, 0x1FFFD))
 HAN = ((0x2E80, 0x2FDF), (0x3005, 0x3007), (0x3021, 0x3029), (0x3038, 0x303B), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x323AF))
 MODIFIERS = (0x1F3FB, 0x1F3FF)   # skin tones
+# The blocks whose unassigned code points a name may hold (a later Unicode assigns them, and none of them has a decomposition): the Han unified blocks, not the
+# compatibility ideographs (U+F900-U+FAFF), the radicals (U+2E80-U+2FDF) or the supplement (U+2F800 on), which decompose. Emoji (PICTOGRAPHS) are the other.
+HAN_UNASSIGNED_OK = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0x20000, 0x2F7FF))
+# Scripts whose letters pass for Latin ones: a word that mixes one of them with Latin letters is refused in a name (Greek is not among them: a unit and a delta are
+# written with it beside Latin).
+LOOK_ALIKE_SCRIPTS = ('CYRILLIC', 'ARMENIAN', 'CHEROKEE', 'COPTIC', 'LISU')
 
 
 _KEPT: contextvars.ContextVar = contextvars.ContextVar('name_text_kept', default={})
@@ -181,16 +197,49 @@ def _name_refused(text: str, i: int, tags: set[int]) -> bool:
         return not (i > 0 and _in(text[i - 1], HAN))
     if _tag(c):
         return i not in tags
-    return (unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
+    kind = unicodedata.category(c)
+    if kind in ('Co', 'Cn'):   # private use, or a code point Unicode has not assigned (one assigned later may decompose and move its key): not in a name, but emoji and the Han blocks
+        return not (_in(c, PICTOGRAPHS) or _in(c, HAN_UNASSIGNED_OK))
+    return (kind in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
 
 
-def refused_in_name(text: str, field: str | None = None) -> str | None:
-    """The first character a name may not hold, as 'U+XXXX', or None."""
+def _script_of(c: str) -> str | None:
+    """'latin' for a Latin letter (full-width ones too), the name of a look-alike script (LOOK_ALIKE_SCRIPTS) for a letter of it, None for any other letter."""
+    if c.isascii():
+        return 'latin' if c.isalpha() else None
+    given = unicodedata.name(c, '')
+    if given.startswith(('LATIN', 'FULLWIDTH LATIN')):
+        return 'latin'
+    return next((script for script in LOOK_ALIKE_SCRIPTS if given.startswith(script)), None)
+
+
+def mixed_script_refusal(text: str) -> str | None:
+    """'U+XXXX' of the first letter of a look-alike script in a word (a run of letters and combining marks) that also holds a Latin letter, or None. A name is read
+    word by word: a Russian word beside a Latin one is fine; a Cyrillic a inside a Latin word is not."""
+    word: list[str] = []
+    for c in (*text, ' '):
+        if unicodedata.category(c)[0] in 'LM':
+            word.append(c)
+            continue
+        scripts = [_script_of(w) for w in word]
+        if 'latin' in scripts:
+            bad = next((w for w, s in zip(word, scripts) if s not in (None, 'latin')), None)
+            if bad is not None:
+                return f'U+{ord(bad):04X}'
+        word = []
+    return None
+
+
+def refused_in_name(text: str, field: str | None = None, scripts: bool = True) -> str | None:
+    """The first character a name may not hold, as 'U+XXXX', or None. With scripts (a name a person chooses), a word that mixes Latin with a look-alike script is
+    refused too, naming the foreign letter. A text the same field held before passes unchanged (keeping)."""
     if _kept(text, field):
         return None
     tags = _flag_tags(text)
     bad = next((c for i, c in enumerate(text) if _name_refused(text, i, tags)), None)
-    return None if bad is None else f'U+{ord(bad):04X}'
+    if bad is not None:
+        return f'U+{ord(bad):04X}'
+    return mixed_script_refusal(text) if scripts else None
 
 
 def refused_in_prose(text: str, field: str | None = None) -> str | None:
@@ -207,7 +256,7 @@ def header_refusal(label: str) -> str | None:
     """A column header's first refused character as 'U+XXXX', or None: a leading byte-order mark is ignored and a line break, CR or tab inside it is what the file
     wrote (Excel wraps long headers); the rest is held to the name rule. A header the dataset already holds passes (keeping)."""
     text = label.lstrip('\ufeff').replace('\n', ' ').replace('\r', ' ')
-    return None if _kept(label, 'column') or _kept(label.lstrip('\ufeff').strip(), 'column') else refused_in_name(text)
+    return None if _kept(label, 'column') or _kept(label.lstrip('\ufeff').strip(), 'column') else refused_in_name(text, scripts=False)
 
 
 def refused_column(columns, existing=()) -> tuple[int, str] | None:
@@ -224,3 +273,72 @@ def refusal(what: str, code: str, prose: bool = False) -> str:
     if prose:
         return tr(f'{what}里有控制字符或改变文字方向的字符 {code}，请删掉', f'{what} holds {code}, a control character or one that changes the text direction; take it out')
     return tr(f'{what}里有控制字符或改变文字方向、不可见的字符 {code}，请删掉', f'{what} holds {code}, a control character or one that changes the text direction or cannot be seen; take it out')
+
+
+# --- the stored form, the key and the skeleton ------------------------------------------------------------------------------------------------------------
+
+def _spaced(text: str) -> str:
+    return ' '.join(text.split())
+
+
+def stored_form(text: str) -> str:
+    """A name as it is stored when a person chooses it: NFC, every run of whitespace (of any width) one space, trimmed."""
+    return _spaced(unicodedata.normalize('NFC', text))
+
+
+def key(text: str) -> str:
+    """What two names are compared by: NFKC of the case-folded NFKC of the text with its spaces folded, its spaces folded again (NFKC of a spacing mark makes a
+    space). The two passes matter (a case fold of an NFKC text can leave something NFKC would change again: 26 code points), and the result is idempotent on every
+    scalar value."""
+    return _spaced(unicodedata.normalize('NFKC', unicodedata.normalize('NFKC', _spaced(text)).casefold()))
+
+
+def _skeleton_map() -> dict[str, str]:
+    """The reviewed look-alike table (marker_text) as a map from a letter of another script to the one Latin letter it passes for, built to be read by a person
+    comparing names: a Latin letter or a digit is never a key (so l, 1 and 0 stay themselves, and Invoice and lnvoice stay apart), no target is ever rewritten
+    (y stays y), and the capital Eta is an h, not an n."""
+    table = {k: v for k, v in LOOK_ALIKE_LETTERS.items() if not k.isascii() and len(v) == 1 and v.isascii() and v.isalpha()}
+    table['\u03b7'] = 'h'   # Eta (the small letter is what key() leaves of the capital): H, not n
+    table['\u029f'] = 'l'   # small capital L: the reviewed table reads it as i
+    return table
+
+
+SKELETON = _skeleton_map()
+
+
+def skeleton(text: str) -> str:
+    """The key with every look-alike letter of another script read as the Latin letter it passes for (SKELETON): two names with one skeleton read alike."""
+    return ''.join(SKELETON.get(c, c) for c in key(text))
+
+
+def twin(text: str, others) -> str | None:
+    """The first of `others` that reads as the same name as `text` (the same skeleton, so the same key too), or None."""
+    wanted = skeleton(text)
+    return next((other for other in others if isinstance(other, str) and skeleton(other) == wanted), None)
+
+
+class AmbiguousName(ValueError):
+    """A text that means more than one stored name; `names` are the stored names it could mean."""
+
+    def __init__(self, names):
+        self.names = list(names)
+        super().__init__(tr('这个名字对得上不止一个：', 'This name matches more than one: ') + tr('、', ', ').join(f'“{n}”' for n in self.names))
+
+
+def resolve_name(text: str, names) -> str | None:
+    """The stored name `text` means, or None. The text itself first, then its NFC form, then the one stored name with its key. Two stored names with that key (rows
+    kept from before the rule) raise AmbiguousName: it never picks. A look-alike is not a way to find a name."""
+    names = [n for n in names if isinstance(n, str)]
+    for found in (text, stored_form(text)):
+        if found in names:
+            return found
+    wanted = key(text)
+    hits = [n for n in names if key(n) == wanted]
+    if len(hits) > 1:
+        raise AmbiguousName(hits)
+    return hits[0] if hits else None
+
+
+def unchanged(text: str, field: str | None) -> bool:
+    """Whether `text` is what the same field of the old definition held (keeping): a clash check is skipped for it, field by field and never for a whole row."""
+    return _kept(text, field)
