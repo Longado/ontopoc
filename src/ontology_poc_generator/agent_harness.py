@@ -131,7 +131,7 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
                   'outcome': judgement.failure or 'ok', 'error': judgement.message[:200],
                   **{k: v for k, v in (('settings', judgement.settings), ('finish_reason', judgement.finish_reason), ('usage', judgement.usage)) if v is not None}}
         if ticket is not None:   # the record of the call: its code, never the provider's words, and the columns the built request holds
-            sent_json, kinds = model_ledger.canonical((sent or model_ledger.NONE).plus('images') if images else sent, model_ledger.names_in(request))   # figures go as images, beside the request
+            sent_json, kinds = model_ledger.canonical((sent or model_ledger.NONE).plus('images') if images else sent, model_ledger.names_in(request), model_ledger.kinds_in(request))   # figures go as images, beside the request
             record['ledger'] = {'ticket': ticket, 'sent': sent_json, 'kinds': kinds, 'error_code': model_ledger.error_code(judgement.failure, judgement.message)}
         log(record)
     return judgement   # the log line never holds the body itself

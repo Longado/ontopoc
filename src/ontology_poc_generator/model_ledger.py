@@ -36,7 +36,7 @@ from ontology_poc_generator.lang import tr
 FLOOR_DAYS = 35   # a row younger than this is never deleted, by anyone (the trigger)
 DEFAULT_KEEP_DAYS = 365
 MAX_NAME = 120   # characters of a column name or a label that are kept
-KINDS = ('names', 'categories', 'rows', 'passages', 'turns', 'examples', 'images', 'undeclared')   # what a request holds besides names; fixed, never text from outside
+KINDS = ('names', 'categories', 'rows', 'passages', 'turns', 'examples', 'images', 'stored_values', 'literals', 'undeclared')   # what a request holds besides names; fixed, never text from outside
 ACTOR_KINDS = ('person', 'token', 'schedule', 'run', 'local', 'unknown')
 OUTCOMES = ('ok', 'request', 'not_json', 'blocked_off', 'blocked_cap', 'blocked_actor')
 _Z = '%Y-%m-%dT%H:%M:%SZ'
@@ -142,6 +142,38 @@ def names_in(request) -> set[str]:
     return found
 
 
+_QUERY_KEYS = frozenset({'query', 'written', 'query_text'})
+
+
+def kinds_in(request) -> set[str]:
+    """What kind of content a built request carries, found by walking all of it for flags only (no text is kept): `closest` (the stored values nearest to one a step looked for) is
+    stored_values; `values`, `values_seen` or `meanings` is categories; `rows`, or the cells under `inputs`, is rows; a quote inside a query string (a value the person wrote into a
+    query) is literals; `earlier` or `turns` is turns."""
+    found: set[str] = set()
+    stack = [(request, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > 40:
+            continue
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == 'closest' and value:
+                    found.add('stored_values')
+                elif key in ('values', 'values_seen', 'meanings') and value:
+                    found.add('categories')
+                elif (key == 'rows' or key == 'inputs') and value:
+                    found.add('rows')
+                elif key in ('earlier', 'turns') and value:
+                    found.add('turns')
+                elif key in _QUERY_KEYS and isinstance(value, str) and "'" in value:
+                    found.add('literals')
+                if isinstance(value, (dict, list)):
+                    stack.append((value, depth + 1))
+        elif isinstance(node, list):
+            stack.extend((item, depth + 1) for item in node if isinstance(item, (dict, list)))
+    return found
+
+
 @dataclass(frozen=True)
 class Sent:
     """What a call site says it sends: `datasets` ((dataset id or None, column names) ...) and `kinds`, what else goes besides names (KINDS). Only text names and whole
@@ -179,14 +211,14 @@ def from_catalog(catalog: dict | None, types: dict | None = None, kinds: tuple =
     return Sent.of(*groups, kinds=kinds)
 
 
-def canonical(sent: Sent | None, derived: set[str]) -> tuple[str | None, list[str]]:
+def canonical(sent: Sent | None, derived: set[str], seen_kinds: set[str] = frozenset()) -> tuple[str | None, list[str]]:
     """(the set as stored, the kinds): the declared sets, then the names the request holds that were not declared (dataset null, kind `undeclared`). None when no name went out."""
     sent = sent or NONE
     groups: dict = {}
     for dataset_id, names in sent.datasets:
         groups.setdefault(dataset_id, set()).update(names)
     extra = derived - set().union(*groups.values()) if groups else set(derived)
-    kinds = set(sent.kinds)
+    kinds = set(sent.kinds) | set(seen_kinds)
     if extra:
         groups.setdefault(None, set()).update(extra)
         kinds.add('undeclared')
