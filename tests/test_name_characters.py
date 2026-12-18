@@ -349,5 +349,119 @@ class RestPullColumnTests(RestCase):
             self.assertEqual(self.ask(ann, 'get', '/api/workspace/datasets/bad')[0], 404)
 
 
+def stored(out, sql, args=()):
+    import sqlite3
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        found = conn.execute(sql, args).fetchone()
+        return found
+    finally:
+        conn.close()
+
+
+def write(out, sql, args=()):
+    import sqlite3
+    conn = sqlite3.connect(out / 'workspace.sqlite')
+    try:
+        conn.execute(sql, args)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class PerFieldTests(Downloads):
+    """A stored text passes unchanged only in the field that held it: a description may hold a zero-width space, a name may not, so a name sent as an old
+    description (or as another property's stored name) is a new name and is checked."""
+    LOOSE = 'Admin\u200bUser'
+
+    def test_a_type_name_or_property_name_cannot_borrow_a_stored_description(self):
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            self.assertEqual(ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order8', 'name': 'Orders 8', 'description': self.LOOSE})[0], 200)
+            version = ann.get('/api/workspace/types/order8')[1]['version']
+            same = {**NAMED, 'english_name': 'order8', 'id': 'order8', 'version': version, 'name': 'Orders 8', 'description': self.LOOSE}
+            self.assertEqual(ann.post('/api/workspace/types/update', {**same})[0], 200)   # the same text in the same field passes
+            version = ann.get('/api/workspace/types/order8')[1]['version']
+            status, body = ann.post('/api/workspace/types/update', {**same, 'version': version, 'name': self.LOOSE})
+            self.assertEqual(status, 400, body)
+            props = [{**NAMED['properties'][0], 'name': self.LOOSE}, *NAMED['properties'][1:]]
+            status, body = ann.post('/api/workspace/types/update', {**same, 'version': version, 'properties': props})
+            self.assertEqual(status, 400, body)
+
+    def test_a_property_cannot_take_another_propertys_stored_name(self):
+        import json as j
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            self.assertEqual(ann.post('/api/workspace/types', {**NAMED, 'english_name': 'order7', 'name': 'Orders 7'})[0], 200)
+            row = stored(out, "SELECT content_json FROM element_state WHERE element_id = 'objtype:order7'")
+            content = j.loads(row[0])
+            content['properties'][0]['name'] = 'Num\u200eber'
+            write(out, "UPDATE element_state SET content_json = ? WHERE element_id = 'objtype:order7'", (j.dumps(content, ensure_ascii=False),))
+            version = ann.get('/api/workspace/types/order7')[1]['version']
+            first, second = NAMED['properties'][0], NAMED['properties'][1]
+            own = [{**first, 'name': 'Num\u200eber'}, *NAMED['properties'][1:]]
+            payload = {**NAMED, 'english_name': 'order7', 'id': 'order7', 'version': version, 'name': 'Orders 7'}
+            self.assertEqual(ann.post('/api/workspace/types/update', {**payload, 'properties': own})[0], 200)   # its own stored name, unchanged
+            version = ann.get('/api/workspace/types/order7')[1]['version']
+            borrowed = [first, {**second, 'name': 'Num\u200eber'}, *NAMED['properties'][2:]]   # another property takes it
+            status, body = ann.post('/api/workspace/types/update', {**payload, 'version': version, 'properties': borrowed})
+            self.assertEqual(status, 400, body)
+
+    def test_a_board_name_cannot_borrow_a_stored_component_title(self):
+        import json as j
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            spec = {'components': [{'id': 'c1', 'title': 'Orders', 'query': {'type': 'order'}, 'chart': {'kind': 'number', 'fn': 'count'}}], 'filters': []}
+            board = ann.post('/api/workspace/dashboards', {'name': 'Board', 'spec': spec})[1]
+            raw = stored(out, 'SELECT spec_json FROM dashboard WHERE id = ?', (board['id'],))[0]
+            write(out, 'UPDATE dashboard SET spec_json = ? WHERE id = ?', (raw.replace('Orders', self.LOOSE_TITLE), board['id']))
+            version = board['version']
+            keep = {'components': [{**spec['components'][0], 'title': self.LOOSE_TITLE}], 'filters': []}
+            status, body = ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': 'Board', 'spec': keep, 'scope': 'private', 'version': version})
+            self.assertEqual(status, 200, body)   # the title it already holds, unchanged
+            status, body = ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': self.LOOSE_TITLE, 'spec': keep, 'scope': 'private', 'version': version + 1})
+            self.assertEqual(status, 400, body)
+            status, body = ann.post('/api/workspace/dashboards/update', {'id': board['id'], 'name': 'Board', 'spec': {'components': [{**keep['components'][0], 'title': self.LOOSE_TITLE + 'x'}], 'filters': []},
+                                                                         'scope': 'private', 'version': version + 1})
+            self.assertEqual(status, 400, body)
+    LOOSE_TITLE = 'x\u200ez'
+
+
+from tests.test_report_templates import ReportCase, template as report_template, URL as TEMPLATES   # noqa: E402
+
+
+class ReportTemplatePerFieldTests(ReportCase):
+    def test_a_template_name_cannot_borrow_a_stored_heading(self):
+        import json as j
+        loose = 'x\u200ez'
+        with self.service(gateway=None) as (base, out):
+            team, users = self.team(base)
+            ann = team['ann']
+            made = self.make(ann)
+            raw = j.loads(stored(out, 'SELECT spec_json FROM report_template WHERE id = ?', (made['id'],))[0])
+            raw['sections'][0]['heading'] = loose
+            write(out, 'UPDATE report_template SET spec_json = ? WHERE id = ?', (j.dumps(raw, ensure_ascii=False), made['id']))
+            sections = [{**raw['sections'][0]}, *raw['sections'][1:]]
+            status, body = ann.post(f'{TEMPLATES}/update', {'id': made['id'], 'version': made['version'], 'name': 'Desk report', 'sections': sections})
+            self.assertEqual(status, 200, body)   # the heading it already holds, unchanged
+            status, body = ann.post(f'{TEMPLATES}/update', {'id': made['id'], 'version': made['version'] + 1, 'name': loose, 'sections': sections})
+            self.assertEqual(status, 400, body)
+
+
+class GroupPerFieldTests(Downloads):
+    def test_a_group_sent_back_under_its_own_stored_name_passes_and_another_bad_name_is_refused(self):
+        stored_name = 'Caf\u200d\u00e9'
+        with self.service(gateway=None) as (base, out):
+            ann = self.setup(base, view=False)['ann']
+            made = ann.post('/api/workspace/type-groups', {'name': 'Cafe', 'types': ['order']})[1]
+            group = made['groups'][0]['id']
+            write(out, 'UPDATE type_group SET name = ? WHERE id = ?', (stored_name, group))
+            status, body = ann.post('/api/workspace/type-groups', {'group': group, 'new_name': stored_name, 'types': ['order']})
+            self.assertEqual(status, 200, body)
+            self.assertEqual([g['name'] for g in body['groups']], [stored_name])
+            status, body = ann.post('/api/workspace/type-groups', {'group': group, 'new_name': stored_name + '\u200d\u00e9'})
+            self.assertEqual(status, 400, body)
+
+
 if __name__ == '__main__':
     unittest.main()
