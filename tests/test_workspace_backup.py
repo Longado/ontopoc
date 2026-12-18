@@ -964,6 +964,23 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
                     self.assertTrue(wb().table_ok(name, text), f'{name}: {text[:90]}')
         self.assertGreater(count, 120)
 
+    def test_each_shipped_form_with_each_column_an_upgrade_adds_to_it_by_a_real_alter_passes(self):
+        """SQLite writes an added column into the table's text after the last column and before the table constraints (not at the end): the real ALTER is what is run."""
+        count = 0
+        for name, forms in table_forms.FORMS.items():
+            extras = {c: d for (t, c), d in workspace_store.added_columns().items() if t == name}
+            for form in forms:
+                for column, declared in extras.items():
+                    with closing(sqlite3.connect(':memory:')) as conn:
+                        conn.execute(form)
+                        if column in {r[1] for r in conn.execute(f'PRAGMA table_info("{name}")')}:
+                            continue
+                        conn.execute(f'ALTER TABLE {name} ADD COLUMN {column} {declared}')
+                        text = conn.execute('SELECT sql FROM sqlite_master WHERE name = ?', (name,)).fetchone()[0]
+                    count += 1
+                    self.assertTrue(wb().table_ok(name, text), f'{name} + {column}: {text[-120:]}')
+        self.assertGreater(count, 100)
+
     def test_every_add_column_statement_in_src_is_in_the_registry(self):
         """Statement by statement, read with ast: a written-out ALTER must be the registry's text for its column, and a statement built from names must be one of the
         templates below, whose names the registry reads from their own modules (a new one fails here until a person puts it in the registry)."""
@@ -971,10 +988,12 @@ class GrammarTests(Base):   # round 3: a grammar for a known table's text, not a
         registry = {f'ALTER TABLE {t} ADD COLUMN {c} {d}' for (t, c), d in workspace_store.added_columns().items()}
         templates, written = set(), set()
         for path in sorted(SRC.glob('*.py')):
-            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            pieces = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}   # the literal parts of an f-string are not statements
+            for node in ast.walk(tree):
                 if isinstance(node, ast.JoinedStr):
                     text = ''.join(v.value if isinstance(v, ast.Constant) else '{}' for v in node.values)
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in pieces:
                     text = node.value
                 else:
                     continue
