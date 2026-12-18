@@ -66,8 +66,10 @@ def _cell(value) -> str | None:
 
 def _headers(row) -> list[str]:
     labels = [_cell(cell) for cell in row]
-    for i, label in enumerate(labels, start=1):   # a header is a name: one that reads otherwise than it is stored (U+202E) or holds a control character is refused
-        if label is not None and (code := refused_in_name(label)):
+    labels = [(label.lstrip('\ufeff').strip() or None) if label is not None else None for label in labels]   # a byte-order mark a program left in front of the first header
+    for i, label in enumerate(labels, start=1):   # a header is a name: one that reads otherwise than it is stored (U+202E) is refused; a line break, CR or tab in it
+        # (Excel wraps long headers) is what the file wrote and is let through
+        if label is not None and (code := refused_in_name(label.replace('\n', ' ').replace('\r', ' '))):
             raise SourceFileError(refusal(tr(f'第 {i} 列的表头', f'The header of column {i}'), code))
     owners = {}
     for i, label in enumerate(labels, start=1):

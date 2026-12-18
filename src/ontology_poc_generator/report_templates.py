@@ -29,6 +29,7 @@ from ontology_poc_generator import ask_budget, dashboards
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.dashboards import DashboardRefused
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names
 from ontology_poc_generator.workspace_store import log_write
 
@@ -104,10 +105,13 @@ def detail(conn, user: dict | None, given: int) -> dict:
 
 # --- the outline ---------------------------------------------------------------------------------------------------------------------------------------
 
-def _line(value, what: str, limit: int) -> str:
+def _line(value, what: str, limit: int, name: bool = False) -> str:
+    """One line of text; a name (the template's, a section's heading) also holds nothing name_text refuses."""
     text = value.strip() if isinstance(value, str) else ''
     if not text or len(text) > limit or re.search(r'[\x00-\x1f\x7f]', text):
         raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
+    if name and (code := refused_in_name(text)):
+        raise DashboardRefused(refusal(what, code))
     return text
 
 
@@ -174,7 +178,7 @@ def _sections(raw) -> list[dict]:
         raise DashboardRefused(tr(f'模板要有 1 到 {MAX_SECTIONS} 节', f'A template has 1 to {MAX_SECTIONS} sections'))
     out = []
     for i, s in enumerate(raw, 1):
-        heading = _line(s.get('heading'), tr(f'第 {i} 节的标题', f'The heading of section {i}'), MAX_HEADING)
+        heading = _line(s.get('heading'), tr(f'第 {i} 节的标题', f'The heading of section {i}'), MAX_HEADING, name=True)
         if ('question' in s) == ('query' in s):
             raise DashboardRefused(tr(f'“{heading}”要写一个问题（question）或一条查询（query），不能两个都写，也不能都不写', f'"{heading}" needs a question or a query, not both and not neither'))
         if 'query' in s:
@@ -199,7 +203,7 @@ def _sections(raw) -> list[dict]:
 
 
 def _checked(conn, user: dict | None, payload: dict, old: dict | None = None) -> tuple[str, list[dict], dict]:
-    name = _line(payload.get('name', old['name'] if old else None), tr('模板的名字', 'The template name'), MAX_NAME)
+    name = _line(payload.get('name', old['name'] if old else None), tr('模板的名字', 'The template name'), MAX_NAME, name=True)
     sections = _sections(payload.get('sections', old['spec']['sections'] if old else None))
     published = dashboards._publish(conn, {'scope': payload.get('scope', old['scope'] if old else 'private'),
                                           'visible_to': payload.get('visible_to', old['visible_to'] if old else [])}, old['visible_to'] if old else ())

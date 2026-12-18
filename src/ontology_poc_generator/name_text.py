@@ -1,69 +1,124 @@
-"""Which characters a name or a description may hold. A name is what people pick among, so it must read as it is stored: it refuses the control characters (a
-tab is let through), the bidi embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069: the right-to-left override turns a name around) and the
-invisible spacers that make two names look alike (U+200B, U+2060, U+FEFF, U+00AD, U+180E and the Hangul and Halfwidth fillers U+115F, U+1160, U+3164, U+FFA0).
-It lets through what scripts and emoji need: the zero-width non-joiner and joiner (after a script that uses them or an emoji, not after ASCII or Latin text), the direction marks LRM and RLM, the variation selectors (U+FE00-U+FE0F and
-U+E0100-U+E01EF; after ASCII only on 0-9, # and *), the emoji tag characters, and the script-specific format characters (U+0600, U+061C, U+17B4 and the like). Prose (a description, a note)
-refuses only the control characters (a tab and a line break are let through; a caller that wants one line says so itself) and the bidi class (the
-Trojan-source class); everything else passes. A refusal names the character as U+XXXX and the field."""
+"""Which characters a name or a description may hold. A name is what people pick among, so it must read as it is stored. It is held to the strict refusal: a
+control character (a tab is let through), the bidi embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069), the invisible spacers, every format
+character (Cf), every default-ignorable code point (marker_text.invisible), the line and paragraph separators and the blank braille U+2800. On top of that an
+allow-list lets through only the sequences scripts and emoji need:
+- ZWNJ and ZWJ after a letter (looking back past combining marks) of a script that uses joiners (Arabic, Syriac, N'Ko, Mongolian, the Brahmic scripts, Khmer,
+  Sinhala, Myanmar, Tibetan): never after Latin, Han, Cyrillic, Greek, Hangul, Kana or a digit, nor at the start; and a ZWJ inside an emoji sequence (between two
+  pictographs, past VS16 and skin-tone modifiers);
+- VS16 and VS15 after a pictograph, VS16 after a keycap base (0-9, #, *); an ideographic variation selector (U+E0100-U+E01EF) after a Han ideograph; no other
+  variation selector;
+- tag characters (U+E0020-U+E007E) only in a flag sequence: they follow U+1F3F4 right away and end with U+E007F.
+Prose (a description, a note) refuses only the control characters (a tab and a line break are let through; a caller that wants one line says so itself), the
+bidi class (the Trojan-source class) and tag characters outside a flag sequence; LRM, RLM, ALM, joiners and selectors pass. A refusal names the character as
+U+XXXX and the field."""
 from __future__ import annotations
 
 import unicodedata
 
 from ontology_poc_generator.lang import tr
+from ontology_poc_generator.marker_text import invisible
 
 BIDI = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 SPACERS = frozenset('\u200b\u2060\ufeff\u00ad\u180e\u115f\u1160\u3164\uffa0')
+JOINERS = frozenset('\u200c\u200d')
+KEYCAP_BASES = frozenset('0123456789#*')
+FLAG_BASE, TAG_END = '\U0001f3f4', '\U000e007f'
+
+# Scripts whose words use the zero-width (non-)joiner, by Unicode block (the standard library has no script property).
+JOINING_SCRIPTS = ((0x0600, 0x06FF), (0x0750, 0x077F), (0x0870, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x0700, 0x074F), (0x0860, 0x086F), (0x07C0, 0x07FF),
+                   (0x1800, 0x18AF), (0x0900, 0x0DFF), (0x0F00, 0x0FFF), (0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F), (0x1780, 0x17FF), (0x19E0, 0x19FF),
+                   (0xA8E0, 0xA8FF), (0x1CD0, 0x1CFF), (0x1B00, 0x1BBF), (0xA980, 0xA9DF), (0xAA00, 0xAA5F), (0x10A00, 0x10A5F), (0x11000, 0x110FF),
+                   (0x11100, 0x111FF), (0x11300, 0x1137F), (0x11400, 0x1147F), (0x11580, 0x115FF), (0x11600, 0x1167F), (0x11A00, 0x11AFF), (0x11C00, 0x11CBF),
+                   (0x10D00, 0x10D3F), (0x1E900, 0x1E95F))
+# Pictographs (Extended_Pictographic, as ranges): the base of a VS16 and the two sides of an emoji ZWJ.
+PICTOGRAPHS = ((0xA9, 0xA9), (0xAE, 0xAE), (0x203C, 0x203C), (0x2049, 0x2049), (0x2122, 0x2122), (0x2139, 0x2139), (0x2194, 0x2199), (0x21A9, 0x21AA),
+               (0x231A, 0x231B), (0x2328, 0x2328), (0x2388, 0x2388), (0x23CF, 0x23CF), (0x23E9, 0x23F3), (0x23F8, 0x23FA), (0x24C2, 0x24C2), (0x25AA, 0x25AB),
+               (0x25B6, 0x25B6), (0x25C0, 0x25C0), (0x25FB, 0x25FE), (0x2600, 0x2605), (0x2607, 0x2612), (0x2614, 0x2685), (0x2690, 0x2705), (0x2708, 0x2712),
+               (0x2714, 0x2714), (0x2716, 0x2716), (0x271D, 0x271D), (0x2721, 0x2721), (0x2728, 0x2728), (0x2733, 0x2734), (0x2744, 0x2744), (0x2747, 0x2747),
+               (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2763, 0x2767), (0x2795, 0x2797), (0x27A1, 0x27A1), (0x27B0, 0x27B0),
+               (0x27BF, 0x27BF), (0x2934, 0x2935), (0x2B05, 0x2B07), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x3030, 0x3030), (0x303D, 0x303D),
+               (0x3297, 0x3297), (0x3299, 0x3299), (0x1F000, 0x1F0FF), (0x1F10D, 0x1F10F), (0x1F12F, 0x1F12F), (0x1F16C, 0x1F171), (0x1F17E, 0x1F17F),
+               (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A), (0x1F1AD, 0x1F1E5), (0x1F201, 0x1F20F), (0x1F21A, 0x1F21A), (0x1F22F, 0x1F22F), (0x1F232, 0x1F23A),
+               (0x1F23C, 0x1F23F), (0x1F249, 0x1F3FA), (0x1F400, 0x1FAFF), (0x1FC00, 0x1FFFD))
+HAN = ((0x2E80, 0x2FDF), (0x3005, 0x3007), (0x3021, 0x3029), (0x3038, 0x303B), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x323AF))
+MODIFIERS = (0x1F3FB, 0x1F3FF)   # skin tones
+
+
+def _in(c: str, ranges) -> bool:
+    n = ord(c)
+    return any(low <= n <= high for low, high in ranges)
 
 
 def _control(c: str, let: str) -> bool:
     return c not in let and unicodedata.category(c) == 'Cc'
 
 
-JOINERS = frozenset('\u200c\u200d')
-KEYCAP_BASES = frozenset('0123456789#*')
+def _tag(c: str) -> bool:
+    return '\U000e0000' <= c <= '\U000e007f'
 
 
-def _selector(c: str) -> bool:
-    return '\ufe00' <= c <= '\ufe0f' or '\U000e0100' <= c <= '\U000e01ef'
+def _flag_tags(text: str) -> set[int]:
+    """The places of the tag characters that make flag sequences: a run of U+E0020-U+E007E right after U+1F3F4, ended by U+E007F."""
+    kept = set()
+    for i, c in enumerate(text):
+        if c == FLAG_BASE:
+            j = i + 1
+            while j < len(text) and '\U000e0020' <= text[j] <= '\U000e007e':
+                j += 1
+            if j > i + 1 and j < len(text) and text[j] == TAG_END:
+                kept.update(range(i + 1, j + 1))
+    return kept
 
 
-def _base_of(text: str, i: int) -> str | None:
-    """The character a joiner or selector at text[i] stands on: the one before it, past marks, variation selectors and tag characters; None at the start."""
+def _letter_before(text: str, i: int) -> str | None:
+    """The character before text[i], past combining marks and variation selectors; None at the start."""
     j = i - 1
-    while j >= 0 and (unicodedata.category(text[j]).startswith('M') or _selector(text[j]) or '\U000e0020' <= text[j] <= '\U000e007f'):
+    while j >= 0 and (unicodedata.category(text[j]).startswith('M') or '\ufe00' <= text[j] <= '\ufe0f'):
         j -= 1
     return text[j] if j >= 0 else None
 
 
-def _uses_joiner(base: str | None) -> bool:
-    """Whether a joiner may follow this character: a letter or digit of a script other than Latin (Arabic, Indic, Khmer, Sinhala, CJK ...) or an emoji symbol (So, Sk)."""
-    if base is None or base.isascii():
-        return False
-    kind = unicodedata.category(base)
-    if kind in ('So', 'Sk'):
+def _pictograph_before(text: str, i: int) -> bool:
+    j = i - 1
+    while j >= 0 and (text[j] in '\ufe0e\ufe0f' or MODIFIERS[0] <= ord(text[j]) <= MODIFIERS[1]):
+        j -= 1
+    return j >= 0 and _in(text[j], PICTOGRAPHS)
+
+
+def _joiner_ok(text: str, i: int) -> bool:
+    base = _letter_before(text, i)
+    if base is not None and unicodedata.category(base).startswith('L') and _in(base, JOINING_SCRIPTS):
         return True
-    return kind[0] in 'LN' and 'LATIN' not in unicodedata.name(base, 'LATIN')
+    return text[i] == '\u200d' and _pictograph_before(text, i) and i + 1 < len(text) and _in(text[i + 1], PICTOGRAPHS)
 
 
-def _spoofing_joiner(text: str, i: int) -> bool:
+def _name_refused(text: str, i: int, tags: set[int]) -> bool:
     c = text[i]
+    if c == '\t':
+        return False
     if c in JOINERS:
-        return not _uses_joiner(_base_of(text, i))
-    if _selector(c):   # a selector after ASCII stands only on a keycap base (1 FE0F 20E3)
-        return i > 0 and text[i - 1].isascii() and text[i - 1] not in KEYCAP_BASES
-    return False
+        return not _joiner_ok(text, i)
+    if c in '\ufe0e\ufe0f':
+        return not (i > 0 and (_in(text[i - 1], PICTOGRAPHS) or (c == '\ufe0f' and text[i - 1] in KEYCAP_BASES)))
+    if '\U000e0100' <= c <= '\U000e01ef':
+        return not (i > 0 and _in(text[i - 1], HAN))
+    if _tag(c):
+        return i not in tags
+    return (unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') or c in BIDI or c in SPACERS or c == '\u2800' or invisible(c))
 
 
 def refused_in_name(text: str) -> str | None:
-    """The first character a name may not hold, as 'U+XXXX', or None. A zero-width (non-)joiner stands only after a letter or digit of a script that uses it or after
-    an emoji symbol, never after ASCII or Latin text or at the start; a variation selector after ASCII stands only after a keycap base (0-9, #, *)."""
-    bad = next((c for i, c in enumerate(text) if _control(c, '\t') or c in BIDI or c in SPACERS or _spoofing_joiner(text, i)), None)
+    """The first character a name may not hold, as 'U+XXXX', or None."""
+    tags = _flag_tags(text)
+    bad = next((c for i, c in enumerate(text) if _name_refused(text, i, tags)), None)
     return None if bad is None else f'U+{ord(bad):04X}'
 
 
 def refused_in_prose(text: str) -> str | None:
-    """The first character prose may not hold (a control character but a tab or a line break, a bidi embedding, override or isolate), as 'U+XXXX', or None."""
-    bad = next((c for c in text if _control(c, '\t\n') or c in BIDI), None)
+    """The first character prose may not hold (a control character but a tab or a line break, a bidi embedding, override or isolate, a tag character outside a
+    flag sequence), as 'U+XXXX', or None."""
+    tags = _flag_tags(text)
+    bad = next((c for i, c in enumerate(text) if _control(c, '\t\n') or c in BIDI or (_tag(c) and i not in tags)), None)
     return None if bad is None else f'U+{ord(bad):04X}'
 
 

@@ -22,6 +22,7 @@ from ontology_poc_generator.accounts import list_users
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.explorer import explore_chart, normalize_chart, normalize_query
 from ontology_poc_generator.lang import TrMap, tr
+from ontology_poc_generator.name_text import refusal, refused_in_name
 from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGNS, close_run, ensure_schema, has_schema, kept_in_both, open_run, run_counts, send, skip
 from ontology_poc_generator.object_types import (TypeRefused, _confirmers, _content, _label, _visible, element_row, presented_row, reads_hidden, type_id, waiting_for_viewer,
                                                  was_confirmed)
@@ -172,6 +173,8 @@ def _clean(conn, payload: dict, user: dict | None) -> tuple[str, dict]:
     name = payload.get('name').strip() if isinstance(payload.get('name'), str) else ''
     if not name or len(name) > MAX_NAME or not name.isprintable():
         raise TypeRefused(tr(f'提醒的名字要写 1 到 {MAX_NAME} 个字，不能换行', f'A watch name must be 1 to {MAX_NAME} characters, on one line'))
+    if (code := refused_in_name(name)):
+        raise TypeRefused(refusal(tr('提醒的名字', 'The watch name'), code))
     fn = payload.get('fn') or 'count'
     if fn not in FNS:
         raise TypeRefused(tr('统计方式只能是 count、sum、avg、min、max', 'The statistic must be count, sum, avg, min or max'))
