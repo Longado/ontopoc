@@ -17,6 +17,7 @@ from ontology_poc_generator.recognition import ModelCompletion
 from ontology_poc_generator.workspace_store import open_workspace
 from tests.test_model_ledger import Base, Fake, MAKER, PERSON, SRC, ml
 
+ADMIN = {'id': 9, 'display_name': 'Ada Admin', 'username': 'ada', 'role': 'admin', 'token_id': None}
 OTHER = {'id': 6, 'display_name': 'Bo Other', 'username': 'bo', 'role': 'builder', 'token_id': None}
 
 
@@ -66,6 +67,7 @@ class Cap(CapCase):
         self.put(model_cap_tokens=10_000, model_share_pct=100)
         self.spent(9_000)
         inner, logged = self.gateway()
+        actor.set_actor(ADMIN)   # the figures are an admin's to see (the next test)
         lang.use('en')
         got = self.ask(logged)   # 9,000 + 1,003 > 10,000
         self.assertEqual((inner.calls, got.failure, got.status, got.code, got.reply), ([], 'blocked', 503, 'model_cap', None))
@@ -158,10 +160,10 @@ class Share(CapCase):
         self.assertEqual((got.failure, got.status, got.code), ('blocked', 503, 'model_cap'))
         lang.use('zh')
         zh = self.ask(logged, max_tokens=15_000)
-        self.assertIn('20%', got.message)
-        self.assertIn('20%', zh.message)
         self.assertNotIn('limit set for the whole organisation', got.message)   # its own sentence, not the cap's
         self.assertNotIn('本月模型用量已达上限', zh.message)
+        self.assertIn('份额', zh.message)
+        self.assertIn('share', got.message)
         actor.set_actor(OTHER)
         self.assertIsNone(self.ask(logged, max_tokens=15_000).failure)   # someone else still has theirs
 
@@ -219,6 +221,98 @@ class Share(CapCase):
         self.assertEqual([s.failure for s in seen], [None])
         row = self.rows()[0]
         self.assertEqual((row['actor_kind'], row['user_id'], row['outcome']), ('schedule', 7, 'ok'))
+
+
+class Figures(CapCase):
+    def test_the_figures_of_a_cap_refusal_are_an_admins_and_everyone_else_gets_the_same_sentence_without_them(self):
+        self.put(model_cap_tokens=10_000, model_share_pct=100)
+        self.spent(9_000, user_id=77)
+        inner, logged = self.gateway()
+        said = {}
+        for who, label in ((ADMIN, 'admin'), (PERSON, 'builder'), ({**PERSON, 'role': 'viewer'}, 'viewer'), ({**PERSON, 'token_id': 4}, 'token')):
+            actor.set_actor(who)
+            for code in ('en', 'zh'):
+                lang.use(code)
+                said[label, code] = self.ask(logged).message
+        for code in ('en', 'zh'):
+            self.assertRegex(said['admin', code], r'9000')
+            self.assertRegex(said['admin', code], r'10000')
+            for label in ('builder', 'viewer', 'token'):
+                self.assertNotRegex(said[label, code], r'\d')
+                self.assertEqual(said[label, code], said['builder', code])
+        self.assertIn('limit set for the whole organisation', said['builder', 'en'])
+        self.assertIn('本月模型用量已达上限', said['builder', 'zh'])
+
+    def test_the_share_refusal_shows_its_percent_to_an_admin_only(self):
+        self.put(model_cap_tokens=100_000)
+        inner, logged = self.gateway('{"a": 1}')
+        for who in (ADMIN, PERSON):
+            actor.set_actor(who)
+            self.assertIsNone(self.ask(logged, max_tokens=15_000).failure)
+        lang.use('en')
+        actor.set_actor(ADMIN)
+        self.assertIn('20%', self.ask(logged, max_tokens=15_000).message)
+        actor.set_actor(PERSON)
+        self.assertNotRegex(self.ask(logged, max_tokens=15_000).message, r'\d')
+
+
+class BadSetting(CapCase):
+    BAD_CAPS = ('abc', '-5', '0', 'true', 'True', '1.5', '', '1e3', '9' * 20)
+    BAD_SHARES = ('0', '101', '-1', 'x', 'true', '', '20.5')
+
+    def test_a_stored_cap_that_is_not_a_positive_whole_number_blocks_and_never_means_no_cap(self):
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway('{"a": 1}')
+        for bad in self.BAD_CAPS:
+            self.put(model_cap_tokens=bad)
+            for code in ('en', 'zh'):
+                lang.use(code)
+                got = self.ask(logged)
+                self.assertEqual((got.failure, got.status, got.code), ('blocked', 503, 'model_cap'), bad)
+                self.assertNotRegex(got.message, r'\d')
+        self.assertEqual(inner.calls, [])
+        lang.use('en')
+        self.assertIn('Model page', self.ask(logged).message)
+        lang.use('zh')
+        self.assertIn('“模型”页', self.ask(logged).message)
+        self.put(model_cap_tokens=None)
+        self.assertIsNone(self.ask(logged).failure)   # unset is still no cap
+
+    def test_a_stored_share_outside_1_to_100_blocks_when_a_cap_is_set(self):
+        actor.set_actor(PERSON)
+        self.put(model_cap_tokens=1_000_000)
+        inner, logged = self.gateway('{"a": 1}')
+        for bad in self.BAD_SHARES:
+            self.put(model_share_pct=bad)
+            got = self.ask(logged)
+            self.assertEqual((got.failure, got.code), ('blocked', 'model_cap'), bad)
+        self.assertEqual(inner.calls, [])
+        self.put(model_share_pct=None)
+        self.assertIsNone(self.ask(logged).failure)   # unset share is the default 20
+
+
+class RaisingGateway(CapCase):
+    def test_a_gateway_that_raises_settles_the_call_at_zero_and_still_raises(self):
+        self.put(model_cap_tokens=100_000, model_share_pct=100)
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway(TimeoutError('timed out'))
+        with self.assertRaises(TimeoutError):
+            self.ask(logged, max_tokens=60_000)
+        self.assertEqual(self.holds(), [])   # the hold is gone, not kept for 15 minutes
+        rows = self.rows()
+        self.assertEqual([(r['outcome'], r['error_code'], r['tokens_in'] or 0, r['tokens_out'] or 0) for r in rows], [('request', 'timeout', 0, 0)])
+        inner.replies[:] = ['{"a": 1}']
+        self.assertIsNone(self.ask(logged, max_tokens=90_000).failure)   # the cap and the share are not charged for it
+
+    def test_any_other_exception_is_settled_the_same_way(self):
+        self.put(model_cap_tokens=100_000, model_share_pct=100)
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway(ValueError('boom with ' + 'a prompt word'))
+        with self.assertRaises(ValueError):
+            self.ask(logged)
+        self.assertEqual(self.holds(), [])
+        self.assertEqual([(r['outcome'], r['error_code']) for r in self.rows()], [('request', 'request_failed')])
+        self.assertNotIn('prompt word', self.dump())
 
 
 class Off(CapCase):
