@@ -333,6 +333,7 @@ CALLS = [
     ('GET', '/api/workspace/audit/export', None),   # the same lines as CSV
     ('GET', '/api/workspace/audit/verify', None),   # the chain check: an admin's, refused to both readers
     ('GET', '/api/workspace/model', None),   # the Model page: an admin's, refused to both readers
+    ('GET', '/api/workspace/model/calls?format=json', None),   # the record of model calls as a download (model_export): an admin's, refused to both readers
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),

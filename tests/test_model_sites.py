@@ -271,6 +271,37 @@ class OlderScreen(Refusals):
             self.assertTrue(job.get('error'), name)
             self.assertEqual(self.model.calls, 0)
 
+    def test_a_build_job_keeps_its_code_on_disk_so_a_restart_still_says_which_block(self):
+        from tests.test_ontology_ask_server import QuestionModel, call
+        from tests.test_ontology_jobs import wait
+        from tests.test_ontology_server import CSV
+        self.model = QuestionModel()
+        self.run_server(self.model)
+        with closing(open_workspace(self.out / 'workspace.sqlite')):
+            pass
+        name, code, settings = MODES[0]
+        put(self.out / 'workspace.sqlite', **settings)
+        status, started = call(self.base, '/api/ontology/jobs', {'filename': 'orders.csv', 'content_base64': base64.b64encode(CSV).decode()})
+        self.assertEqual(status, 202, name)
+        job = wait(self.base, started['job_id'])
+        self.assertEqual((job['state'], job.get('code')), ('failed', code), job)
+        kept = json.loads((self.out / 'jobs' / f'{started["job_id"]}.json').read_text(encoding='utf-8'))
+        self.assertEqual(kept.get('code'), code)   # the file a restarted service reads the job from
+        from ontology_poc_generator import ontology_server
+        import threading
+        again = ontology_server.make_server(port=0, gateway=self.model, output_dir=self.out)   # a service started afresh over the same folder
+        thread = threading.Thread(target=lambda: again.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        try:
+            from urllib.request import urlopen
+            with urlopen(f'http://127.0.0.1:{again.server_port}/api/ontology/jobs/{started["job_id"]}', timeout=30) as response:
+                reread = json.load(response)
+        finally:
+            again.shutdown()
+            again.server_close()
+            thread.join()
+        self.assertEqual((reread['state'], reread.get('code')), ('failed', code))
+
     @site('field_descriptions.py:draft_descriptions_route')
     def test_the_field_form_route(self):
         from tests.test_field_descriptions import DescribeModel
