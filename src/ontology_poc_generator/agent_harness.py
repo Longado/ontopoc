@@ -146,14 +146,18 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
         said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None),
                 'settings': _settings(getattr(completion, 'sent', None), asked)}
         try:
-            reply = json.loads(completion.content)
-            if _depth(reply) > MAX_JSON_DEPTH:
-                raise ValueError('model response nests too deep')
-            json.dumps(reply, ensure_ascii=False).encode('utf-8')   # a lone surrogate ("\\ud800") parses, but no answer that echoes it can be sent
-            judgement = Judgement(reply, completion.model, None, **said)
-        except (ValueError, UnicodeError, RecursionError):   # UnicodeEncodeError is a ValueError; RecursionError: nested past what the parser can walk
-            judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
-        if model_text.ENABLED:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
+            try:
+                reply = json.loads(completion.content)
+                if _depth(reply) > MAX_JSON_DEPTH:
+                    raise ValueError('model response nests too deep')
+                json.dumps(reply, ensure_ascii=False).encode('utf-8')   # a lone surrogate ("\\ud800") parses, but no answer that echoes it can be sent
+                judgement = Judgement(reply, completion.model, None, **said)
+            except (ValueError, UnicodeError, RecursionError):   # UnicodeEncodeError is a ValueError; RecursionError: nested past what the parser can walk
+                judgement = Judgement(None, completion.model, 'not_json', 'model response is not JSON', content=completion.content, **said)
+        except BaseException as exc:   # a reply the door cannot read (no content, no model): the model was called, so it is settled as a failed request at what usage says, and the error goes on
+            raised = exc
+            judgement = Judgement(None, None, 'request', type(exc).__name__, **said)
+        if model_text.ENABLED and raised is None:   # tests only: mark what the model wrote, for the exits to look for (model_text.py)
             model_text.note(judgement.reply, system_prompt, request)
     if log:
         record = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label,

@@ -63,7 +63,9 @@ def snapshot(gateway) -> dict:
     service = {'configured': gateway is not None, 'model': model, 'provider': getattr(gateway, 'provider', None), 'reads_images': bool(getattr(gateway, 'reads_images', False)),
                'prices_set': gateway is not None and gateway.price_in is not None and gateway.price_out is not None,
                'last_call': _last(records[-1] if records else None), 'last_ok': {'at': ok.get('at')} if ok else None}
+    ledger = getattr(gateway, 'ledger', None)
     return {'service': service, 'models': list(gateway.models) if gateway is not None else [], 'places': places, 'limits': limits(),
+            'month': ledger.month() if ledger is not None else None,   # this month's use against the cap and share: the figures a refusal leaves out
             'recent': sorted(calls, key=lambda c: c['at'] or '', reverse=True)[:RECENT],
             'totals': {'calls': len(calls), 'failed': sum(1 for c in calls if c['outcome'] != 'ok'), 'tokens_in': sum(c['tokens_in'] or 0 for c in calls),
                        'tokens_out': sum(c['tokens_out'] or 0 for c in calls), 'cost': round(sum(costs), 6) if costs else None, 'costed': len(costs)}}

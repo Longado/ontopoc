@@ -63,15 +63,15 @@ class Cap(CapCase):
         got = self.ask(logged, max_tokens=10 ** 6)
         self.assertEqual((got.failure, len(inner.calls)), (None, 1))
 
-    def test_a_call_that_would_pass_the_cap_is_refused_before_the_model_is_asked_with_the_use_in_the_words(self):
+    def test_a_call_that_would_pass_the_cap_is_refused_before_the_model_is_asked(self):
         self.put(model_cap_tokens=10_000, model_share_pct=100)
         self.spent(9_000)
         inner, logged = self.gateway()
-        actor.set_actor(ADMIN)   # the figures are an admin's to see (the next test)
+        actor.set_actor(ADMIN)   # an admin too gets the sentence without figures (Figures); the Model page has them
         lang.use('en')
         got = self.ask(logged)   # 9,000 + 1,003 > 10,000
         self.assertEqual((inner.calls, got.failure, got.status, got.code, got.reply), ([], 'blocked', 503, 'model_cap', None))
-        self.assertIn('9000 of 10000 tokens', got.message)
+        self.assertNotIn('9000', got.message)
         self.assertIn('1st (UTC)', got.message)
         lang.use('zh')
         zh = self.ask(logged)

@@ -3800,6 +3800,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 with jobs_lock:
                     job['state'] = 'done' if status == 200 else 'failed'
                     job['result' if status == 200 else 'error'] = body if status == 200 else body['error']
+                    if status != 200 and body.get('code'):   # a block's code (model_off, model_cap), for the page and any poller
+                        job['code'] = body['code']
                     keep_job(job_id, job)
             threading.Thread(target=lang.carry(run), daemon=True).start()   # in the request's context: its language (a new thread starts with none)
             self.reply(202, {'job_id': job_id})

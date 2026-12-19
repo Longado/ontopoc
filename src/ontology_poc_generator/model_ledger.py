@@ -281,7 +281,6 @@ class Who:
     user_id: int | None
     token_id: int | None
     label: str | None
-    admin: bool = False   # may be told the month's figures (a cap refusal says them to an admin only)
 
 
 def who_is(sign_in: bool) -> Who | None:
@@ -293,11 +292,11 @@ def who_is(sign_in: bool) -> Who | None:
     if kind in ('schedule', 'run'):
         if user is None and sign_in:
             return None
-        return Who(kind, (user or {}).get('id'), None, clean_name((user or {}).get('display_name') or 'local') or None, (user or {}).get('role') == 'admin')
+        return Who(kind, (user or {}).get('id'), None, clean_name((user or {}).get('display_name') or 'local') or None)
     if user is None:
-        return None if sign_in else Who('local', None, None, 'local', True)
+        return None if sign_in else Who('local', None, None, 'local')
     token = user.get('token_id')
-    return Who('token' if token is not None else 'person', user.get('id'), token, clean_name(user.get('display_name') or user.get('username') or '') or None, user.get('role') == 'admin')
+    return Who('token' if token is not None else 'person', user.get('id'), token, clean_name(user.get('display_name') or user.get('username') or '') or None)
 
 
 # --- one call ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -410,26 +409,41 @@ class Ledger:
                     held = conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ?', (month,)).fetchone()[0]
                     used = settled + held
                     if used + estimate > cap:
-                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, (tr(
-                            f'本月模型用量已达上限（{used} / {cap} 个词元），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整。',
-                            f'This month\'s model use has reached the limit set for the whole organisation ({used} of {cap} tokens). It resets on the 1st (UTC); an admin can change it on the Model page.') if who.admin else tr(
+                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(   # no figure in it: the text can be stored where others read it (a pipeline cell, a kept refusal); the Model page has the figures
                             '本月模型用量已达上限，到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整。',
-                            'This month\'s model use has reached the limit set for the whole organisation. It resets on the 1st (UTC); an admin can change it on the Model page.')), 'model_cap', 'blocked_cap'))
+                            'This month\'s model use has reached the limit set for the whole organisation. It resets on the 1st (UTC); an admin can change it on the Model page.'), 'model_cap', 'blocked_cap'))
                     if who.user_id is not None and share < 100:   # one actor's part: a token counts as the person behind it, a schedule as its maker
                         mine = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0] + \
                             conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0]
                         if mine + estimate > cap * share // 100:
-                            return Ticket(who, job_kind, job_id, estimate, self._blocked(who, (tr(
-                                f'你本月已用到全组织模型用量里属于一个人的份额（上限的 {share}%），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整份额。',
-                                f'You have used your share of this month\'s model limit ({share}% of what the whole organisation may use). It resets on the 1st (UTC); an admin can change the share on the Model page.') if who.admin else tr(
+                            return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(
                                 '你本月已用到全组织模型用量里属于一个人的份额，到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整份额。',
-                                'You have used your share of this month\'s model limit. It resets on the 1st (UTC); an admin can change the share on the Model page.')), 'model_cap', 'blocked_cap'))
+                                'You have used your share of this month\'s model limit. It resets on the 1st (UTC); an admin can change the share on the Model page.'), 'model_cap', 'blocked_cap'))
                     hold = conn.execute('INSERT INTO model_hold(month, tokens, at, user_id) VALUES (?, ?, ?, ?)', (month, estimate, _stamp(now), who.user_id)).lastrowid
                     return Ticket(who, job_kind, job_id, estimate, None, hold)
         except Exception as exc:   # a missing folder, a read-only file, a newer schema, a lock held too long: nothing can be recorded, so nothing is sent
             print(f'model call refused: the record cannot be written ({type(exc).__name__})', file=sys.stderr, flush=True)
             return Ticket(who, job_kind, job_id, estimate, Refusal(
                 tr('模型调用的记录写不进去，所以这次没有调用模型。', 'The record of model calls cannot be written, so the model was not called.'), 503, 'ledger_unwritable', None))
+
+    def month(self) -> dict | None:
+        """This month's figures for the Model page (an admin's): tokens used (settled plus held), the cap, the share, the switch, and whether the stored limits
+        are readable (an unreadable one blocks every call). None when the record cannot be read."""
+        month = _stamp(_now())[:7]
+        try:
+            with contextlib.closing(self._connect()) as conn:
+                conn.execute('BEGIN')   # one read: the figures agree with each other
+                settings = dict(conn.execute('SELECT key, value FROM setting WHERE key IN (?, ?, ?)', (OFF_SETTING, CAP_SETTING, SHARE_SETTING)).fetchall())
+                settled = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ?', (month,)).fetchone()[0]
+                held = conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ?', (month,)).fetchone()[0]
+                conn.execute('COMMIT')
+        except Exception as exc:
+            print(f'model page: the record cannot be read ({type(exc).__name__})', file=sys.stderr, flush=True)
+            return None
+        cap, share = _whole(settings.get(CAP_SETTING)), _share(settings.get(SHARE_SETTING))
+        valid = not (CAP_SETTING in settings and cap is None) and not (SHARE_SETTING in settings and share is None)
+        return {'month': month, 'used': settled + held, 'held': held, 'cap': cap, 'share_pct': share if share is not None else DEFAULT_SHARE,
+                'off': settings.get(OFF_SETTING) == '1', 'valid': valid}
 
     def settle(self, ticket: Ticket, *, surface: str, outcome: str, model, prompt_version, ms, tokens_in, tokens_out, cost, price_in, price_out, error_code=None,
                sent_json: str | None = None, kinds=()) -> int | None:
