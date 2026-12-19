@@ -72,18 +72,20 @@ export function ModelPage() {
                 <span>{t("model.month.share")} <code style={{ color: "var(--ink)" }}>{view.month.share}{view.month.shareTokens ? ` (${t("model.month.shareTokens", { tokens: view.month.shareTokens })})` : ""}</code></span>
                 <span>{t("model.month.status")} <code style={{ color: "var(--ink)" }}>{view.month.onText}</code></span>
               </p>
-              {view.month.percent != null && <progress max="100" value={view.month.percent} aria-label={`${view.month.percent}%`} />}
-              <p className="hint">{t("model.month.unit", { month: view.month.monthLabel })}</p>
-              <h3>{t("model.limits.title")}</h3>
+              <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                {view.month.percent != null && <progress max="100" value={view.month.percent} aria-label={`${view.month.percent}%`} style={{ width: 240 }} />}
+                <span className="hint">{t("model.month.unit", { month: view.month.monthLabel })}</span>
+              </div>
+              <h3 style={{ marginTop: 20 }}>{t("model.limits.title")}</h3>
               <div className="row" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
                 <label>{t("model.limits.cap")} <input type="text" inputMode="numeric" value={shown.cap} disabled={shown.noLimit || !!busy} onChange={(e) => put({ cap: e.target.value })} /></label>
                 <label className="check"><input type="checkbox" checked={shown.noLimit} disabled={!!busy} onChange={(e) => put({ noLimit: e.target.checked })} />{t("model.limits.noLimit")}</label>
                 <label>{t("model.limits.share")} <input type="text" inputMode="numeric" value={shown.share} disabled={!!busy} onChange={(e) => put({ share: e.target.value })} /></label>
                 <label className="check"><input type="checkbox" checked={!shown.off} disabled={!!busy} onChange={(e) => put({ off: !e.target.checked })} />{t("model.limits.on")}</label>
-                <button onClick={saveLimits} disabled={!!busy}>{t("model.limits.save")}</button>
+                <button className="primary" onClick={saveLimits} disabled={!!busy}>{t("model.limits.save")}</button>
               </div>
               {limitsSaying.text && <p className={limitsSaying.bad ? "error" : "hint"} role={limitsSaying.bad ? "alert" : "status"}>{limitsSaying.text}</p>}
-              <h3>{t("model.export.title")}</h3>
+              <h3 style={{ marginTop: 20 }}>{t("model.export.title")}</h3>
               <div className="row" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
                 <label>{t("model.export.from")} <input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
                 <label>{t("model.export.to")} <input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
