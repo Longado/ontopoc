@@ -25,7 +25,7 @@ Visibility: the owner and admins always; `everyone` is every signed-in person; `
 """
 from __future__ import annotations
 
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, unchanged
 from ontology_poc_generator.lang import TrMap, tr
 from ontology_poc_generator.name_text import keeping
 from contextlib import contextmanager
@@ -223,7 +223,7 @@ def _clean_name(value, what: str, limit: int, field: str | None = None) -> str:
         raise DashboardRefused(tr(f'{what}要写一行字，最多 {limit} 个字符', f'{what} must be one line of at most {limit} characters'))
     if (code := refused_in_name(text, field)):   # field: where the board held this text before (name_text.keeping)
         raise DashboardRefused(refusal(what, code))
-    return text
+    return stored_form(text) if field == 'name' and not unchanged(text, field) else text   # a board's name is kept NFC with one space; the old name as it was written
 
 
 def normalize_spec(raw) -> dict:

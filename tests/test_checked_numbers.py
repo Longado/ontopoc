@@ -407,6 +407,7 @@ class StoreTests(unittest.TestCase):
             conn = sqlite3.connect(path)
             conn.execute('DROP TABLE checked_number')
             conn.commit()
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             conn = open_workspace(path)
             self.assertIn('trusted', {r[1] for r in conn.execute('PRAGMA table_info(checked_number)')})

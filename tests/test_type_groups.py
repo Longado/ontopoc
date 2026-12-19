@@ -416,6 +416,7 @@ class LegacyRowsTests(SigningTestCase):
             try:
                 conn.execute('CREATE TABLE type_group (type_id TEXT PRIMARY KEY, name TEXT NOT NULL)')
                 conn.executemany('INSERT INTO type_group(type_id, name) VALUES (?, ?)', [('order', 'Sales'), ('customer', 'Sales'), ('part', 'Stock')])
+                conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             finally:
                 conn.close()
             open_workspace(out / 'workspace.sqlite').close()

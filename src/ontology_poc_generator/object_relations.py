@@ -43,7 +43,7 @@ from __future__ import annotations
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import keeping
+from ontology_poc_generator.name_text import keeping, twin
 import json
 import re
 import unicodedata
@@ -689,12 +689,14 @@ def preview_relation(conn, payload: dict, user: dict | None) -> dict:
             'many_name': result['many']['name'], 'one_name': result['one']['name'], 'fan_keys': result['fanout']['keys'], 'cardinality_holds': not cardinality_false(result)}
 
 
-def check_names_free(conn, content: dict) -> None:
-    """The English name, the name and the reverse name are free: no other relation has them (ignoring case) as its English name, name or reverse name, and the
-    reverse name is not the relation's own name. A refusal names only what this person wrote."""
+def check_names_free(conn, content: dict, old: dict | None = None) -> None:
+    """The English name, the name and the reverse name are free: no other relation has them (ignoring case, in any spelling that reads the same: name_text.twin) as its
+    English name, name or reverse name, and the reverse name is not the relation's own name. A refusal names only what this person wrote. What the old definition (`old`,
+    an update) holds in a field is not asked again in that field."""
     mine = relation_id(content['english_name'])
     reverse = content.get('reverse_name')
-    if reverse and reverse.casefold() == content['name'].casefold():
+    new_name, new_reverse = not (old and old.get('name') == content['name']), not (old and old.get('reverse_name') == reverse)
+    if reverse and (new_name or new_reverse) and twin(reverse, [content['name']]) is not None:
         raise TypeRefused(tr('反向名称和名称一样：从另一头读要换个说法', 'The reverse name is the same as the name: say how it reads from the other end'), 409)
     for element_id, other in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'relation:%'"):
         if element_id == mine:
@@ -702,11 +704,11 @@ def check_names_free(conn, content: dict) -> None:
         if element_id.casefold() == mine.casefold():
             raise TypeRefused(tr(f'英文名“{content["english_name"]}”和已有的“{element_id[len(RELATION_PREFIX):]}”只差大小写', f'The English name "{content["english_name"]}" differs from the existing "{element_id[len(RELATION_PREFIX):]}" only in case'), 409)
         theirs = json.loads(other)
-        if theirs['name'].casefold() == content['name'].casefold():
+        if new_name and twin(content['name'], [theirs['name']]) is not None:
             raise TypeRefused(tr(f'已经有叫“{content["name"]}”的关系', f'There is already a relation named "{content["name"]}"'), 409)
-        taken = {n.casefold() for n in (theirs['name'], theirs.get('reverse_name')) if n}
-        for said in (content['name'], reverse):
-            if said and said.casefold() in taken:
+        taken = [n for n in (theirs['name'], theirs.get('reverse_name')) if n]
+        for said, new in ((content['name'], new_name), (reverse, new_reverse)):
+            if said and new and twin(said, taken) is not None:
                 raise TypeRefused(tr(f'已经有关系叫“{said}”（名称或反向名称）', f'Another relation is already called "{said}" (as its name or reverse name)'), 409)
 
 
@@ -764,7 +766,7 @@ def update_relation(conn, payload: dict, who: str | None, user: dict | None) -> 
     said = _keep_unsaid_definition(keep_unsaid(payload, old), old)
     with keeping(old):   # a name or text it already holds is not refused again by a newer rule
         content = check_definition(conn, said, user, old['english_name'])
-    check_names_free(conn, content)
+    check_names_free(conn, content, old)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description'], old.get('link_default')) != (content['name'], content['description'], content.get('link_default')))   # a default changes what answers say: a confirmed relation is put forward again for another person to confirm
     if reset or row['state'] in ('proposed', 'rejected'):
         result = check_relation(conn, content)

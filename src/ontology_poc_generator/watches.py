@@ -22,7 +22,7 @@ from ontology_poc_generator.accounts import list_users
 from ontology_poc_generator.derived_properties import derived_id, derived_visible
 from ontology_poc_generator.explorer import explore_chart, normalize_chart, normalize_query
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import refusal, refused_in_name, keeping
+from ontology_poc_generator.name_text import refusal, refused_in_name, keeping, stored_form, twin, unchanged
 from ontology_poc_generator.notices import CHANNEL_WORDS, CHANNELS, COMPARE_SIGNS, close_run, ensure_schema, has_schema, kept_in_both, open_run, run_counts, send, skip
 from ontology_poc_generator.object_types import (TypeRefused, _confirmers, _content, _label, _visible, element_row, presented_row, reads_hidden, type_id, waiting_for_viewer,
                                                  was_confirmed)
@@ -175,6 +175,7 @@ def _clean(conn, payload: dict, user: dict | None) -> tuple[str, dict]:
         raise TypeRefused(tr(f'提醒的名字要写 1 到 {MAX_NAME} 个字，不能换行', f'A watch name must be 1 to {MAX_NAME} characters, on one line'))
     if (code := refused_in_name(name, 'name')):
         raise TypeRefused(refusal(tr('提醒的名字', 'The watch name'), code))
+    name = name if unchanged(name, 'name') else stored_form(name)   # NFC with one space; the old watch's own name as it was written
     fn = payload.get('fn') or 'count'
     if fn not in FNS:
         raise TypeRefused(tr('统计方式只能是 count、sum、avg、min、max', 'The statistic must be count, sum, avg, min or max'))
@@ -225,7 +226,7 @@ def _write(conn, fn) -> object:
 
 def create(conn, user: dict | None, payload: dict) -> dict:
     name, spec = _clean(conn, payload, user)
-    if any(w['name'] == name for w in _rows(conn)):
+    if twin(name, [w['name'] for w in _rows(conn)]) is not None:   # in any spelling that reads the same (name_text.twin)
         raise TypeRefused(tr(f'已经有叫“{name}”的提醒了', f'There is already a watch called "{name}"'), 409)
     who = (user or {}).get('display_name') or tr('未署名', 'unsigned')
 
@@ -247,7 +248,7 @@ def update(conn, user: dict | None, payload: dict) -> dict:
         raise TypeRefused(tr('这个提醒在你打开之后被改了，请刷新后再改', 'This watch was changed after you opened it. Refresh and edit again'), 409)
     with keeping(w):   # a name it already holds is not refused again by a newer rule
         name, spec = _clean(conn, payload, user)
-    if name != w['name'] and conn.execute('SELECT 1 FROM watch WHERE name = ?', (name,)).fetchone():
+    if name != w['name'] and twin(name, [r[0] for r in conn.execute('SELECT name FROM watch WHERE id != ?', (w['id'],))]) is not None:
         raise TypeRefused(tr(f'已经有叫“{name}”的提醒了', f'There is already a watch called "{name}"'), 409)
     who = (user or {}).get('display_name') or tr('未署名', 'unsigned')
 

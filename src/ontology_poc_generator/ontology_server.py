@@ -38,12 +38,12 @@ from ontology_poc_generator.pipelines import PREVIEW_SECONDS, ROW_CAP, RUN_SECON
 from ontology_poc_generator.anchors import check_code, check_relation, check_view, code_anchor, relation_anchor, review_items, view_anchor, stored as stored_anchors, waiting as waiting_change
 from ontology_poc_generator.repeated_keys import check_rule, repeated_keys, settled_by_latest, unmet
 from ontology_poc_generator.workspace_store import (
-    RowCountMismatch, SelfConfirmation, check_bundle, describes_rows, element_contents, element_ids, element_rejected, element_rows, element_state_writes, log_write, open_workspace, set_element_states, store_anchors)
+    RowCountMismatch, SelfConfirmation, check_bundle, describes_rows, element_contents, element_ids, element_rejected, element_rows, element_state_writes, log_write, open_workspace, open_workspace_readonly, set_element_states, store_anchors)
 from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, TABLE_SUFFIXES, SourceFileError, load_table_file, load_table_files
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
 from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
-from ontology_poc_generator import heavy_work, model_text
+from ontology_poc_generator import heavy_work, model_text, schema_version
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
 from ontology_poc_generator.review_stack import check_mode, relation_band
@@ -284,6 +284,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     # one run file is read, changed and written back by several endpoints; this keeps two of them from overwriting each other. A thread holding it reads
     # whole tables without a slot of heavy_work: one at a time already, and never waiting for a slot while holding it (heavy_work.Serial)
     runs_lock = heavy_work.Serial()
+    schema_said, schema_said_lock = set(), threading.Lock()   # the refusals of the file already written to the log (schema_refused)
     api = {'folder': output_dir, 'workspace': output_dir / 'workspace.sqlite', 'lock': runs_lock, 'limits': api_v1.RateLimit.from_environment(os.environ), 'body': USE_BODY, 'gateway': gateway}   # /api/v1 (api_v1)
     jobs_dir = output_dir / 'jobs'
     graphs, graphs_lock = OrderedDict(), threading.Lock()   # the most recently used kept runs: rows, graph without a choice, and the graph for the repeated-key rules now chosen
@@ -464,7 +465,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         return hashlib.sha1(name.encode()).hexdigest()[:8]
 
     def readonly_workspace():
-        return sqlite3.connect(f'file:{output_dir / "workspace.sqlite"}?mode=ro', uri=True)   # reading views needs no write to the file
+        return open_workspace_readonly(output_dir / 'workspace.sqlite')   # reading views needs no write to the file; a file newer than this build is refused as at open
 
     views_cache, views_cache_lock = OrderedDict(), threading.Lock()   # what was worked out from a run's views, kept until a definition or a table changes
 
@@ -1410,7 +1411,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     release_upload(prepared)
                     conn.close()
             except UploadRefused as exc:
-                self.reply(400, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
+                self.reply(exc.status, {'error': str(exc), 'files': {str(i): m for i, m in exc.files.items()}})
                 return
             except rights.RightsRefused as exc:   # a dataset that backs a type this person may not edit (rights.may_write_dataset)
                 self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
@@ -3104,6 +3105,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     self.reply(400, {'error': tr('地址里有一个数字太大。', 'A number in the address is too large.')})
                 except heavy_work.TooBusy as exc:   # no slot for a read of a whole table: 503 and when to ask again, whichever route it reached
                     self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                except schema_version.SchemaError as exc:   # the file changed under a running service (a newer build opened it): the words, not a 500
+                    self.schema_refused(exc)
 
         def get_route(self):
             self.serving_page = False
@@ -3418,8 +3421,20 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         self.reply(400, {'error': tr('请求里有一个数字太大。', 'A number in the request is too large.')})
                     except heavy_work.TooBusy as exc:
                         self.reply(503, {'error': str(exc)}, {'Retry-After': str(exc.wait)})
+                    except schema_version.SchemaError as exc:   # as in do_GET
+                        self.schema_refused(exc)
             finally:
                 self.drain()
+
+        def schema_refused(self, exc):
+            """A refusal to open the file, to the caller: one plain 503 that names nothing (the caller may be anyone: no versions, build, folder or SQLite text).
+            The detail goes to the service's log once, not once for every request that meets it."""
+            with schema_said_lock:
+                first = exc.en not in schema_said
+                schema_said.add(exc.en)
+            if first:
+                print(f'{self.command} {self.path.split("?")[0]}: {exc.en}', file=sys.stderr, flush=True)
+            self.reply(503, {'error': tr('工作区文件现在打不开，详情见服务日志', 'The workspace file cannot be opened now; see the service log for details')})
 
         def drain(self):
             """After the answer to a request whose body was not read (too large, the wrong type, refused at the gate): read the body and throw it away, up to
@@ -4793,6 +4808,10 @@ def main(argv=None):
         server = make_server(args.port, gateway, output_dir=args.data_dir, no_auth=args.no_auth, origins=args.origin, trusted_proxies=args.trusted_proxy, page_dir=args.page_dir, demo=demo_on)
     except ValueError as exc:
         parser.error(str(exc))
+    except schema_version.SchemaError as exc:   # a file this build must not open (newer, or an upgrade that cannot be made safely): said once, in both languages, no server
+        for language in ('zh', 'en'):
+            print(schema_version.message_in(exc, language), file=sys.stderr, flush=True)
+        raise SystemExit(1)
     print(f'Ontology API: http://127.0.0.1:{server.server_port}'
           + ('' if gateway else '  (no model key: set DEEPSEEK_API_KEY or OPENROUTER_API_KEY to build ontologies)'), flush=True)
     problem = model_setting_problem()

@@ -13,7 +13,8 @@ failed) are an admin's. Everything a person reads of a pull, a table or a schedu
 from __future__ import annotations
 
 from ontology_poc_generator.lang import TrMap, tr
-from ontology_poc_generator.name_text import refusal, refused_column, refused_in_name
+from ontology_poc_generator import company_sources
+from ontology_poc_generator.name_text import refusal, refused_column, refused_in_name, stored_form, twin
 import contextlib
 import ipaddress
 import json
@@ -218,7 +219,7 @@ def _ca(payload: dict, tls: str, current: str | None = None) -> str | None:
 
 
 def _name_taken(conn, name: str) -> bool:
-    return conn.execute('SELECT 1 FROM data_source WHERE name = ?', (name,)).fetchone() is not None
+    return twin(name, [r[0] for r in conn.execute('SELECT name FROM data_source')]) is not None   # in any spelling that reads the same (name_text.twin)
 
 
 def create_source(conn, payload: dict, who: str | None) -> dict:
@@ -226,6 +227,7 @@ def create_source(conn, payload: dict, who: str | None) -> dict:
     name = _text(payload, 'name', tr('数据源的名字', 'The source name'), NAME_LIMIT)
     if (code := refused_in_name(name)):
         raise ValueError(refusal(tr('数据源的名字', 'The source name'), code))
+    name = stored_form(name)
     if re.search(r'[/@\\]', name):
         raise ValueError(tr('数据源的名字里不能有 / @ \\（它会写进数据集的来源里）', 'A source name cannot contain / @ \\ (it is written into the source of a dataset)'))
     kind = payload.get('kind')
@@ -587,12 +589,14 @@ def refresh_table(conn, source: dict, table: str, dataset: str, mode: str, key_c
                                            reserve=(counted or 0) > source_connect.MAX_PULL_ROWS)   # past the old row cap: the reserve holds too
                 columns, batches = live.stream(table, cap + 1)
                 held = current_dataset(conn, dataset) if not dataset_hidden(conn, dataset, user) and rights.may_write_dataset(conn, user, dataset).ok else None   # the one this person may write
-                found = refused_column(columns, [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else ())
+                held_columns = [r[0] for r in conn.execute('SELECT name FROM "column" WHERE dataset_id = ?', (held['id'],))] if held else []
+                found = refused_column(columns, held_columns)
                 if found:   # a column named so that it reads otherwise than it is stored: the pull stops before anything is staged or written, saying only where and what
                     getattr(batches, 'close', lambda: None)()
                     raise SourceError(refusal(tr(f'表“{table}”第 {found[0]} 列的名字', f'The name of column {found[0]} of "{table}"'), found[1]))
+                names = company_sources.pulled_names(columns, held_columns)   # NFC, and two spellings of one name are two columns (_2), not one over the other
                 try:
-                    staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)))
+                    staged, left_out = import_staging.stage_pull(folder, columns, batches, cap, lambda n: SourceError(too_many_rows(table, n)), names=names)
                 except import_staging.TooWide as exc:   # said of the table, not of a file
                     raise SourceError(import_staging.too_wide_table_text(table, exc.columns, exc.most)) from None
                 fetched = getattr(live, 'report', None)   # a REST pull: pages read, the page cap, array fields, cells redacted

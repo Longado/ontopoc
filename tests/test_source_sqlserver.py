@@ -506,6 +506,7 @@ class OldFileTests(unittest.TestCase):
             conn.execute("INSERT INTO data_source(id, name, kind, host, port, database, username, secret, created_at, updated_at) VALUES (4, '旧库', 'mysql', 'db', 3306, 'd', 'u', 's', 't', 't')")
             with self.assertRaises(sqlite3.IntegrityError):
                 conn.execute("INSERT INTO data_source(name, kind, host, port, database, username, secret, created_at, updated_at) VALUES ('x', 'sqlserver', 'db', 1433, 'd', 'u', 's', 't', 't')")
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             conn = open_workspace(path)
             try:

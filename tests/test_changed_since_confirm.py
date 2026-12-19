@@ -462,6 +462,7 @@ class OldFileTests(Team):
             conn.execute('ALTER TABLE element_state DROP COLUMN changed_json')
             conn.execute('ALTER TABLE needed_question DROP COLUMN changed_json')
             conn.commit()
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             conn = open_workspace(path)
             self.assertIn('changed_json', {r[1] for r in conn.execute('PRAGMA table_info(element_state)')})

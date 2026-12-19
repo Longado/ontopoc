@@ -659,9 +659,19 @@ def _name(conn, value, role_id: int | None) -> str:
     if not name or len(name) > MAX_NAME or not name.isprintable():
         _refuse(f'角色名要写 1 到 {MAX_NAME} 个字，不能换行', f'A role name must be 1 to {MAX_NAME} characters, on one line')
     from ontology_poc_generator.accounts import ROLE_LABEL, fold
-    taken = {fold(n) for (n,) in conn.execute('SELECT name FROM role_def WHERE id IS NOT ?', (role_id,))}
-    taken |= {fold(r) for r in ('viewer', 'builder', 'admin')} | {fold(x) for pair in dict.values(ROLE_LABEL) for x in pair}   # never a built-in role's name, in either language
-    if fold(name) in taken:
+    from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, twin
+    own = conn.execute('SELECT name FROM role_def WHERE id = ?', (role_id,)).fetchone() if role_id is not None else None
+    if own is not None and own[0] == name:   # a name the role already has, sent back unchanged, is not asked again: not filtered, not compared with its twins
+        return name
+    if (code := refused_in_name(name)):
+        said = refusal(tr('角色名', 'The role name'), code)
+        _refuse(said, said)
+    name = stored_form(name)
+    others = [n for (n,) in conn.execute('SELECT name FROM role_def WHERE id IS NOT ?', (role_id,))]
+    built_in = [*('viewer', 'builder', 'admin'), *(x for pair in dict.values(ROLE_LABEL) for x in pair)]
+    taken = {fold(n) for n in others}
+    taken |= {fold(r) for r in built_in}   # never a built-in role's name, in either language
+    if fold(name) in taken or twin(name, [*others, *built_in]) is not None:
         _refuse(f'已经有叫“{name}”的角色', f'There is already a role named "{name}"', 409)
     return name
 

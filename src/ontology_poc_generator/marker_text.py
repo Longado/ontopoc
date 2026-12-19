@@ -59,6 +59,7 @@ _LOOK_ALIKE = {   # case-folded look-alike -> the Latin letter it passes for; 'l
 _LOOK_ALIKE.update({chr(first + i): chr(ord('a') + i) for first in (0x1F150, 0x1F170, 0x1F1E6) for i in range(26)})   # negative circled, negative squared,
 # regional indicator letters: NFKC leaves them (it folds the circled, squared and parenthesised ones)
 _LOOK_ALIKE['\U0001f18a'] = 'p'   # crossed negative squared P
+LOOK_ALIKE_LETTERS = dict(_LOOK_ALIKE)   # the table as reviewed, before the two merges below (l and 1 into i, y into u): name_text builds its own map from it
 _LOOK_ALIKE = {k: 'i' if v == 'l' else v for k, v in _LOOK_ALIKE.items()}
 _LOOK_ALIKE = {k: 'u' if v == 'y' else v for k, v in _LOOK_ALIKE.items()}   # u and y are read as one: the Greek upsilon is both, and a marker word (MEMORY) ends in Y
 _LOOK_ALIKE['y'] = 'u'

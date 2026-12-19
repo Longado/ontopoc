@@ -64,7 +64,7 @@ from ontology_poc_generator.row_rules import restriction, types_on_dataset_of
 from ontology_poc_generator.type_access import reads_hidden
 from ontology_poc_generator.workspace_store import KEY_FORM, REPEAT_SAFE, current_dataset, fan_pipelines, fan_refusal, key_form, not_measured, not_measured_refusal, shown_pipeline
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import keeping
+from ontology_poc_generator.name_text import keeping, twin
 from ontology_poc_generator.sql_names import free_name, table_row
 
 KINDS = WordMap({'function': ('函数', 'Function'), 'statistic': ('统计', 'Statistic')})   # the kinds the form of a derived property writes
@@ -975,7 +975,7 @@ def _conditions(conn, posted, m: dict, cols: dict) -> list[dict]:
     return out
 
 
-def check_names_free(conn, content: dict) -> None:
+def check_names_free(conn, content: dict, old: dict | None = None) -> None:
     """The English name is unique within its type, ignoring case; the name is not the name of a column or property of any type reading the same dataset, nor of
     another derived property of them (a question names one thing)."""
     mine = derived_id(content['type'], content['english_name'])
@@ -997,7 +997,7 @@ def check_names_free(conn, content: dict) -> None:
             raise TypeRefused(tr(f'英文名“{content["english_name"]}”和已有的“{o["english_name"]}”只差大小写', f'The English name "{content["english_name"]}" differs from the existing "{o["english_name"]}" only in case'), 409)
         if o['type'] in siblings:
             taken.add(o['name'])
-    if content['name'] in taken:
+    if not (old and old.get('name') == content['name']) and twin(content['name'], taken) is not None:   # in any spelling that reads the same; its own name, unchanged, is not asked again
         raise TypeRefused(tr(f'“{content["name"]}”已经是这个数据集的一列、一个属性，或另一个派生属性的名字', f'"{content["name"]}" is already the name of a column or property of this dataset, or of another derived property'), 409)
     clash = next((n for n in other_names.of(content) if n in taken), None)   # an other name is a name: not a column or property of this dataset either
     if clash:
@@ -1053,7 +1053,7 @@ def update_derived(conn, payload: dict, who: str | None, user: dict | None, mode
     with keeping(old):   # a name or text it already holds is not refused again by a newer rule
         content = check_definition(conn, {**keep_unsaid(payload, old), 'type': old['type'], 'other_names': payload['other_names'] if 'other_names' in payload else other_names.of(old)}, user, old['english_name'],
                                    model=model, ai=ai)
-    check_names_free(conn, content)
+    check_names_free(conn, content, old)
     others = other_names.of(old) != other_names.of(content)
     reset = reset_reasons(old, content) or edit_sends_back(row, user, (old['name'], old['description']) != (content['name'], content['description']), others)
     if reset or row['state'] in ('proposed', 'rejected'):

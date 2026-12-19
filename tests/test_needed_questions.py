@@ -851,6 +851,7 @@ class StoreTests(unittest.TestCase):
             conn = open_workspace(path)
             for table in ('needed_question', 'needed_result', 'needed_run'):
                 conn.execute(f'DROP TABLE {table}')
+            conn.execute('PRAGMA user_version = 0')   # a file from before versions: opening it runs the old steps
             conn.close()
             conn = open_workspace(path)
             try:

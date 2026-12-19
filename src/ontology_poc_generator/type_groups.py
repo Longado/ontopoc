@@ -22,7 +22,7 @@ import re
 import unicodedata
 
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.name_text import refusal, refused_in_name
+from ontology_poc_generator.name_text import refusal, refused_in_name, stored_form, twin
 from ontology_poc_generator.object_types import TYPE_PREFIX, _visible, element_row, type_id, waiting_for_viewer
 from ontology_poc_generator.workspace_store import TYPE_GROUP_TABLES, log_line
 
@@ -125,7 +125,7 @@ def _name(value, field: str) -> str:
         raise GroupRefused(refusal(field, code))
     if not isinstance(value, str) or any(unicodedata.category(c) in UNSEEN for c in value):
         raise GroupRefused(tr(f'{field} 里有看不见或改变文字方向的字符', f'{field} holds a character that cannot be seen or that changes the text direction'))
-    text = ' '.join(unicodedata.normalize('NFC', value).split())
+    text = stored_form(value)
     if not text or len(text) > MAX_NAME:
         raise GroupRefused(tr(f'{field} 要写 1 到 {MAX_NAME} 个字，在一行里', f'{field} must be 1 to {MAX_NAME} characters, on one line'))
     return text
@@ -183,7 +183,7 @@ def set_group(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         stored, names = _stored(conn), _names(conn)
 
         def taken(text: str, groups: dict[str, int], but: int | None = None) -> bool:   # a name on a group the writer sees
-            return any(names[g] == text for t, g in groups.items() if t in shown and g != but)
+            return any(twin(text, [names[g]]) is not None for t, g in groups.items() if t in shown and g != but)   # in any spelling that reads the same (name_text.twin)
         if wanted is None:
             if taken(name, stored):
                 raise GroupRefused(tr(f'已经有叫“{name}”的分组；要加对象类型，请改那个分组', f'There is already a group named "{name}"; to add object types, change that group'), 409)

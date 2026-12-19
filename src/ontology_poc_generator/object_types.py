@@ -17,7 +17,7 @@ from __future__ import annotations
 from ontology_poc_generator.sql_names import table_row
 from ontology_poc_generator.lang import TrMap, current, speaking, tr
 from ontology_poc_generator.name_text import keeping
-from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose
+from ontology_poc_generator.name_text import AmbiguousName, refusal, refused_in_name, refused_in_prose, resolve_name, stored_form, twin, unchanged
 import contextlib
 import contextvars
 import json
@@ -96,13 +96,13 @@ def dataset_columns(conn, dataset_id: int) -> dict[str, dict]:
                 'SELECT name, inferred_type, distinct_count, missing_count, value_counts_json FROM "column" WHERE dataset_id = ? ORDER BY position', (dataset_id,))}
 
 
-def has_control(text: str) -> bool:
+def has_control(text: str, scripts: bool = True) -> bool:
     """Whether a name holds a character it may not (name_text.refused_in_name): a control character (a tab is let through), a bidi embedding, override or isolate,
     or an invisible spacer. A control character breaks the sheet title of a download and garbles its file name; a bidi override makes a name read otherwise than
     it is stored (U+202E), in the page and in the logs. What scripts and emoji need (ZWNJ, ZWJ, LRM, RLM, variation selectors, tags) passes. So a new name with one
     is refused (_text, and a dataset's name: workspace_datasets._name). A name stored before is read as it is: a download leaves the characters out of its file
     name and sheet title (workspace_datasets.plain_name)."""
-    return refused_in_name(text) is not None
+    return refused_in_name(text, scripts=scripts) is not None
 
 
 def control_refusal(what: str, text: str = '', prose: bool = False) -> str:
@@ -117,7 +117,7 @@ def _text(value, what: str, limit: int, required: bool = True, prose: bool = Fal
         raise TypeRefused(tr(f'{what}要写 1 到 {limit} 个字，不能换行', f'{what} must be 1 to {limit} characters, on one line') if required else tr(f'{what}最多 {limit} 个字，不能换行', f'{what} must be at most {limit} characters, on one line'))
     if (refused_in_prose if prose else refused_in_name)(text, field):   # field: where an old definition kept this text (name_text.keeping): it passes unchanged there only
         raise TypeRefused(control_refusal(what, text, prose))
-    return text
+    return text if prose or unchanged(text, field) else stored_form(text)   # a name is kept NFC with one space; one that is the old definition's own, as it was written
 
 
 def _by_value(values) -> list[str]:
@@ -248,6 +248,18 @@ def key_preview(conn, dataset_name, key, user: dict | None = None) -> dict:
     return {'rows_checked': check['rows_checked'], 'warnings': warnings}
 
 
+def _stored_column(value, cols):
+    """The column of the dataset a client means by `value`: the text itself, else the one column with its key (a client may send the decomposed form of a name stored
+    composed). Two columns that read like it: 409, never a pick. A text that means none is returned as it is (the caller says there is no such column)."""
+    if not isinstance(value, str) or value in cols:
+        return value
+    try:
+        found = resolve_name(value, list(cols))
+    except AmbiguousName as exc:
+        raise TypeRefused(tr(f'“{value}”对得上数据集里不止一列，请写出列的原名', f'"{value}" matches more than one column of the dataset; write its exact name'), 409) from None
+    return found if found is not None else value
+
+
 def check_definition(conn, payload: dict, english_name: str | None = None, user: dict | None = None) -> tuple[dict, dict, list[str], dict]:
     """(content, posted meanings, warnings, key_check) of a type as a person wrote it, checked against the current version of the dataset: the key is
     unique and filled on every row (the check is recorded: it is the evidence), no real-number or yes/no key, typed properties that fit their columns, code
@@ -265,6 +277,8 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr(f'没有叫“{payload.get("dataset")}”的数据集', f'There is no dataset named "{payload.get("dataset")}"'), 404)
     cols = dataset_columns(conn, dataset['id'])
     key = payload.get('key')
+    if isinstance(key, list):
+        key = [_stored_column(k, cols) for k in key]
     kept = {c for (t,) in conn.execute("SELECT element_id FROM element_state WHERE element_id LIKE 'objtype:%' AND json_extract(content_json, '$.dataset') = ?", (dataset['name'],))
             for c in column_allowed(conn, t)} if isinstance(key, list) else set()
     named = {k for k in key if isinstance(k, str)} if isinstance(key, list) else set()
@@ -276,6 +290,7 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         raise TypeRefused(tr('属性要写成列表', 'Properties must be a list'))
     by_column: dict[str, dict] = {}
     for p in wanted:
+        p = {**p, 'column': _stored_column(p.get('column'), cols)}
         if p.get('column') not in cols:
             raise TypeRefused(tr(f'数据集里没有这一列：{p.get("column")}', f'The dataset has no column "{p.get("column")}"'))
         if p['column'] in by_column:
@@ -283,7 +298,7 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         by_column[p['column']] = p
     for column in key:
         by_column.setdefault(column, {'column': column})
-    properties, shown_names = [], set()
+    properties, shown_names = [], []
     for column, p in by_column.items():
         col = cols[column]
         use, base = _use_given(conn, p)
@@ -295,15 +310,19 @@ def check_definition(conn, payload: dict, english_name: str | None = None, user:
         enum = p.get('enum') is True
         if enum and (kind not in CODE_TYPES or not col['counts']):
             raise TypeRefused(tr(f'“{column}”不能当代码列：代码列要是整数或文本，而且取值不超过 20 个', f'"{column}" cannot be a code column: a code column must be integer or text, with at most 20 values'))
-        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME, field=f'property:{column}')
-        if shown.casefold() in shown_names:
-            raise TypeRefused(tr(f'属性名称“{shown}”重复了', f'The property name "{shown}" is repeated'))
-        shown_names.add(shown.casefold())
+        field = f'property:{column}'
+        shown = _text(p.get('name') or column, tr('属性名称', 'The property name'), MAX_NAME, field=field)
+        shown_names.append((shown, unchanged(shown, field)))
         said = {'column': column, 'name': shown, 'type': kind, 'enum': enum, **(_use_key(use) if use else {})}   # the use is kept only when there is one
         properties.append(other_names.put(said, other_names.clean(p.get('other_names'), tr(f'属性“{shown}”', f'the property "{shown}"'), f'other_names:{column}')))
+    for i, (shown, kept) in enumerate(shown_names):   # a name that reads like another's is a repeat; one that is the old definition's own, as written, is not asked again (field by field)
+        if not kept and twin(shown, [n for j, (n, _) in enumerate(shown_names) if j != i]) is not None:
+            raise TypeRefused(tr(f'属性名称“{shown}”重复了', f'The property name "{shown}" is repeated'))
     other_names.check_properties(properties)
     content = other_names.put({'name': name, 'english_name': english, 'description': description, 'dataset': dataset['name'], 'key': list(key), 'properties': properties}, also)
     posted = payload.get('enums') or {}
+    if isinstance(posted, dict):
+        posted = {_stored_column(c, cols): entries for c, entries in posted.items()}
     if not isinstance(posted, dict):
         raise TypeRefused(tr('含义要写成 {列名: [{value, label}]}', 'Meanings must be written as {column: [{value, label}]}'))
     for column in posted:
@@ -366,16 +385,17 @@ def _kept_meanings(conn, english_name: str, column: str) -> list[dict]:
     return _content(row)['values'] if row and row['content_json'] else []
 
 
-def check_names_free(conn, content: dict) -> None:
-    """The English name is the type's id, so it is unique case-insensitively; the display name too; and other names clash with no name in their scope
-    (other_names.check_type)."""
+def check_names_free(conn, content: dict, old: dict | None = None) -> None:
+    """The English name is the type's id, so it is unique case-insensitively; the display name too, by its key and its skeleton (name_text), unless it is what the
+    old definition (`old`, an update) holds in that field; and other names clash with no name in their scope (other_names.check_type)."""
     mine = type_id(content['english_name'])
+    kept = old is not None and old.get('name') == content['name']
     for element_id, other in conn.execute("SELECT element_id, content_json FROM element_state WHERE element_id LIKE 'objtype:%'"):
         if element_id == mine:
             continue
         if element_id.casefold() == mine.casefold():
             raise TypeRefused(tr(f'英文名“{content["english_name"]}”和已有的“{element_id[len(TYPE_PREFIX):]}”只差大小写', f'The English name "{content["english_name"]}" differs from the existing "{element_id[len(TYPE_PREFIX):]}" only in case'), 409)
-        if json.loads(other)['name'].casefold() == content['name'].casefold():
+        if not kept and twin(content['name'], [json.loads(other)['name']]) is not None:   # the same name, case apart, in another spelling, or one that reads as it
             raise TypeRefused(tr(f'已经有叫“{content["name"]}”的对象类型', f'There is already an object type named "{content["name"]}"'), 409)
     other_names.check_type(conn, content)
 
@@ -540,7 +560,7 @@ def update_type(conn, payload: dict, who: str | None, user: dict | None = None) 
     kept = {} if payload.get('rules') is not None else {'rules': old.get('rules', [])}   # a request that says nothing of the rules keeps them; [] takes them away
     with keeping(old):   # a name or text it already holds is not refused again by a newer rule
         content, posted, warnings, key_check = check_definition(conn, keep_other_names({**payload, **kept, 'english_name': old['english_name']}, old), old['english_name'], user)   # and nothing of the other names, keeps those
-    check_names_free(conn, content)
+    check_names_free(conn, content, old)
     dataset = current_dataset(conn, content['dataset'])
     cols = dataset_columns(conn, dataset['id'])
     renamed, others = _type_words(old) != _type_words(content), others_changed(old, content)
