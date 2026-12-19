@@ -103,7 +103,56 @@ Two things in the data folder must be backed up together:
 | `workspace.sqlite` | All datasets, definitions, confirmation records, answers and logs, plus the accounts' password hashes and sign-in sessions |
 | `sources.key` | The key that seals the source passwords. Without it, the source passwords cannot be read and must be entered again |
 
-Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Stop the service before backing up, or use `sqlite3 workspace.sqlite ".backup /path/backup.sqlite"`. The file is in SQLite's write-ahead-log mode: while the service runs, recent commits can sit in `workspace.sqlite-wal` beside it, so a plain copy of `workspace.sqlite` alone, taken while it runs, can miss them; `.backup` reads both. Keep the data folder on a local disk: the log needs shared memory, which a network file system does not give.
+Only the system account that runs the service may read and write these two files (the service tightens their permissions when it starts). Keep backups somewhere only you can read too: copying `workspace.sqlite` hands over the password hashes. Use the backup command below; do not copy the files by hand. The file is in SQLite's write-ahead-log mode: while the service runs, recent commits can sit in `workspace.sqlite-wal` beside it, so a plain copy of `workspace.sqlite` alone, taken while it runs, can miss them; the backup command reads both as one snapshot. Keep the data folder on a local disk: the log needs shared memory, which a network file system does not give.
+
+**Backup, restore and verify (`ontopoc backup`, `ontopoc verify-backup`, `ontopoc restore`).** Run these as the user that runs the service, on the machine that holds the data, never as root (they refuse to run as root: a read-only open of a write-ahead-log file leaves `-wal` and `-shm` files beside it, and root would own them). There is no web page, HTTP route or MCP tool for them.
+
+```bash
+ontopoc backup --data-dir ~/.ontopoc/data --to /srv/backups/ontopoc --keep 14 --verify
+ontopoc verify-backup /srv/backups/ontopoc/ontopoc-backup-20260101T021700Z-ab12 [--key /safe/place/sources.key] [--json]
+ontopoc restore /srv/backups/ontopoc/ontopoc-backup-20260101T021700Z-ab12 --data-dir ~/.ontopoc/restored [--key /safe/place/sources.key]
+```
+
+- **What a backup is.** A folder `ontopoc-backup-<UTC time>-<4 hex>` under `--to`, made while the service runs (the service is not stopped and is not written to): `workspace.sqlite` (one consistent copy), `files/` (the run files and their folders, which the views need) and `MANIFEST.json` (the size and sha256 of each file, counts, no name or datum). Before the folder is given its name the copy is read back: hashes, integrity check and the audit log's hash chain. A failed backup leaves nothing behind. `jobs/`, `staged/`, `model_calls.jsonl`, `first-admin-code` and the leftovers of an upgrade (`workspace.sqlite.before-v<N>`) are not included; any other name in the data folder is skipped with a warning.
+- **The key is not in the backup.** `sources.key` is never copied into it. Copy that 32-byte file once to a different store, apart from the backups (a password manager or a secrets store; another folder on the same encrypted disk at least). A database copy together with the key opens every sealed secret; apart from the key, the sealed values reveal nothing. Without the key a restore works, and the data sources, the mail password, outside MCP servers and write-back targets need their passwords entered again (the restore report says how many). Pass `--key` to restore and to verify-backup to check that the stored key opens them.
+- **How sensitive the folder is.** The backup folder is as sensitive as the live workspace file: it holds the accounts' password hashes, the sign-in records and every dataset. Keep it owner-only (the command refuses a backup folder that is not owned by you or is writable by others), copy it off the host to storage that is encrypted or access-controlled, and do not leave it on the same disk only. The manifest's hashes find damage, not tampering: **anyone who can write to the backup folder can change the database and the manifest together, and so gets admin on restore.** Restrict who can write there.
+- **Keep N.** `--keep N` (N is 1 or more) keeps the N newest backups in all, counting the new one, and removes older folders after a good backup, never before. It removes only real folders of ours named like a backup and holding a manifest; a link, someone else's folder or anything else is left and named in a warning. Without `--keep` nothing is ever deleted.
+- **Restore.** Into an absent folder (made 0700) or an existing one of yours that holds no `workspace.sqlite`, no `sources.key` and no run files. There is no `--force`: to replace an install, move the old folder aside (that is also your rollback) and stop the service that used it. A backup made by an older OntoPoc is brought up to date, with its own `workspace.sqlite.before-v<N>` copy. Everyone is signed out (the sessions in the copy are deleted) and one `restore` line is added to the audit log. API tokens stay and are counted in the report; revoke them on the Users page if the backup may be stale or stolen. A backup is refused when its database holds a trigger, view, index or table this build does not make (it may have been changed by hand); the run views are dropped and rebuilt from the run files.
+- **Verify.** `ontopoc verify-backup` opens a copy of the backup in a private temporary folder under the backup root (so it needs about three times the backup's size free there) and checks the manifest, every hash, the database's schema, integrity, the audit chain and that it opens; it prints counts only, no name, row or path. Run it on the newest backup every week; that, and a restore rehearsed into a spare folder, is the proof the backups work. Its exit codes: 0 good, 1 a check failed, 2 usage, 3 the file is newer than this OntoPoc, 4 a link was named where a folder was expected (links are not followed).
+- **Same disk is not a backup.** The command warns when `--to` is on the same disk as the data. The recovery point is the interval between your runs; the recovery time is what `verify-backup` takes on your own file.
+
+*Schedule it with the system's own scheduler* (not the service: a backup must work when the service is down):
+
+```cron
+# cron, as the service user (crontab -e): daily at 02:17, keep 14, rehearse each one
+17 2 * * * ontopoc backup --data-dir ~/.ontopoc/data --to /srv/backups/ontopoc --keep 14 --verify
+```
+
+```ini
+# /etc/systemd/system/ontopoc-backup.service
+[Service]
+Type=oneshot
+User=ontopoc
+ExecStart=/usr/local/bin/ontopoc backup --data-dir /var/lib/ontopoc --to /srv/backups/ontopoc --keep 14 --verify
+
+# /etc/systemd/system/ontopoc-backup.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+A second timer (`OnCalendar=weekly`) can run a `.service` whose `ExecStart` is `ontopoc verify-backup <newest folder>`; `ls -d /srv/backups/ontopoc/ontopoc-backup-* | tail -1` finds it.
+
+*In Docker* the service runs as uid 10001, so the backup folder must be a volume that uid owns (the command refuses a root-owned one): `docker run --rm -v ontopoc-backups:/backups alpine chown 10001 /backups && chmod 700 /backups`, then add `ontopoc-backups:/backups` to the service's volumes and run
+
+```bash
+docker compose exec -T ontopoc ontopoc backup --data-dir /data --to /backups --keep 14 --verify
+docker cp ontopoc:/data/sources.key /safe/place/sources.key   # once, to another store
+```
+
+Copy the backup folder off the host afterwards (`docker cp`, or a sync of the volume) and keep the key apart from it.
 
 **Upgrading: the schema version and the backup.** `workspace.sqlite` carries a schema version (SQLite `PRAGMA user_version`; check it with `sqlite3 workspace.sqlite "PRAGMA user_version"`). A file made before versions existed reads 0 and is stamped 1 the first time this build opens it, silently, with one `schema_upgrade` line in the audit log (written by OntoPoc). When a later release changes the file's shape, the first start after the upgrade does it in one transaction after making a private copy of the file beside it, `workspace.sqlite.before-v<N>` (N is the version the file had), mode 0600 because it holds the same password hashes and sealed secrets as the file; `sources.key` is not copied. A copy already there is never overwritten: the new one is named `workspace.sqlite.before-v<N>.<UTC time>`. OntoPoc never deletes these copies; delete them yourself once you are sure of the upgrade, and to go back, stop the service and put the copy back as `workspace.sqlite`. The copy is made only when the data folder belongs to the service user and is writable by no one else (`chmod 700` it); otherwise the start stops and the message names the folder, and the file is left as it was. A step that fails is rolled back whole: the file keeps its old version and the message names the step.
 

@@ -74,6 +74,13 @@ class RequestRefused(Exception):
 OUTCOMES_BEFORE = "outcome IN ('waiting', 'refused')"   # the outcomes a table made before a batch's replay was kept (outcome replayed)
 
 
+LATE_COLUMNS = ('idempotency_key', 'request_hash')   # added as TEXT to a table made before them
+
+
+def widen_outcomes(sql: str) -> str:
+    return sql.replace(OUTCOMES_BEFORE, "outcome IN ('waiting', 'refused', 'replayed')", 1)
+
+
 def _tables(conn) -> None:
     """The log's table, made or brought up to date inside the caller's write."""
     found = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_request'").fetchone()
@@ -84,7 +91,7 @@ def _tables(conn) -> None:
     have = {r[1] for r in conn.execute('PRAGMA table_info(agent_request)')}
     if 'batch_id' not in have:   # the batch a request made (action_batches), on a line kept before batches too
         conn.execute('ALTER TABLE agent_request ADD COLUMN batch_id INTEGER')
-    for column in ('idempotency_key', 'request_hash'):   # the key of one attempt and the hash of what it asked, on a waiting line only
+    for column in LATE_COLUMNS:   # the key of one attempt and the hash of what it asked, on a waiting line only
         if column not in have:
             conn.execute(f'ALTER TABLE agent_request ADD COLUMN {column} TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS agent_request_idem ON agent_request(token_id, action_id, idempotency_key) WHERE idempotency_key IS NOT NULL')
@@ -95,7 +102,7 @@ def _allow_replayed(conn, sql: str) -> None:
     from ontology_poc_generator.workspace_store import _plain_rename
     columns = ', '.join(r[1] for r in conn.execute('PRAGMA table_info(agent_request)'))
     counter = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'agent_request'), 0), COALESCE((SELECT MAX(id) FROM agent_request), 0))").fetchone()[0]
-    rebuilt = sql.replace(OUTCOMES_BEFORE, "outcome IN ('waiting', 'refused', 'replayed')", 1)
+    rebuilt = widen_outcomes(sql)
     with _plain_rename(conn):
         conn.execute(re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?agent_request"?', 'CREATE TABLE agent_request_rebuilt', rebuilt, count=1))
         conn.execute(f'INSERT INTO agent_request_rebuilt({columns}) SELECT {columns} FROM agent_request')
