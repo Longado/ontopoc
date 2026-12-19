@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, ask_tasks, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, model_choice, model_ledger, model_limits, model_page, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_choice, model_export, model_ledger, model_limits, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -82,6 +82,7 @@ from ontology_poc_generator.dataset_readers import dataset_readers
 from ontology_poc_generator.upload_preview import moved_by_upload
 from ontology_poc_generator import dbt_import
 from ontology_poc_generator import downloads
+from ontology_poc_generator.access import TOKEN_REFUSED_GETS
 from ontology_poc_generator.workspace_datasets import XLSX_TYPE, OwnRefused, PreviewTooLarge, StageRefused, UploadRefused, dataset_csv, dataset_detail, dataset_xlsx, confirm_own, delete_dataset, download_headers, list_datasets, own_words, plain_name, prepare as prepare_upload, release as release_upload, heavy as heavy_upload, stage_file, discard_staged, upload as upload_datasets, xlsx_changes
 from ontology_poc_generator.workspace_tasks import list_tasks
 from ontology_poc_generator import notice_email
@@ -893,7 +894,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
     def keep_job(job_id, job):
         """The job as it stands, on disk, so a restarted service can still say how it ended. Called under jobs_lock."""
         jobs_dir.mkdir(parents=True, exist_ok=True)
-        kept = {'state': job['state'], 'events': job['events'], 'error': job['error'],
+        kept = {'state': job['state'], 'events': job['events'], 'error': job['error'], 'code': job.get('code'),
                 'saved_as': (job['result'] or {}).get('saved_as'), 'started_ns': job.get('started_ns')}
         partial = jobs_dir / f'{job_id}.json.part'
         partial.write_text(json.dumps(kept, ensure_ascii=False), encoding='utf-8')
@@ -2187,10 +2188,26 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         def model_route(self):
             """GET /api/workspace/model: the model page (model_page.snapshot), for an admin at the page. A token, even an admin's, is refused: the page is for
             a person. It reads the gateway's call log and writes nothing, not even an audit line."""
-            if self.user.get('token_id') is not None:
+            if self.user.get('token_id') is not None and MODEL in TOKEN_REFUSED_GETS:   # by name, not by role: an admin's token too
                 self.reply(403, {'error': tr('模型页只给管理员在页面上看。', 'The model page is for an admin signed in at the page.')})
                 return
             self.reply(200, model_page.snapshot(gateway))
+
+        def model_calls_route(self):
+            """GET /api/workspace/model/calls?from=&to=&format=csv|json: the record of model calls as a download (model_export), for an admin at the page. A token, even an
+            admin's, is refused by name. One read transaction, at most downloads.MAX_ROWS rows (413), one chained line for the export."""
+            if self.user.get('token_id') is not None and MODEL + '/calls' in TOKEN_REFUSED_GETS:   # by name, not by role: an admin's token too
+                self.reply(403, {'error': tr('模型调用记录只给管理员在页面上下载。', 'The record of model calls is downloaded by an admin signed in at the page.')})
+                return
+            conn = open_workspace(output_dir / 'workspace.sqlite')
+            try:
+                data, filename, content_type = model_export.export(conn, self.user, parse_qs(urlsplit(self.path).query))
+            except downloads.DownloadRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            finally:
+                conn.close()
+            self.reply_file(data, content_type, filename)
 
         def model_choose_route(self):
             """POST /api/workspace/model/choose {place, model}: an admin at the page picks the active model of a place (model_choice). The gate lets in an admin
@@ -3172,6 +3189,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if urlsplit(self.path).path == MODEL:
                 self.model_route()
+                return
+            if urlsplit(self.path).path == MODEL + '/calls':
+                self.model_calls_route()
                 return
             if urlsplit(self.path).path in (CHANGE_WALK, CHANGE_WALK + '/history'):
                 self.change_walk_route('GET')

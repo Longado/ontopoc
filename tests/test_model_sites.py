@@ -289,7 +289,7 @@ class OlderScreen(Refusals):
         self.assertEqual(kept.get('code'), code)   # the file a restarted service reads the job from
         from ontology_poc_generator import ontology_server
         import threading
-        again = ontology_server.make_server(port=0, gateway=self.model, output_dir=self.out)   # a service started afresh over the same folder
+        again = ontology_server.make_server(port=0, gateway=self.model, output_dir=self.out, no_auth=True)   # a service started afresh over the same folder
         thread = threading.Thread(target=lambda: again.serve_forever(poll_interval=0.01), daemon=True)
         thread.start()
         try:

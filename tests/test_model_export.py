@@ -112,9 +112,9 @@ class Export(SigningTestCase):
             with mock.patch.object(downloads, 'MAX_ROWS', 3):
                 status, data, _ = fetch(admin, CALLS)
                 self.assertEqual(status, 413, data)
+                with closing(sqlite3.connect(out / 'workspace.sqlite')) as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE change = 'model_calls_exported'").fetchone()[0], 0)   # nothing was handed over
                 self.assertEqual(fetch(admin, CALLS + '?' + urlencode({'from': day(1)}))[0], 200)   # a range that holds fewer rows is fine
-            with closing(sqlite3.connect(out / 'workspace.sqlite')) as conn:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM log WHERE change = 'model_calls_exported'").fetchone()[0], 0)   # nothing was handed over
 
     def test_each_export_writes_one_chained_line_with_who_the_range_and_the_rows(self):
         with self.service() as (base, out):
