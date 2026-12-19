@@ -5,11 +5,8 @@ from __future__ import annotations
 
 from ontology_poc_generator.accounts import transaction
 from ontology_poc_generator.lang import tr
-from ontology_poc_generator.model_ledger import CAP_SETTING, DEFAULT_SHARE, OFF_SETTING, SHARE_SETTING, _share, _whole
+from ontology_poc_generator.model_ledger import CAP_SETTING, DEFAULT_SHARE, MAX_CAP, OFF_SETTING, SHARE_SETTING, _share, _whole
 from ontology_poc_generator.workspace_store import log_line
-
-MAX_CAP = 10 ** 12   # a cap past this is not one
-
 
 class LimitsRefused(ValueError):
     def __init__(self, message: str, status: int = 400):
@@ -24,7 +21,8 @@ def _whole_number(value) -> bool:
 def current(conn) -> dict:
     """{'cap_tokens': int|None, 'off': bool, 'share_pct': int}, as the file says."""
     found = dict(conn.execute('SELECT key, value FROM setting WHERE key IN (?, ?, ?)', (CAP_SETTING, OFF_SETTING, SHARE_SETTING)).fetchall())
-    return {'cap_tokens': _whole(found.get(CAP_SETTING)), 'off': found.get(OFF_SETTING) == '1', 'share_pct': _share(found.get(SHARE_SETTING))}
+    return {'cap_tokens': _whole(found.get(CAP_SETTING)), 'off': found.get(OFF_SETTING) == '1', 'share_pct': _share(found.get(SHARE_SETTING)) or DEFAULT_SHARE,
+            'unreadable': [k for k, s in (('cap_tokens', CAP_SETTING), ('share_pct', SHARE_SETTING)) if s in found and (_whole(found[s]) if k == 'cap_tokens' else _share(found[s])) is None]}
 
 
 def check(payload) -> dict:
@@ -51,12 +49,12 @@ def change(conn, user: dict, payload) -> dict:
     with transaction(conn):
         before = current(conn)
         for name, key in keys.items():
-            if before[name] == wanted[name]:
+            if before[name] == wanted[name] and name not in before['unreadable']:   # a stored value that is not valid is written over even when the new one is the default
                 continue
             value = wanted[name]
             if (name == 'cap_tokens' and value is None) or (name == 'off' and value is False):
                 conn.execute('DELETE FROM setting WHERE key = ?', (key,))
             else:
                 conn.execute('INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)', (key, '1' if value is True else str(value)))
-            log_line(conn, user['username'], f'setting:{key}', 'setting_changed', {name: before[name]}, {name: value}, user.get('id'))
+            log_line(conn, user['username'], f'setting:{key}', 'setting_changed', {name: before[name] if name not in before['unreadable'] else 'unreadable'}, {name: value}, user.get('id'))
     return wanted

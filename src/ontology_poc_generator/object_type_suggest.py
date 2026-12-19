@@ -11,7 +11,7 @@ from ontology_poc_generator import model_ledger
 from ontology_poc_generator.assistant_checks import type_assumptions, type_self_check
 from ontology_poc_generator.draft_receipts import issue, type_fingerprint
 from ontology_poc_generator.lang import english, tr
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.object_types import (
     CODE_TYPES, TypeRefused, _readable_dataset, dataset_columns, check_definition, element_row, check_names_free, write_elements, type_id)
 from ontology_poc_generator.workspace_store import current_dataset, log_line
@@ -72,6 +72,8 @@ def suggest_types(conn, gateway, names, purpose, who: str | None, now: str, user
         task['error'] = judgement.said()
     elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('object_types'), list):
         task['error'] = tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')
+    if judgement.failure == 'blocked':   # nothing was asked: no task line, a 503 in the block's own words
+        raise blocked_refusal(TypeRefused(judgement.message, judgement.status or 503), judgement)
     if task['error']:
         _task_line(conn, who, task)
         raise TypeRefused(task['error'], 502)

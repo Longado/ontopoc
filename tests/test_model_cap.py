@@ -238,7 +238,7 @@ class Figures(CapCase):
             self.assertRegex(said['admin', code], r'9000')
             self.assertRegex(said['admin', code], r'10000')
             for label in ('builder', 'viewer', 'token'):
-                self.assertNotRegex(said[label, code], r'\d')
+                self.assertNotRegex(said[label, code], r'\d{2}|%')   # (the 1st of the month is a date, not a figure)
                 self.assertEqual(said[label, code], said['builder', code])
         self.assertIn('limit set for the whole organisation', said['builder', 'en'])
         self.assertIn('本月模型用量已达上限', said['builder', 'zh'])
@@ -253,7 +253,7 @@ class Figures(CapCase):
         actor.set_actor(ADMIN)
         self.assertIn('20%', self.ask(logged, max_tokens=15_000).message)
         actor.set_actor(PERSON)
-        self.assertNotRegex(self.ask(logged, max_tokens=15_000).message, r'\d')
+        self.assertNotRegex(self.ask(logged, max_tokens=15_000).message, r'\d{2}|%')
 
 
 class BadSetting(CapCase):

@@ -1025,7 +1025,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
         stopped = [e for a in result['ontology']['attempts'] for e in a['errors'] if e['code'] == 'model_blocked']
         outage = [e['message'] for a in result['ontology']['attempts'] for e in a['errors'] if e['code'] == 'model_request_failed']
         if result['ontology']['status'] != 'auto_built_verified' and stopped:   # the model was switched off or its month's limit was reached: a 503 in the block's own words
-            return 503, {'error': stopped[-1]['message']}
+            return 503, {'error': stopped[-1]['message'], **({'code': stopped[-1]['blocked']} if stopped[-1].get('blocked') else {})}
         if result['ontology']['status'] != 'auto_built_verified' and outage:
             return 502, {'error': model_failure_text(outage[-1])}
         now = datetime.now(timezone.utc)
@@ -2069,7 +2069,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except (rule_items.RuleItemRefused, rule_drafter.DraftRefused) as exc:
-                self.reply(exc.status, {'error': str(exc)})
+                self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if getattr(exc, 'code', None) else {})})
                 return
             except (ValueError, UnicodeError) as exc:
                 self.reply(400, {'error': str(exc)})
@@ -2398,7 +2398,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 finally:
                     conn.close()
             except (case_drafter.DraftRefused, case_check.CaseCheckRefused, case_template.TemplateRefused) as exc:
-                self.reply(exc.status, {'error': str(exc), **({'next': exc.next} if getattr(exc, 'next', None) else {})})   # next: where what is missing is made
+                self.reply(exc.status, {'error': str(exc), **({'next': exc.next} if getattr(exc, 'next', None) else {}), **({'code': exc.code} if getattr(exc, 'code', None) else {})})   # next: where what is missing is made
                 return
             except rights.RightsRefused as exc:   # a drafted set that backs a type this person may not edit (rights.may_write_dataset)
                 self.reply(exc.status, {'error': str(exc), **({'code': exc.code} if exc.code else {})})
@@ -3902,6 +3902,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             bundle = with_rules(result, json.loads(bundle_path.read_text(encoding='utf-8')))
             found = propose_name_variants(result['ontology'], bundle, gateway)
+            if found.get('blocked'):   # switched off or at the cap: nothing is saved, and the run keeps what it had
+                self.reply(503, {'error': found['error'], 'code': found['blocked']})
+                return
             if found['error'] and found['error'].startswith('模型请求失败'):
                 self.reply(502, {'error': found['error']})
                 return
@@ -4404,7 +4407,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             open_columns = [p for p in profiles if any(v['value'] not in {e['value'] for e in (enums.get(p['field']) or {}).get('values', [])} for v in p['values'])]
             drafted = draft_meanings(open_columns, gateway, result.get('purpose') or '')
             if drafted['error']:
-                self.reply(502, {'error': drafted['error']})
+                self.reply(503 if drafted.get('blocked') else 502, {'error': drafted['error'], **({'code': drafted['blocked']} if drafted.get('blocked') else {})})
                 return
             path = output_dir / 'code_meanings' / f'{memory_key(result)}.json'
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -4432,7 +4435,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             handover = result['evaluation'].get('handover') or handover_form(result['ontology'], bundle)
             drafted = draft_descriptions(result['ontology'], bundle, handover, gateway, result.get('purpose') or '')
             if drafted['error']:
-                self.reply(502, {'error': drafted['error']})
+                self.reply(503 if drafted.get('blocked') else 502, {'error': drafted['error'], **({'code': drafted['blocked']} if drafted.get('blocked') else {})})
                 return
 
             def keep_person(was, new):
@@ -4738,6 +4741,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             answerer = make_answerer(result, bundle, reviewed, derived_of(memory_key(result)), cells)
             answered = ask_questions(reviewed, bundle, gateway, question.strip() if question else None, derived=derived_of(memory_key(result)), card=cells,
                                      answerer=answerer, definitions=answerer.definitions)
+            if answered.get('blocked'):   # switched off or at the cap: nothing is saved, and the run keeps the answers it had
+                self.reply(503, {'error': answered['error'], 'code': answered['blocked']})
+                return
             if answered['error'] and answered['error'].startswith('模型请求失败'):
                 self.reply(502, {'error': answered['error']})
                 return

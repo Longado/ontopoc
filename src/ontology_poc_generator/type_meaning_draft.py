@@ -70,7 +70,7 @@ def draft_type_meanings(conn, gateway, english_name, user: dict | None, hint=Non
     if to_ask:   # every column confirmed: nothing to ask
         drafted = draft_meanings(to_ask, gateway, purpose, timeout_seconds=MODEL_SECONDS)
         if drafted['error']:
-            raise TypeRefused(drafted['error'], 502)
+            raise TypeRefused(drafted['error'], 503 if drafted.get('blocked') else 502)
     out = []
     for column in wanted:
         if column not in profiles or column in unsent:

@@ -147,7 +147,7 @@ class Modules(Refusals):
         def check(code):
             for build in (build_document_ontology, build_org_ontology):
                 out = build(bundle, self.gateway)
-                found = [e for e in out.get('errors') or [] if e['code'] == 'model_blocked']
+                found = [e for a in out['attempts'] for e in a['errors'] if e['code'] == 'model_blocked']
                 self.assertTrue(found, (build.__name__, out))
                 self.assertEqual(found[0].get('blocked'), code)
         self.each(check)

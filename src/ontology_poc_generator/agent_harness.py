@@ -128,6 +128,7 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
                  'ledger': {'ticket': ticket, 'sent': None, 'kinds': [], 'error_code': ticket.refusal.code}})
         return judgement
     _ASKED.n = calls_here() + 1
+    raised = None
     heavy_work.before_model()   # a slot a read of this request took is not held while the model answers
     _ASKED.agent = agent   # the gateway uses the model an admin chose for this place (model_choice)
     try:
@@ -138,6 +139,9 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     except RecognitionError as exc:
         judgement = Judgement(None, None, 'request', str(exc), finish_reason=getattr(exc, 'finish_reason', None), usage=getattr(exc, 'usage', None),
                               settings=_settings(getattr(exc, 'sent', None), asked))
+    except BaseException as exc:   # a gateway that raises something else (a timeout, a broken connection): its hold is settled at nothing, as a request that failed, and the error goes on as before
+        raised = exc
+        judgement = Judgement(None, None, 'request', 'timed out' if isinstance(exc, TimeoutError) else type(exc).__name__, settings=_settings(None, asked))   # a name, never the error's own words
     else:
         said = {'finish_reason': getattr(completion, 'finish_reason', None), 'usage': getattr(completion, 'usage', None),
                 'settings': _settings(getattr(completion, 'sent', None), asked)}
@@ -159,7 +163,15 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
         if ticket is not None:   # the record of the call: its code, never the provider's words, and the columns the built request holds
             sent_json, kinds = model_ledger.canonical((sent or model_ledger.NONE).plus('images') if images else sent, model_ledger.names_in(request), model_ledger.kinds_in(request))   # figures go as images, beside the request
             record['ledger'] = {'ticket': ticket, 'sent': sent_json, 'kinds': kinds, 'error_code': model_ledger.error_code(judgement.failure, judgement.message)}
-        log(record)
+        if raised is None:
+            log(record)
+        else:
+            try:
+                log(record)
+            except Exception:   # the error that is going on is the one to show
+                pass
+    if raised is not None:
+        raise raised
     return judgement   # the log line never holds the body itself
 
 

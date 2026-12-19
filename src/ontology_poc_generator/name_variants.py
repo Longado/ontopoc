@@ -80,7 +80,7 @@ def propose_name_variants(ontology: dict, bundle: dict, gateway) -> dict:
     judgement = ask_model(gateway, 'variant_matcher', VARIANT_PROMPT_VERSION, VARIANT_SYSTEM_PROMPT, request, sent=model_ledger.Sent(kinds=('categories',)))   # the names of objects, with counts
     out['model'] = judgement.model
     if judgement.failure in ('request', 'blocked'):
-        return {**out, 'error': judgement.said()}
+        return {**out, 'error': judgement.said(), **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}
     if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict):
         return {**out, 'error': '模型返回的不是 JSON'}
     proposals = judgement.reply.get('groups')

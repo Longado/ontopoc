@@ -30,7 +30,7 @@ from contextlib import nullcontext
 
 from ontology_poc_generator import model_ledger
 from ontology_poc_generator import change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, blocked_refusal, reads_images, text_depth
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
@@ -532,6 +532,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     dataset = current_dataset(conn, _content(vocab_row)['dataset'])
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
     calls, replies, failed, model, settings, limits = Calls(), [], [], None, None, limits_for(gateway)
+    blocked_by = None   # the first call that was blocked (off, cap): when no batch comes back, it is why
     figures = document_answers.figures_of(conn, doc['element_id'], data=True)   # read with the document, which this person may read
     images, seen, sent = reads_images(gateway, AGENT), [], []
     for n, batch in enumerate(batches):
@@ -564,6 +565,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             replies.append((batch, [], judgement.model, True, judgement.settings))
         elif judgement.failure in ('request', 'blocked'):
+            blocked_by = judgement if judgement.failure == 'blocked' else blocked_by
             failed.append({'clauses': [c['label'] for c in batch], 'reason': judgement.said(), 'stop': judgement.stops})
         elif cut is not None:
             replies.append((batch, cut, judgement.model, True, judgement.settings))
@@ -572,6 +574,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         else:
             replies.append((batch, reply['items'], judgement.model, False, judgement.settings))
     if not replies:
+        if blocked_by is not None:   # every batch was blocked (the switch is off, or the month's cap is reached): a 503 in the block's own words
+            raise blocked_refusal(DraftRefused(failed[0]['reason'], blocked_by.status or 503), blocked_by)
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
     if wordless:
         failed.append({'clauses': wordless, 'reason': _figure_only_reason(wordless)})

@@ -62,7 +62,7 @@ def draft_descriptions(ontology: dict, bundle: dict, handover: dict, gateway, pu
                           sent=model_ledger.Sent.of((None, [x['path'] for f in forms.values() for x in f['fields']]), kinds=('names', 'examples')))
     out['model'] = judgement.model
     if judgement.failure in ('request', 'blocked'):
-        return {**out, 'error': judgement.said()}
+        return {**out, 'error': judgement.said(), **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}
     if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict) or not isinstance(judgement.reply.get('types'), list):
         return {**out, 'error': tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')}
     for t in judgement.reply['types']:

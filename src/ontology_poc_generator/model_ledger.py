@@ -35,6 +35,7 @@ from ontology_poc_generator import actor, log_chain
 from ontology_poc_generator.lang import tr
 
 OFF_SETTING, CAP_SETTING, SHARE_SETTING = 'model_off', 'model_cap_tokens', 'model_share_pct'   # rows of `setting`: read from the file on every call
+MAX_CAP = 10 ** 12   # a cap past this is not one
 DEFAULT_SHARE = 20   # percent of the month's cap one actor may use, until an admin says otherwise
 HOLD_MINUTES = 15   # a hold older than this belongs to a call that never came back, and is swept
 FLOOD_SECONDS = 60   # one row a minute for the blocked calls of one actor
@@ -280,6 +281,7 @@ class Who:
     user_id: int | None
     token_id: int | None
     label: str | None
+    admin: bool = False   # may be told the month's figures (a cap refusal says them to an admin only)
 
 
 def who_is(sign_in: bool) -> Who | None:
@@ -291,11 +293,11 @@ def who_is(sign_in: bool) -> Who | None:
     if kind in ('schedule', 'run'):
         if user is None and sign_in:
             return None
-        return Who(kind, (user or {}).get('id'), None, clean_name((user or {}).get('display_name') or 'local') or None)
+        return Who(kind, (user or {}).get('id'), None, clean_name((user or {}).get('display_name') or 'local') or None, (user or {}).get('role') == 'admin')
     if user is None:
-        return None if sign_in else Who('local', None, None, 'local')
+        return None if sign_in else Who('local', None, None, 'local', True)
     token = user.get('token_id')
-    return Who('token' if token is not None else 'person', user.get('id'), token, clean_name(user.get('display_name') or user.get('username') or '') or None)
+    return Who('token' if token is not None else 'person', user.get('id'), token, clean_name(user.get('display_name') or user.get('username') or '') or None, user.get('role') == 'admin')
 
 
 # --- one call ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -373,6 +375,11 @@ class Ledger:
             self._flood[key] = minute
         return Refusal(message, 503, code, outcome)
 
+    def _unreadable(self, who: Who) -> Refusal:
+        """A cap or a share that is stored but is not a valid value: the call is blocked (an unreadable limit is never no limit), in words that name no figure."""
+        return self._blocked(who, tr('管理员设置的模型上限或份额不是有效的值，所以这次没有调用模型；请管理员在“模型”页改正。',
+                                     'The model limit or share an admin set is not a valid value, so nothing was sent to the model. An admin should fix it on the Model page.'), 'model_cap', 'blocked_cap')
+
     def reserve(self, estimate: int) -> Ticket:
         """Before a call: who asks, which job, and whether the call may be made, decided in one write transaction (BEGIN IMMEDIATE) that also sweeps old holds. Refused: nobody
         is known to be asking, the record cannot be written, an admin turned the model off (read from the file each time, and it beats the cap), the month's tokens
@@ -387,28 +394,36 @@ class Ledger:
             with contextlib.closing(self._connect()) as conn:
                 with log_chain.atomic(conn):   # the write lock now: the reading and the hold are one step, so eight threads cannot all pass the same room
                     settings = dict(conn.execute('SELECT key, value FROM setting WHERE key IN (?, ?, ?)', (OFF_SETTING, CAP_SETTING, SHARE_SETTING)).fetchall())
-                    cap = _whole(settings.get(CAP_SETTING))
                     if settings.get(OFF_SETTING) == '1':
                         return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr('管理员已关闭模型功能，这个操作没有调用模型。', 'An admin has turned model use off, so nothing was sent to the model.'), 'model_off', 'blocked_off'))
+                    cap, share = _whole(settings.get(CAP_SETTING)), _share(settings.get(SHARE_SETTING))
+                    if CAP_SETTING in settings and cap is None:   # a stored cap that is not a positive whole number is never read as no cap
+                        return Ticket(who, job_kind, job_id, estimate, self._unreadable(who))
                     if cap is None:
                         conn.execute('SELECT 1 FROM model_call LIMIT 0')   # the tables are there
                         return Ticket(who, job_kind, job_id, estimate)
+                    if SHARE_SETTING in settings and share is None:
+                        return Ticket(who, job_kind, job_id, estimate, self._unreadable(who))
+                    share = share if share is not None else DEFAULT_SHARE
                     conn.execute('DELETE FROM model_hold WHERE at < ?', (_stamp(now - timedelta(minutes=HOLD_MINUTES)),))
                     settled = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ?', (month,)).fetchone()[0]
                     held = conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ?', (month,)).fetchone()[0]
                     used = settled + held
                     if used + estimate > cap:
-                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(
+                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, (tr(
                             f'本月模型用量已达上限（{used} / {cap} 个词元），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整。',
-                            f'This month\'s model use has reached the limit set for the whole organisation ({used} of {cap} tokens). It resets on the 1st (UTC); an admin can change it on the Model page.'), 'model_cap', 'blocked_cap'))
-                    share = _share(settings.get(SHARE_SETTING))
+                            f'This month\'s model use has reached the limit set for the whole organisation ({used} of {cap} tokens). It resets on the 1st (UTC); an admin can change it on the Model page.') if who.admin else tr(
+                            '本月模型用量已达上限，到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整。',
+                            'This month\'s model use has reached the limit set for the whole organisation. It resets on the 1st (UTC); an admin can change it on the Model page.')), 'model_cap', 'blocked_cap'))
                     if who.user_id is not None and share < 100:   # one actor's part: a token counts as the person behind it, a schedule as its maker
                         mine = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0] + \
                             conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0]
                         if mine + estimate > cap * share // 100:
-                            return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(
+                            return Ticket(who, job_kind, job_id, estimate, self._blocked(who, (tr(
                                 f'你本月已用到全组织模型用量里属于一个人的份额（上限的 {share}%），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整份额。',
-                                f'You have used your share of this month\'s model limit ({share}% of what the whole organisation may use). It resets on the 1st (UTC); an admin can change the share on the Model page.'), 'model_cap', 'blocked_cap'))
+                                f'You have used your share of this month\'s model limit ({share}% of what the whole organisation may use). It resets on the 1st (UTC); an admin can change the share on the Model page.') if who.admin else tr(
+                                '你本月已用到全组织模型用量里属于一个人的份额，到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整份额。',
+                                'You have used your share of this month\'s model limit. It resets on the 1st (UTC); an admin can change the share on the Model page.')), 'model_cap', 'blocked_cap'))
                     hold = conn.execute('INSERT INTO model_hold(month, tokens, at, user_id) VALUES (?, ?, ?, ?)', (month, estimate, _stamp(now), who.user_id)).lastrowid
                     return Ticket(who, job_kind, job_id, estimate, None, hold)
         except Exception as exc:   # a missing folder, a read-only file, a newer schema, a lock held too long: nothing can be recorded, so nothing is sent
@@ -470,17 +485,19 @@ class Ledger:
 
 
 def _whole(text) -> int | None:
-    """A setting's text as a positive whole number, or None (unset, or not one: no cap)."""
-    try:
-        found = int(text)
-    except (TypeError, ValueError):
+    """A setting's text as a positive whole number (digits only, at most MAX_CAP), or None when it is not one."""
+    if not isinstance(text, str) or not (text.isascii() and text.isdigit()) or len(text) > 13:
         return None
-    return found if found > 0 else None
+    found = int(text)
+    return found if 0 < found <= MAX_CAP else None
 
 
-def _share(text) -> int:
+def _share(text) -> int | None:
+    """A stored share, 1 to 100; the default when none is stored; None when what is stored is not one."""
+    if text is None:
+        return DEFAULT_SHARE
     found = _whole(text)
-    return found if found is not None and found <= 100 else DEFAULT_SHARE
+    return found if found is not None and found <= 100 else None
 
 
 def _busy() -> float:

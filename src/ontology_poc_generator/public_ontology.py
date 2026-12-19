@@ -832,7 +832,7 @@ def auto_build_ontology(bundle: dict, gateway, profile: Profile | None = None, p
         model = judgement.model or model
         candidate = judgement.reply
         if judgement.failure in ('request', 'blocked'):
-            result = {'errors': [_error('model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', judgement.message)], 'metrics': None}
+            result = {'errors': [{**_error('model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', judgement.message), **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}], 'metrics': None}
         elif judgement.failure == 'not_json':
             result = {'errors': [_error('invalid_response', 'model response is not JSON')], 'metrics': None}
         else:

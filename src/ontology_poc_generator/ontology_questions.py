@@ -1075,7 +1075,7 @@ def ask_questions(ontology: dict, bundle: dict, gateway, question: str | None = 
     judgement = ask_model(gateway, 'question_writer', version, system, request, sent=model_ledger.from_catalog(request['ontology'], None, ('names', 'categories', 'examples')))
     out['model'] = judgement.model
     if judgement.failure in ('request', 'blocked'):
-        return {**out, 'error': judgement.said(), 'request_failed': True}   # nothing came back: told apart from a reply that could not be read
+        return {**out, 'error': judgement.said(), 'request_failed': True, **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}   # nothing came back: told apart from a reply that could not be read
     if judgement.failure == 'not_json':
         return {**out, 'error': tr('模型返回的不是 JSON', 'The model did not return JSON')}
     reply = judgement.reply

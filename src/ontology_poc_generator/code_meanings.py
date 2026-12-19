@@ -157,7 +157,7 @@ def draft_meanings(profiles: list[dict], gateway, purpose: str, timeout_seconds:
                           sent=model_ledger.Sent.of((None, [p['column'] for p in profiles]), kinds=('names', 'categories')))
     out['model'] = judgement.model
     if judgement.failure in ('request', 'blocked'):
-        return {**out, 'error': judgement.said()}
+        return {**out, 'error': judgement.said(), **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}
     if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict) or not isinstance(judgement.reply.get('columns'), list):
         return {**out, 'error': tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')}
     return {**out, **clean_draft(profiles, judgement.reply)}
