@@ -110,7 +110,6 @@ export default {
   "tool.set_rules": "Adopt or drop rules",
   "tool.draft_form": "Have the model draft an object's display name and description; calls the model",
   "tool.save_form": "Save an object form",
-  "tool.export_forms": "Export CSV from the object forms",
   "tool.export_mermaid": "Export an org chart (Mermaid)",
   "tool.export_ttl": "Export Turtle in the W3C standard",
   "tool.data_layout": "Every uploaded table: rows, column types, empties",

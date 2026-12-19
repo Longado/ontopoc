@@ -402,9 +402,7 @@ class Gate:
         if user is not None and user.get('provider') == 'demo' and path in ('/api/auth/password', '/api/auth/tokens', '/api/auth/tokens/revoke'):
             raise accounts.AccountError(tr('演示里不能做这个', 'Not in the demo'), 403)
         if path == '/api/auth/login':
-            found = accounts.authenticate(conn, self.limiter, payload.get('username'), payload.get('password'), self.client(h))   # not in a transaction: a failure's log line must stay
-            accounts.end_session(conn, h.session_token)   # signing in again ends the session this browser already had
-            token = accounts.start_session(conn, found['id'])
+            found, token = accounts.sign_in(conn, self.limiter, payload.get('username'), payload.get('password'), self.client(h), ending=h.session_token)   # not in a transaction: a failure's log line must stay; the session is made in the sign-in's own write, and the browser's earlier one ends with it
             h.reply(200, {'user': found, **me}, self._cookie(token, int(accounts.ABSOLUTE.total_seconds())))
         elif path == '/api/auth/me':
             h.reply(200, {'user': user, **me, 'feedback_url': feedback_url(), 'limited': limited_anywhere(conn, user)})   # limited: a page leaves out what is worked out over every row

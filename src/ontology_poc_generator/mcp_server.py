@@ -41,7 +41,7 @@ INSTRUCTIONS = """本机 OntoPoc：上传业务表或文档建本体，让人判
 花钱的工具
 - build_ontology、ask_question、draft_form、find_name_variants 会调模型，慢且花钱；其余工具都是本机代码在算，不花钱。
 - build_ontology 要等模型跑完，常常半分钟到几分钟，先跟人说一声。
-- 导出（export_forms、export_ttl、export_mermaid）写成文件，只返回路径。
+- 导出（export_ttl、export_mermaid）写成文件，只返回路径。
 每种答案怎么办
 - answered：先看 evidence.filters。有 not_in_question 的条件，是模型自己加的、题目里没提：
   告诉人模型加了什么、筛掉多少（before、after 是筛前筛后的个数）；人要去掉就用 drop_filter 去掉重算（不调模型）；
@@ -374,10 +374,6 @@ def save_form(s, a):
     return s.request('/api/ontology/form', {'saved_as': _text(a.get('saved_as'), 'saved_as'), 'form': a.get('form')})['evaluation']['form']
 
 
-def export_forms(s, a):
-    return _export(s, a, 'forms')
-
-
 def export_mermaid(s, a):
     years = a.get('years')
     return _export(s, a, 'mermaid', f"&years={quote(_text(years, 'years'))}" if years is not None else '')
@@ -656,7 +652,7 @@ def action_request_status(s, a):
 WRONG = {'include_wrong': {'type': 'boolean', 'description': '连人判错的也给（默认不给）'}}
 RUN = {'saved_as': {'type': 'string', 'description': '运行的保存名，来自 list_runs 或 build_ontology'}}
 TYPE = {'type': {'type': 'string', 'description': '对象的 key，来自 list_objects'}}
-OUT_DIR = {'out_dir': {'type': 'string', 'description': '导出文件写到哪个文件夹，必须是绝对路径；不写就是 ~/Downloads/OntoPoc/<运行保存名去掉 .json>/<forms|ttl|mermaid>/'}}
+OUT_DIR = {'out_dir': {'type': 'string', 'description': '导出文件写到哪个文件夹，必须是绝对路径；不写就是 ~/Downloads/OntoPoc/<运行保存名去掉 .json>/<ttl|mermaid>/'}}
 EXPORTED = ('文件写到本机的一个文件夹（out_dir，默认在下载文件夹里），同名覆盖，只返回文件的路径和字节数 {dir, files: [{name, path, bytes}], total_bytes, removed}，不返回文件内容。'
             f'文件夹里会留一份清单 {EXPORT_MANIFEST}，记着这一类导出这次写了哪些文件；再导出到同一个文件夹时，上次清单里有、这次没有的文件会被删掉（removed 是删掉的文件名），'
             '清单以外的文件不碰。文件名必须是单纯的文件名，否则整次导出报错、一个文件也不写。')
@@ -717,8 +713,6 @@ TOOLS = [
     _tool(save_form, '保存对象表单。form 形如 {"types": {"<对象key>": {"label": "中文名", "description": "描述", "display_field": "字段", '
           '"drafted": false, "fields": {"<字段>": {"label": "…", "description": "…", "drafted": false}}}}}；drafted=false 表示人写的。',
           {**RUN, 'form': {'type': 'object', 'description': '整份对象表单，形状见上面；人写过的内容要原样带上'}}, ('saved_as', 'form')),
-    _tool(export_forms, '按对象表单导出：每个对象一张 CSV（主键、展示、中文名称、英文名称、描述、类型、长度、属性类型）和一份说明。导入契约还没实测，说明里写着导入前要测。' + EXPORTED,
-          {**RUN, **OUT_DIR}, ('saved_as',)),
     _tool(export_mermaid, '组织架构模式的运行导出组织图（Mermaid）：组织隶属.mmd（隶属、汇报、担任）和协作交接.mmd（协作、交接及交接内容）。'
           'years 写 2016-2022 只画这段时间的关系，没写时间的关系每段都画；判错的不画。' + EXPORTED,
           {**RUN, 'years': {'type': 'string', 'pattern': '^[0-9]{4}-[0-9]{4}$', 'description': '只画这段年份的关系，如 2016-2022；不写就每段都画'}, **OUT_DIR}, ('saved_as',)),
@@ -886,7 +880,7 @@ ANNOTATIONS = {
     'object_fields': ("An object's fields", _READS), 'object_rows': ("An object's rows", _READS), 'list_relations': ("List a run's relations", _READS),
     'suggest_relations': ('Relations seen in the data', _READS), 'find_instances': ('Find an object in the data', _READS),
     'instance_neighbourhood': ("An object's neighbourhood", _READS), 'list_rules': ('List data rules', _READS), 'set_rules': ('Adopt or decline data rules', _REPLACES),
-    'draft_form': ('Draft the object form', _REDRAFTS), 'save_form': ('Save the object form', _REPLACES), 'export_forms': ('Export object forms (CSV)', _REPLACES),
+    'draft_form': ('Draft the object form', _REDRAFTS), 'save_form': ('Save the object form', _REPLACES),
     'export_mermaid': ('Export organisation charts (Mermaid)', _REPLACES), 'export_ttl': ('Export Turtle (OWL, data, SHACL)', _REPLACES),
     'data_layout': ('Table layout of a run', _READS), 'data_check': ('Data check of a run', _READS),
     'ask_question': ("Ask about a run's data", _ADDS), 'list_questions': ("A run's questions and answers", _READS),

@@ -12,7 +12,7 @@ from ontology_poc_generator.mcp_server import LocalService, ToolError, handle
 from tests.test_ontology_server import CSV, OntologyServerTests
 
 FILES = {'order.csv': 'ROW-ONE-MARKER,100\n', '说明.txt': '中文说明-MARKER\n'}
-TOOLS = (('export_forms', 'forms'), ('export_ttl', 'ttl'), ('export_mermaid', 'mermaid'))
+TOOLS = (('export_ttl', 'ttl'), ('export_mermaid', 'mermaid'))
 
 
 class Service(LocalService):
@@ -46,8 +46,8 @@ class WrittenToDiskTests(unittest.TestCase):
             (target / 'order.csv').write_text('OLD', encoding='utf-8')
             (target / 'kept.txt').write_text('KEPT', encoding='utf-8')
             fresh = Path(tmp) / 'c' / 'd'
-            mcp_server.export_forms(Service(), {'saved_as': 'exam.json', 'out_dir': str(target)})
-            mcp_server.export_forms(Service(), {'saved_as': 'exam.json', 'out_dir': str(fresh)})
+            mcp_server.export_ttl(Service(), {'saved_as': 'exam.json', 'out_dir': str(target)})
+            mcp_server.export_ttl(Service(), {'saved_as': 'exam.json', 'out_dir': str(fresh)})
             self.assertEqual((target / 'order.csv').read_text(encoding='utf-8'), FILES['order.csv'])
             self.assertEqual((target / 'kept.txt').read_text(encoding='utf-8'), 'KEPT')
             self.assertTrue((fresh / '说明.txt').is_file())
@@ -87,12 +87,12 @@ class FileNameTests(unittest.TestCase):
 
     def test_plain_names_with_dots_or_spaces_still_go_through(self):
         with tempfile.TemporaryDirectory() as tmp:
-            mcp_server.export_forms(Service({'a.b.csv': 'A', 'my file.txt': 'B', '.hidden': 'C'}), {'saved_as': 'exam.json', 'out_dir': tmp})
+            mcp_server.export_ttl(Service({'a.b.csv': 'A', 'my file.txt': 'B', '.hidden': 'C'}), {'saved_as': 'exam.json', 'out_dir': tmp})
             self.assertEqual(names_in(tmp), ['.hidden', 'a.b.csv', 'my file.txt'])
 
 
 class StaleFileTests(unittest.TestCase):
-    def export(self, tmp, files, tool='export_forms'):
+    def export(self, tmp, files, tool='export_ttl'):
         return getattr(mcp_server, tool)(Service(files), {'saved_as': 'exam.json', 'out_dir': tmp})
 
     def test_a_file_the_last_export_wrote_and_this_one_does_not_is_removed_and_named(self):
@@ -120,14 +120,14 @@ class StaleFileTests(unittest.TestCase):
             self.assertEqual(self.export(tmp, {'a.csv': 'A'})['removed'], [])
             self.assertEqual(Path(tmp, 'b.csv').read_text(encoding='utf-8'), 'MINE')
 
-    def test_the_forms_and_the_turtle_exported_to_one_folder_do_not_remove_each_other(self):
+    def test_the_organisation_charts_and_the_turtle_exported_to_one_folder_do_not_remove_each_other(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.export(tmp, {'order.csv': 'O', '说明.txt': 'S'}, 'export_forms')
+            self.export(tmp, {'组织隶属.mmd': 'O', '协作交接.mmd': 'S'}, 'export_mermaid')
             ttl = self.export(tmp, {'ontology.ttl': 'T', 'data.ttl': 'D'}, 'export_ttl')
             self.assertEqual(ttl['removed'], [])
             again = self.export(tmp, {'ontology.ttl': 'T2'}, 'export_ttl')
             self.assertEqual(again['removed'], ['data.ttl'])
-            self.assertEqual(names_in(tmp), ['ontology.ttl', 'order.csv', '说明.txt'])
+            self.assertEqual(names_in(tmp), ['ontology.ttl', '协作交接.mmd', '组织隶属.mmd'])
 
     def test_a_list_that_names_something_outside_the_folder_or_is_not_a_list_removes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,21 +180,18 @@ class RefusedTests(unittest.TestCase):
 
 
 class RealServiceTests(unittest.TestCase):
-    def test_the_forms_and_the_turtle_of_a_real_run_are_written_with_their_real_sizes(self):
+    def test_the_turtle_of_a_real_run_is_written_with_its_real_size(self):
         import base64
         with OntologyServerTests().server() as (base, _), tempfile.TemporaryDirectory() as tmp:
             service = LocalService(base)
             run = service.request('/api/ontology/build', {'filename': 'orders.csv', 'content_base64': base64.b64encode(CSV).decode()})
-            forms = mcp_server.export_forms(service, {'saved_as': run['saved_as'], 'out_dir': f'{tmp}/forms'})
-            self.assertEqual(sorted(f['name'] for f in forms['files']), ['customer.csv', 'order.csv', '说明.txt'])
             ttl = mcp_server.export_ttl(service, {'saved_as': run['saved_as'], 'out_dir': f'{tmp}/ttl'})
             self.assertEqual(sorted(f['name'] for f in ttl['files']), ['data.ttl', 'ontology.ttl'])
-            for out in (forms, ttl):
-                for f in out['files']:
-                    self.assertEqual(Path(f['path']).stat().st_size, f['bytes'])
-                    self.assertGreater(f['bytes'], 0)
-                self.assertEqual(out['total_bytes'], sum(f['bytes'] for f in out['files']))
-                self.assertLess(len(json.dumps(out, ensure_ascii=False)), 1000)
+            for f in ttl['files']:
+                self.assertEqual(Path(f['path']).stat().st_size, f['bytes'])
+                self.assertGreater(f['bytes'], 0)
+            self.assertEqual(ttl['total_bytes'], sum(f['bytes'] for f in ttl['files']))
+            self.assertLess(len(json.dumps(ttl, ensure_ascii=False)), 1000)
 
 
 if __name__ == '__main__':

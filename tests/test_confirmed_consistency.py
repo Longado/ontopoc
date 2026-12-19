@@ -55,11 +55,10 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(len(model.asked), 1)
             self.assertNotIn('"customer"', model.asked[0])
             self.assertIn('"order"', model.asked[0])
-            for kind in ('forms', 'ttl'):
-                with urlopen(f"{base}/api/ontology/runs/{run['saved_as']}/export/{kind}?format=json") as r:
-                    files = json.load(r)['files']
-                text = ' '.join(files) + ' '.join(files.values())
-                self.assertNotIn('customer', text, kind)
+            with urlopen(f"{base}/api/ontology/runs/{run['saved_as']}/export/ttl?format=json") as r:
+                files = json.load(r)['files']
+            text = ' '.join(files) + ' '.join(files.values())
+            self.assertNotIn('customer', text)
 
 
 class RuleTests(unittest.TestCase):

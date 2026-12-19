@@ -23,6 +23,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+from contextlib import contextmanager
 
 from ontology_poc_generator.actor import token_address, token_id, token_mark
 
@@ -79,6 +80,24 @@ def append(conn, time: str, who: str, element_id: str | None, change: str, befor
             conn.execute('ROLLBACK')
         raise
     return rowid
+
+
+@contextmanager
+def atomic(conn):
+    """A change and its log line as one write. Outside a transaction it takes BEGIN IMMEDIATE, commits when the block ends and rolls back on any error (the
+    error goes on to the caller); inside a caller's transaction it joins it and leaves commit and rollback to the caller. Anything outside SQLite (a notice, a
+    message, a cache) belongs after the block, once the commit has happened."""
+    outer = conn.in_transaction
+    if not outer:
+        conn.execute('BEGIN IMMEDIATE')   # the write lock now: the change and its line wait for it together instead of the line alone
+    try:
+        yield
+        if not outer:
+            conn.execute('COMMIT')
+    except BaseException:
+        if not outer and conn.in_transaction:
+            conn.execute('ROLLBACK')
+        raise
 
 
 def _chain_line(conn, values, ip, salt) -> int:
