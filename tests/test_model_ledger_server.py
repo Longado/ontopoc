@@ -83,5 +83,5 @@ class RecordThroughTheService(BackgroundCase):
             self.addCleanup(actor.set_actor, None)
             actor.set_actor(None)
             judgement = ask_model(logged, 'question_writer', 'v', 's', {}, sent=model_ledger.NONE)
-            self.assertEqual((len(model.requests), judgement.failure, judgement.status), (before, 'request', 503))
+            self.assertEqual((len(model.requests), judgement.failure, judgement.status), (before, 'blocked', 503))
             self.assertEqual(rows(out)[-1]['outcome'], 'blocked_actor')

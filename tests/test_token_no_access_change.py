@@ -24,7 +24,7 @@ class TokenMayNotChangeAccessTests(GateTestCase):
     def test_the_enumeration_finds_the_admin_posts(self):
         found = admin_posts()
         for path in ('/api/workspace/row-rules', '/api/workspace/column-access', '/api/workspace/permissions', '/api/users/roles', '/api/users/update', '/api/settings',
-                     '/api/workspace/sources', '/api/workspace/mcp-servers', '/api/workspace/model/choose'):
+                     '/api/workspace/sources', '/api/workspace/mcp-servers', '/api/workspace/model/choose', '/api/workspace/model/limits'):
             self.assertIn(path, found)
 
     def test_no_admin_post_is_open_to_a_token_unless_listed_with_a_reason(self):

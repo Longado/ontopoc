@@ -455,7 +455,7 @@ class Who(Base):
     def test_sign_in_on_and_nobody_known_refuses_the_call_and_says_so(self):
         inner, judgement, rows = self.one()
         self.assertEqual(inner.calls, [])   # the model was not asked
-        self.assertEqual((judgement.failure, judgement.status), ('request', 503))
+        self.assertEqual((judgement.failure, judgement.status), ('blocked', 503))
         self.assertTrue(judgement.message)
         self.assertEqual([(r['outcome'], r['actor_kind']) for r in rows], [('blocked_actor', 'unknown')])
         lang.use('en')
@@ -472,7 +472,7 @@ class Who(Base):
         inner, logged = self.gateway(path=self.folder / 'no-such-folder' / 'workspace.sqlite')
         judgement = ask_model(logged, 'row_judge', 'v', 's', {}, sent=ml().NONE)
         self.assertEqual(inner.calls, [])
-        self.assertEqual((judgement.failure, judgement.status), ('request', 503))
+        self.assertEqual((judgement.failure, judgement.status), ('blocked', 503))
 
     def test_a_ledger_missing_its_tables_refuses_the_call(self):
         actor.set_actor(PERSON)
@@ -480,7 +480,7 @@ class Who(Base):
             conn.execute('DROP TABLE model_call')
         inner, logged = self.gateway()
         judgement = ask_model(logged, 'row_judge', 'v', 's', {}, sent=ml().NONE)
-        self.assertEqual((inner.calls, judgement.failure), ([], 'request'))
+        self.assertEqual((inner.calls, judgement.failure), ([], 'blocked'))
 
     def test_a_write_that_fails_after_the_call_is_counted_and_the_answer_stands(self):
         actor.set_actor(PERSON)
