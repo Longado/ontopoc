@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { chooseModel, getModelState } from "./api.js";
+import { chooseModel, getModelState, setModelLimits } from "./api.js";
 import { t, useT } from "./i18n/index.js";
-import { choiceBody, modelView } from "./modelModel.js";
+import { callsHref, choiceBody, limitsBody, limitsNote, modelView } from "./modelModel.js";
 import { useLoad } from "./useLoad.js";
 import { EmptyState } from "./ui/EmptyState.jsx";
 import { PageHeader } from "./ui/PageHeader.jsx";
@@ -27,6 +27,32 @@ export function ModelPage() {
     }
     setBusy("");
   };
+  const [form, setForm] = useState(null);
+  const [limitsSaying, setLimitsSaying] = useState({ text: "", bad: false });
+  const [range, setRange] = useState({ from: "", to: "", format: "csv" });
+  const [rangeError, setRangeError] = useState("");
+  const shown = form ?? view?.month?.form;
+  const put = (change) => setForm({ ...shown, ...change });
+  const saveLimits = async () => {
+    setBusy("limits");
+    try {
+      await setModelLimits(limitsBody(shown));
+      setForm(null);
+      setLimitsSaying(limitsNote(null));
+      reload();
+    } catch (e) {
+      setLimitsSaying(limitsNote(e));
+    }
+    setBusy("");
+  };
+  const download = () => {
+    try {
+      window.location.assign(callsHref(range));
+      setRangeError("");
+    } catch (e) {
+      setRangeError(e.message);
+    }
+  };
   return (
     <main className="page">
       <PageHeader crumbs={[{ label: t("nav.group.settings") }, { label: t("model.title") }]} title={t("model.title")} sub={t("model.sub")} help={t("model.help")}
@@ -36,6 +62,37 @@ export function ModelPage() {
       {state.status === "loading" && !view && <p className="muted">{t("model.loading")}</p>}
       {view && (
         <>
+          {view.month.state !== "none" && (
+            <section className="card" style={{ marginBottom: 16 }}>
+              <h2>{t("model.month")}</h2>
+              {view.month.state === "invalid" && <p className="error" role="alert">{view.month.invalidText}</p>}
+              <p className="facts">
+                <span>{t("model.month.used")} <code style={{ color: "var(--ink)" }}>{view.month.used}</code></span>
+                <span>{t("model.month.limit")} <code style={{ color: "var(--ink)" }}>{view.month.limit}</code></span>
+                <span>{t("model.month.share")} <code style={{ color: "var(--ink)" }}>{view.month.share}{view.month.shareTokens ? ` (${t("model.month.shareTokens", { tokens: view.month.shareTokens })})` : ""}</code></span>
+                <span>{t("model.month.status")} <code style={{ color: "var(--ink)" }}>{view.month.onText}</code></span>
+              </p>
+              {view.month.percent != null && <progress max="100" value={view.month.percent} aria-label={`${view.month.percent}%`} />}
+              <p className="hint">{t("model.month.unit", { month: view.month.monthLabel })}</p>
+              <h3>{t("model.limits.title")}</h3>
+              <div className="row" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                <label>{t("model.limits.cap")} <input type="text" inputMode="numeric" value={shown.cap} disabled={shown.noLimit || !!busy} onChange={(e) => put({ cap: e.target.value })} /></label>
+                <label className="check"><input type="checkbox" checked={shown.noLimit} disabled={!!busy} onChange={(e) => put({ noLimit: e.target.checked })} />{t("model.limits.noLimit")}</label>
+                <label>{t("model.limits.share")} <input type="text" inputMode="numeric" value={shown.share} disabled={!!busy} onChange={(e) => put({ share: e.target.value })} /></label>
+                <label className="check"><input type="checkbox" checked={!shown.off} disabled={!!busy} onChange={(e) => put({ off: !e.target.checked })} />{t("model.limits.on")}</label>
+                <button onClick={saveLimits} disabled={!!busy}>{t("model.limits.save")}</button>
+              </div>
+              {limitsSaying.text && <p className={limitsSaying.bad ? "error" : "hint"} role={limitsSaying.bad ? "alert" : "status"}>{limitsSaying.text}</p>}
+              <h3>{t("model.export.title")}</h3>
+              <div className="row" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                <label>{t("model.export.from")} <input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
+                <label>{t("model.export.to")} <input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
+                <label>{t("model.export.format")} <select value={range.format} onChange={(e) => setRange({ ...range, format: e.target.value })}><option value="csv">CSV</option><option value="json">JSON</option></select></label>
+                <button className="secondary" onClick={download}>{t("model.export.download")}</button>
+              </div>
+              {rangeError && <p className="error" role="alert">{rangeError}</p>}
+            </section>
+          )}
           <section className="card" style={{ marginBottom: 16 }}>
             <h2>{t("model.service")}</h2>
             {!view.configured && <p className="hint">{t("model.notConfigured")}</p>}
