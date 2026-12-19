@@ -224,26 +224,27 @@ class Share(CapCase):
 
 
 class Figures(CapCase):
-    def test_the_figures_of_a_cap_refusal_are_an_admins_and_everyone_else_gets_the_same_sentence_without_them(self):
+    """A refusal's text can be stored where others read it (a pipeline's output cell, a kept refusal, a schedule's error), so it carries no figure for
+    anyone, an admin included; an admin reads the month's figures on the Model page (round 3, Lead)."""
+
+    def test_a_cap_refusal_is_one_sentence_for_everyone_and_carries_no_figure(self):
         self.put(model_cap_tokens=10_000, model_share_pct=100)
         self.spent(9_000, user_id=77)
         inner, logged = self.gateway()
         said = {}
-        for who, label in ((ADMIN, 'admin'), (PERSON, 'builder'), ({**PERSON, 'role': 'viewer'}, 'viewer'), ({**PERSON, 'token_id': 4}, 'token')):
+        for who, label in ((ADMIN, 'admin'), (PERSON, 'builder'), ({**PERSON, 'role': 'viewer'}, 'viewer'), ({**PERSON, 'token_id': 4}, 'token'), ({**ADMIN, 'token_id': 3}, 'admin token')):
             actor.set_actor(who)
             for code in ('en', 'zh'):
                 lang.use(code)
                 said[label, code] = self.ask(logged).message
         for code in ('en', 'zh'):
-            self.assertRegex(said['admin', code], r'9000')
-            self.assertRegex(said['admin', code], r'10000')
-            for label in ('builder', 'viewer', 'token'):
-                self.assertNotRegex(said[label, code], r'\d{2}|%')   # (the 1st of the month is a date, not a figure)
-                self.assertEqual(said[label, code], said['builder', code])
+            for label in ('admin', 'viewer', 'token', 'admin token'):
+                self.assertEqual(said[label, code], said['builder', code], label)
+            self.assertNotRegex(said['admin', code], r'\d{2}|%')   # (the 1st of the month is a date, not a figure; the equal sentences catch a one-digit figure)
         self.assertIn('limit set for the whole organisation', said['builder', 'en'])
         self.assertIn('本月模型用量已达上限', said['builder', 'zh'])
 
-    def test_the_share_refusal_shows_its_percent_to_an_admin_only(self):
+    def test_the_share_refusal_names_no_percent_for_anyone(self):
         self.put(model_cap_tokens=100_000)
         inner, logged = self.gateway('{"a": 1}')
         for who in (ADMIN, PERSON):
@@ -251,9 +252,26 @@ class Figures(CapCase):
             self.assertIsNone(self.ask(logged, max_tokens=15_000).failure)
         lang.use('en')
         actor.set_actor(ADMIN)
-        self.assertIn('20%', self.ask(logged, max_tokens=15_000).message)
+        to_admin = self.ask(logged, max_tokens=15_000).message
         actor.set_actor(PERSON)
-        self.assertNotRegex(self.ask(logged, max_tokens=15_000).message, r'\d{2}|%')
+        self.assertEqual(to_admin, self.ask(logged, max_tokens=15_000).message)
+        self.assertNotRegex(to_admin, r'\d{2}|%')
+
+    def test_the_model_page_gives_the_months_figures(self):
+        from ontology_poc_generator import model_page
+        self.put(model_cap_tokens=10_000, model_share_pct=30)
+        self.spent(9_000, user_id=77)
+        inner, logged = self.gateway()
+        month = model_page.snapshot(logged)['month']
+        self.assertEqual({k: month[k] for k in ('used', 'cap', 'share_pct', 'off', 'valid')}, {'used': 9_000, 'cap': 10_000, 'share_pct': 30, 'off': False, 'valid': True})
+        self.assertEqual(month['month'], ml()._stamp(ml()._now())[:7])
+        self.put(model_cap_tokens='abc', model_off='1')
+        month = model_page.snapshot(logged)['month']
+        self.assertEqual((month['cap'], month['off'], month['valid']), (None, True, False))
+        self.put(model_cap_tokens=None, model_share_pct=None, model_off=None)
+        month = model_page.snapshot(logged)['month']
+        self.assertEqual((month['cap'], month['share_pct'], month['valid']), (None, ml().DEFAULT_SHARE, True))
+        self.assertIsNone(model_page.snapshot(None)['month'])   # a service with no model has no month
 
 
 class BadSetting(CapCase):
@@ -313,6 +331,18 @@ class RaisingGateway(CapCase):
         self.assertEqual(self.holds(), [])
         self.assertEqual([(r['outcome'], r['error_code']) for r in self.rows()], [('request', 'request_failed')])
         self.assertNotIn('prompt word', self.dump())
+
+
+class UnreadableReply(CapCase):
+    def test_a_reply_the_door_cannot_read_is_recorded_and_its_hold_released(self):
+        self.put(model_cap_tokens=100_000, model_share_pct=100)
+        actor.set_actor(PERSON)
+        inner, logged = self.gateway()
+        inner.complete_json = lambda **kw: object()   # a gateway's reply with no content: the model was called, so the call is a row
+        with self.assertRaises(AttributeError):
+            self.ask(logged, max_tokens=60_000)
+        self.assertEqual(self.holds(), [])
+        self.assertEqual([r['outcome'] for r in self.rows()], ['request'])
 
 
 class Off(CapCase):

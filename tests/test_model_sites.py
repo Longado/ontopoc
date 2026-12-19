@@ -247,6 +247,30 @@ class OlderScreen(Refusals):
             self.refused(status, body, code, name)
             self.assertEqual((files(self.out), self.model.calls), (seen, 0))
 
+    def test_a_build_job_keeps_the_code_of_its_refusal(self):   # the same site as the build above, started as a job (polled)
+        from tests.test_ontology_ask_server import QuestionModel, call
+        from tests.test_ontology_jobs import wait
+        from tests.test_ontology_server import CSV
+        self.model = QuestionModel()
+        self.model.calls = 0
+        self.run_server(self.model)
+        original = self.model.complete_json
+
+        def counted(**kw):
+            self.model.calls += 1
+            return original(**kw)
+        self.model.complete_json = counted
+        with closing(open_workspace(self.out / 'workspace.sqlite')):
+            pass
+        for name, code, settings in MODES:
+            put(self.out / 'workspace.sqlite', **settings)
+            status, started = call(self.base, '/api/ontology/jobs', {'filename': 'orders.csv', 'content_base64': base64.b64encode(CSV).decode()})
+            self.assertEqual(status, 202, name)
+            job = wait(self.base, started['job_id'])
+            self.assertEqual((job['state'], job.get('code')), ('failed', code), (name, job))
+            self.assertTrue(job.get('error'), name)
+            self.assertEqual(self.model.calls, 0)
+
     @site('field_descriptions.py:draft_descriptions_route')
     def test_the_field_form_route(self):
         from tests.test_field_descriptions import DescribeModel
