@@ -42,7 +42,7 @@ from ontology_poc_generator.workspace_store import (
 from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES, TABLE_SUFFIXES, SourceFileError, load_table_file, load_table_files
 from ontology_poc_generator.model_gateway import OpenAICompatibleGateway, model_missing
 from ontology_poc_generator.model_preview import model_preview
-from ontology_poc_generator.agent_harness import LoggedGateway, calls_here
+from ontology_poc_generator.agent_harness import LoggedGateway, blocked_code, calls_here
 from ontology_poc_generator import heavy_work, model_text, schema_version
 from ontology_poc_generator.name_variants import propose_name_variants
 from ontology_poc_generator.object_rows import find_instances, neighbourhood, object_rows
@@ -68,7 +68,7 @@ from ontology_poc_generator.ontology_questions import QUESTION_PROMPT_VERSION, a
 from ontology_poc_generator import ask_threads, assistant_history, case_check, case_drafter, case_reach, case_template, change_walk, cited_rules, document_answers, question_queue, rule_drafter, rule_items
 from ontology_poc_generator import agent_access, agent_profiles, agent_requests, ask_steps, ask_tasks, outside_mcp, profile_links, skill_import
 from ontology_poc_generator import action_batches, api_v1
-from ontology_poc_generator import audit_log, memory_items, model_choice, model_ledger, model_page, published_functions, rights, skill_library, type_groups
+from ontology_poc_generator import audit_log, memory_items, model_choice, model_ledger, model_limits, model_page, published_functions, rights, skill_library, type_groups
 from ontology_poc_generator import measures, shared_definitions
 from ontology_poc_generator.workspace_questions import WRITES as ASK_WRITES, WRITES_REFUSED as ASK_WRITES_REFUSED, QaRefused, ask as ask_workspace, query_as_text, run_text as run_query_text, history as question_history, reopen as reopen_question, scope_line, tally as question_tally
 from ontology_poc_generator.public_ontology import MAX_MODELER_ATTEMPTS
@@ -1022,7 +1022,10 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
             return {'tables': [], 'keys': [], 'error': f'{type(exc).__name__}: {failure_reason(exc)}'[:300]}
 
     def save_build(bundle, result, progress=None, previous_name=None, starter=None):
+        stopped = [e for a in result['ontology']['attempts'] for e in a['errors'] if e['code'] == 'model_blocked']
         outage = [e['message'] for a in result['ontology']['attempts'] for e in a['errors'] if e['code'] == 'model_request_failed']
+        if result['ontology']['status'] != 'auto_built_verified' and stopped:   # the model was switched off or its month's limit was reached: a 503 in the block's own words
+            return 503, {'error': stopped[-1]['message']}
         if result['ontology']['status'] != 'auto_built_verified' and outage:
             return 502, {'error': model_failure_text(outage[-1])}
         now = datetime.now(timezone.utc)
@@ -1201,6 +1204,8 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     model_text.check('http', f"{self.command} {urlsplit(self.path).path}", payload)
                 except model_text.ModelTextLeak:   # a refusal with a reason, never a dropped connection; the leak stays listed, so the test still fails
                     status, payload, headers = 500, {'error': tr('回答里有不能这样显示的文字，没有发出', 'The reply held text that may not be shown this way, so it was not sent')}, None
+            if status == 503 and isinstance(payload, dict) and 'code' not in payload and (blocked := blocked_code(payload.get('error'))):
+                payload = {**payload, 'code': blocked}   # a refusal in the words of a blocked model call says which block (model_off, model_cap)
             body = json.dumps(payload, ensure_ascii=False).encode('utf-8', 'replace')   # a lone surrogate a request carried, quoted back, is a ?, never a dropped connection
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -2206,6 +2211,23 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             self.reply(200, body)
 
+        def model_limits_route(self):
+            """POST /api/workspace/model/limits {cap_tokens, off, share_pct}: an admin at the page sets the month's cap on model tokens (null: none), the off switch and the share
+            of the cap one person may use (model_limits). The gate lets in an admin and no token; the changes are one transaction and a chained line each."""
+            try:
+                payload = self.read_json(USE_BODY)
+                if payload is None:
+                    return
+                with closing(open_workspace(output_dir / 'workspace.sqlite')) as conn:
+                    body = model_limits.change(conn, self.user, payload)
+            except model_limits.LimitsRefused as exc:
+                self.reply(exc.status, {'error': str(exc)})
+                return
+            except (ValueError, UnicodeError) as exc:
+                self.reply(400, {'error': str(exc)})
+                return
+            self.reply(200, body)
+
         def audit_route(self):
             """GET /api/workspace/audit (a page of the lines this person may read, newest first: {lines, more}), /audit/export (the same lines, every page, as
             CSV; 413 past downloads.MAX_ROWS), /audit/verify (an admin's chain check). See audit_log.py. Each reads in one transaction and writes nothing."""
@@ -2732,7 +2754,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                             body = ask_workspace(conn, gateway, self.user, payload.get('question'), payload.get('writes'), conversation=payload.get('conversation'),
                                                  profile=profile, test=payload.get('test'), link=link, thread=payload.get('thread'), links=payload.get('links'), review=payload.get('review'))
                         except QaRefused as exc:
-                            if exc.status == 503 and calls_here() == calls:   # no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
+                            if exc.status == 503 and calls_here() == calls and getattr(exc, 'code', None) != 'model_cap':   # (the cap's refusal is an ask that was made) no model, or no slot before the model was asked: nothing was asked or saved, so the ask is not
                                 ask_budget.give_back(conn, self.user)          # counted; refused for a slot after the model answered, it is (the model was asked)
                             raise
                 finally:
@@ -2753,7 +2775,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     try:
                         return ask_workspace(conn, gateway, user, payload.get('question'), 'steps', conversation=payload.get('conversation'), thread=payload.get('thread'), links=payload.get('links'), review=payload.get('review'))
                     except QaRefused as exc:
-                        if exc.status == 503 and calls_here() == calls:   # nothing was asked or saved: the ask is not counted, as for an ask that waits
+                        if exc.status == 503 and calls_here() == calls and getattr(exc, 'code', None) != 'model_cap':   # (the cap's refusal is an ask that was made) nothing was asked or saved: the ask is not counted, as for an ask that waits
                             ask_budget.give_back(conn, user)
                         raise
                 ask_tasks.run(conn, task, user, work, progress_conn)
@@ -2802,7 +2824,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                     try:
                         body = board_drafter.draft(conn, gateway, self.user, payload)
                     except (QaRefused, DashboardRefused) as exc:
-                        if exc.status == 503 and calls_here() == calls:   # no slot before the model was asked: not counted
+                        if exc.status == 503 and calls_here() == calls and getattr(exc, 'code', None) != 'model_cap':   # (the cap's refusal is an ask that was made) no slot before the model was asked: not counted
                             ask_budget.give_back(conn, self.user)
                         raise
                 finally:
@@ -2841,7 +2863,7 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                         try:
                             body = board_chat.propose(conn, gateway, self.user, payload)
                         except (QaRefused, DashboardRefused, board_drafter.BoardDraftRefused) as exc:
-                            if (exc.status == 503 or isinstance(exc, board_drafter.BoardDraftRefused)) and calls_here() == calls:   # refused before the model was asked: not counted
+                            if (exc.status == 503 or isinstance(exc, board_drafter.BoardDraftRefused)) and calls_here() == calls and getattr(exc, 'code', None) != 'model_cap':   # (the cap's refusal is an ask that was made) refused before the model was asked: not counted
                                 ask_budget.give_back(conn, self.user)
                             raise
                     else:
@@ -3524,6 +3546,9 @@ def make_server(port=8767, gateway=None, output_dir: Path = ROOT / 'output/ontol
                 return
             if self.path in (PROFILE_LINKS, PROFILE_LINKS + '/revoke'):
                 self.profile_links_route('POST')
+                return
+            if self.path == MODEL + '/limits':
+                self.model_limits_route()
                 return
             if self.path == MODEL + '/choose':
                 self.model_choose_route()

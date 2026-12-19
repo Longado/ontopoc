@@ -11,9 +11,10 @@ The tables are step 2 of schema_version. Append-only is in the file, as triggers
 floor (35 days) -- no setting, flag or switch can turn that off, so a doctored or restored file cannot either. The only way a row leaves is `prune`, which writes
 a chained line with what it removed.
 
-The door asks `reserve` before the call and `settle` after it (through the gateway, by getattr, so a plain fake gateway in a test is not touched). In this build
-`reserve` only checks that the actor is known and the file can be written, and refuses the call otherwise (fail closed); a later build adds the cap and the off
-switch in the same place, inside the same write."""
+The door asks `reserve` before the call and `settle` after it (through the gateway, by getattr, so a plain fake gateway in a test is not touched). `reserve` is one
+write transaction: it sweeps holds older than HOLD_MINUTES, reads the off switch, the month's cap and the share of it one actor may use from the file, and either refuses
+(the call is not made: a `blocked` result, never an exception) or writes a hold for the call's estimate; `settle` is one more, which deletes the hold and writes the row.
+Whatever cannot be written refuses the call (fail closed). The month's use is what settled plus what is held, so calls in flight on other threads count."""
 from __future__ import annotations
 
 import contextlib
@@ -33,6 +34,10 @@ from ontology_poc_generator import model_ledger
 from ontology_poc_generator import actor, log_chain
 from ontology_poc_generator.lang import tr
 
+OFF_SETTING, CAP_SETTING, SHARE_SETTING = 'model_off', 'model_cap_tokens', 'model_share_pct'   # rows of `setting`: read from the file on every call
+DEFAULT_SHARE = 20   # percent of the month's cap one actor may use, until an admin says otherwise
+HOLD_MINUTES = 15   # a hold older than this belongs to a call that never came back, and is swept
+FLOOD_SECONDS = 60   # one row a minute for the blocked calls of one actor
 FLOOR_DAYS = 35   # a row younger than this is never deleted, by anyone (the trigger)
 DEFAULT_KEEP_DAYS = 365
 MAX_NAME = 120   # characters of a column name or a label that are kept
@@ -40,6 +45,8 @@ KINDS = ('names', 'categories', 'rows', 'passages', 'turns', 'examples', 'images
 ACTOR_KINDS = ('person', 'token', 'schedule', 'run', 'local', 'unknown')
 OUTCOMES = ('ok', 'request', 'not_json', 'blocked_off', 'blocked_cap', 'blocked_actor')
 _Z = '%Y-%m-%dT%H:%M:%SZ'
+_USED = ("CASE WHEN outcome IN ('request', 'blocked_off', 'blocked_cap', 'blocked_actor') THEN COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0) "
+         "ELSE COALESCE(tokens_in + tokens_out, tokens_est, 0) END")   # a failed request or a refusal counts what the provider said and nothing more; a reply with no usage counts its estimate
 _FLOOR = f"strftime('{_Z}', 'now', '-{FLOOR_DAYS} days')"
 _TIME_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
 _NEAR = f"(NEW.at < strftime('{_Z}', 'now', '-1 day') OR NEW.at > strftime('{_Z}', 'now', '+1 day'))"   # a row is written when its call is made: never back-dated, never from the future
@@ -57,7 +64,7 @@ SCHEMA_STATEMENTS = (
     'CREATE INDEX IF NOT EXISTS model_call_job ON model_call(job_id)',
     'CREATE INDEX IF NOT EXISTS model_call_at ON model_call(at)',
     f'CREATE TABLE IF NOT EXISTS model_call_answer (job_id TEXT PRIMARY KEY, answer_id INTEGER NOT NULL, at TEXT NOT NULL CHECK (at GLOB {_TIME_GLOB!r}))',
-    'CREATE TABLE IF NOT EXISTS model_hold (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, tokens INTEGER NOT NULL, at TEXT NOT NULL)',   # the cap's reservations: a later build
+    'CREATE TABLE IF NOT EXISTS model_hold (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, tokens INTEGER NOT NULL, at TEXT NOT NULL, user_id INTEGER)',   # the cap's reservations: a call's estimate, until it settles
     "CREATE TRIGGER IF NOT EXISTS model_call_no_update BEFORE UPDATE ON model_call BEGIN SELECT RAISE(ABORT, 'model_call is append-only'); END",
     f"CREATE TRIGGER IF NOT EXISTS model_call_no_delete BEFORE DELETE ON model_call WHEN OLD.at >= {_FLOOR} BEGIN SELECT RAISE(ABORT, 'model_call rows younger than {FLOOR_DAYS} days stay'); END",
     f"CREATE TRIGGER IF NOT EXISTS model_call_at_near_now BEFORE INSERT ON model_call WHEN {_NEAR} BEGIN SELECT RAISE(ABORT, 'a row is written when its call is made'); END",
@@ -308,6 +315,7 @@ class Ticket:
     job_id: str | None
     estimate: int
     refusal: Refusal | None = None
+    hold: int | None = None   # the row of model_hold that reserves this call's estimate; settle deletes it
 
 
 def error_code(failure: str | None, message: str = '') -> str | None:
@@ -339,6 +347,8 @@ class Ledger:
         self.path, self.sign_in = path, sign_in
         self.failures = 0   # rows that could not be written after the call went out: counted, shown on the Model page
         self._ready, self._lock = False, threading.Lock()
+        self.suppressed = 0   # blocked calls that left no row because their actor had one this minute (see _blocked)
+        self._flood: dict = {}   # actor -> the minute of the last blocked row written for it
 
     def _connect(self):
         if not self._ready:
@@ -349,24 +359,62 @@ class Ledger:
                     self._ready = True
         return sqlite3.connect(str(self.path), timeout=_busy(), isolation_level=None)
 
+    def _blocked(self, who: Who | None, message: str, code: str, outcome: str) -> Refusal:
+        """A refusal. At most one row a minute for one actor (a blocked call is cheap to make, and a loop of them must not fill the record): the others are counted in
+        `suppressed`, in this process's memory (writing the count to the file is the write being saved; a restart starts it again at 0)."""
+        key = (who.kind, who.user_id, who.token_id) if who else None
+        minute = _stamp(_now())[:16]
+        with self._lock:
+            if self._flood.get(key) == minute:
+                self.suppressed += 1
+                return Refusal(message, 503, code, None)
+            if len(self._flood) > 10_000:   # an old minute is worth nothing
+                self._flood = {k: m for k, m in self._flood.items() if m == minute}
+            self._flood[key] = minute
+        return Refusal(message, 503, code, outcome)
+
     def reserve(self, estimate: int) -> Ticket:
-        """Before a call: who asks, which job, and whether the record can be written. A refusal says which of the two failed. (A later build reserves the cap here too.)"""
+        """Before a call: who asks, which job, and whether the call may be made, decided in one write transaction (BEGIN IMMEDIATE) that also sweeps old holds. Refused: nobody
+        is known to be asking, the record cannot be written, an admin turned the model off (read from the file each time, and it beats the cap), the month's tokens
+        (settled plus held) and this estimate would pass the cap, or this actor's part of them would pass their share of the cap. Allowed with a cap set: the estimate
+        is held until settle."""
         who, (job_kind, job_id) = who_is(self.sign_in), current_job()
         if who is None:
-            return Ticket(None, job_kind, job_id, estimate, Refusal(
-                tr('不知道是谁在问，所以这次没有调用模型。', 'It is not known who is asking, so the model was not called.'), 503, 'no_actor', 'blocked_actor'))
+            return Ticket(None, job_kind, job_id, estimate, self._blocked(None, tr('不知道是谁在问，所以这次没有调用模型。', 'It is not known who is asking, so the model was not called.'), 'no_actor', 'blocked_actor'))
+        now = _now()
+        month = _stamp(now)[:7]
         try:
             with contextlib.closing(self._connect()) as conn:
-                conn.execute('BEGIN IMMEDIATE')   # the write lock can be had, and the tables are there
-                try:
-                    conn.execute('SELECT 1 FROM model_call LIMIT 0')
-                finally:
-                    conn.execute('ROLLBACK')
+                with log_chain.atomic(conn):   # the write lock now: the reading and the hold are one step, so eight threads cannot all pass the same room
+                    settings = dict(conn.execute('SELECT key, value FROM setting WHERE key IN (?, ?, ?)', (OFF_SETTING, CAP_SETTING, SHARE_SETTING)).fetchall())
+                    cap = _whole(settings.get(CAP_SETTING))
+                    if settings.get(OFF_SETTING) == '1':
+                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr('管理员已关闭模型功能，这个操作没有调用模型。', 'An admin has turned model use off, so nothing was sent to the model.'), 'model_off', 'blocked_off'))
+                    if cap is None:
+                        conn.execute('SELECT 1 FROM model_call LIMIT 0')   # the tables are there
+                        return Ticket(who, job_kind, job_id, estimate)
+                    conn.execute('DELETE FROM model_hold WHERE at < ?', (_stamp(now - timedelta(minutes=HOLD_MINUTES)),))
+                    settled = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ?', (month,)).fetchone()[0]
+                    held = conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ?', (month,)).fetchone()[0]
+                    used = settled + held
+                    if used + estimate > cap:
+                        return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(
+                            f'本月模型用量已达上限（{used} / {cap} 个词元），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整。',
+                            f'This month\'s model use has reached the limit set for the whole organisation ({used} of {cap} tokens). It resets on the 1st (UTC); an admin can change it on the Model page.'), 'model_cap', 'blocked_cap'))
+                    share = _share(settings.get(SHARE_SETTING))
+                    if who.user_id is not None and share < 100:   # one actor's part: a token counts as the person behind it, a schedule as its maker
+                        mine = conn.execute(f'SELECT COALESCE(SUM({_USED}), 0) FROM model_call WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0] + \
+                            conn.execute('SELECT COALESCE(SUM(tokens), 0) FROM model_hold WHERE month = ? AND user_id = ?', (month, who.user_id)).fetchone()[0]
+                        if mine + estimate > cap * share // 100:
+                            return Ticket(who, job_kind, job_id, estimate, self._blocked(who, tr(
+                                f'你本月已用到全组织模型用量里属于一个人的份额（上限的 {share}%），到下月 1 日（UTC）自动恢复；管理员可以在“模型”页调整份额。',
+                                f'You have used your share of this month\'s model limit ({share}% of what the whole organisation may use). It resets on the 1st (UTC); an admin can change the share on the Model page.'), 'model_cap', 'blocked_cap'))
+                    hold = conn.execute('INSERT INTO model_hold(month, tokens, at, user_id) VALUES (?, ?, ?, ?)', (month, estimate, _stamp(now), who.user_id)).lastrowid
+                    return Ticket(who, job_kind, job_id, estimate, None, hold)
         except Exception as exc:   # a missing folder, a read-only file, a newer schema, a lock held too long: nothing can be recorded, so nothing is sent
             print(f'model call refused: the record cannot be written ({type(exc).__name__})', file=sys.stderr, flush=True)
             return Ticket(who, job_kind, job_id, estimate, Refusal(
                 tr('模型调用的记录写不进去，所以这次没有调用模型。', 'The record of model calls cannot be written, so the model was not called.'), 503, 'ledger_unwritable', None))
-        return Ticket(who, job_kind, job_id, estimate)
 
     def settle(self, ticket: Ticket, *, surface: str, outcome: str, model, prompt_version, ms, tokens_in, tokens_out, cost, price_in, price_out, error_code=None,
                sent_json: str | None = None, kinds=()) -> int | None:
@@ -378,6 +426,8 @@ class Ledger:
         with contextlib.closing(self._connect()) as conn:
             conn.execute('BEGIN IMMEDIATE')
             try:
+                if ticket.hold is not None:
+                    conn.execute('DELETE FROM model_hold WHERE id = ?', (ticket.hold,))   # in the same write as the row that says what the call used
                 sent_id = None
                 if sent_json is not None:
                     digest = hashlib.sha256(sent_json.encode('utf-8')).hexdigest()
@@ -417,6 +467,20 @@ class Ledger:
                         'outcome': 'request' if outcome.startswith('blocked') else outcome, 'error': f'HTTP Error {status.group(1)}' if status else '',
                         'tokens_in': tokens_in, 'tokens_out': tokens_out, 'cost': cost})
         return out
+
+
+def _whole(text) -> int | None:
+    """A setting's text as a positive whole number, or None (unset, or not one: no cap)."""
+    try:
+        found = int(text)
+    except (TypeError, ValueError):
+        return None
+    return found if found > 0 else None
+
+
+def _share(text) -> int:
+    found = _whole(text)
+    return found if found is not None and found <= 100 else DEFAULT_SHARE
 
 
 def _busy() -> float:

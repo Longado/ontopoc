@@ -8,7 +8,6 @@ import json
 
 from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
 
 
@@ -80,8 +79,8 @@ def propose_name_variants(ontology: dict, bundle: dict, gateway) -> dict:
     request = {t: {'label': e['label'], 'names': [[v['value'], v['records']] for v in e['values']]} for t, e in catalog.items()}
     judgement = ask_model(gateway, 'variant_matcher', VARIANT_PROMPT_VERSION, VARIANT_SYSTEM_PROMPT, request, sent=model_ledger.Sent(kinds=('categories',)))   # the names of objects, with counts
     out['model'] = judgement.model
-    if judgement.failure == 'request':
-        return {**out, 'error': model_failure_text(judgement.message)}
+    if judgement.failure in ('request', 'blocked'):
+        return {**out, 'error': judgement.said()}
     if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict):
         return {**out, 'error': '模型返回的不是 JSON'}
     proposals = judgement.reply.get('groups')

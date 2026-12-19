@@ -33,7 +33,7 @@ class SettingsRoute(BackgroundCase):
             self.assertEqual(dict(sql(out, "SELECT key, value FROM setting WHERE key LIKE 'model_%'")), {'model_cap_tokens': '5000000', 'model_share_pct': '30'})
             status, body = admin.post(LIMITS, {'cap_tokens': None, 'off': True, 'share_pct': 30})
             self.assertEqual((status, body['cap_tokens'], body['off']), (200, None, True))
-            lines = sql(out, "SELECT who, element_id, before_json, after_json FROM log WHERE change = 'setting_changed' AND element_id LIKE 'setting:model%' ORDER BY id")
+            lines = sql(out, "SELECT who, element_id, before_json, after_json FROM log WHERE change = 'setting_changed' AND element_id LIKE 'setting:model%' ORDER BY rowid")
             changed = [(json.loads(b), json.loads(a)) for _, _, b, a in lines]
             self.assertIn(({'cap_tokens': None}, {'cap_tokens': 5_000_000}), changed)
             self.assertIn(({'off': False}, {'off': True}), changed)
@@ -92,7 +92,9 @@ class AskRefused(BackgroundCase):
 
     def used(self, out, name='ann'):
         user = sql(out, 'SELECT id FROM user WHERE username = ?', name)
-        return sql(out, 'SELECT COUNT(*) FROM ask_budget WHERE who = ?', f'user:{user[0][0]}')[0][0] if user else None
+        if not sql(out, "SELECT 1 FROM sqlite_master WHERE name = 'ask_budget'"):
+            return 0   # no ask has been made yet: the table is made by the first
+        return sql(out, 'SELECT COUNT(*) FROM ask_budget WHERE who = ?', f'user:{user[0][0]}')[0][0]
 
     def test_the_cap_refuses_an_ask_with_503_and_a_code_in_both_languages_and_the_model_is_not_asked_and_the_hourly_ask_is_kept(self):
         model = PlanModel(CHAIN)

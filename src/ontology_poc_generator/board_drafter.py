@@ -29,14 +29,13 @@ import re
 
 from ontology_poc_generator import model_ledger
 from ontology_poc_generator import dashboards
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.derived_properties import confirmed_columns
 from ontology_poc_generator.explorer import MAX_GROUPS, STAT_COLUMNS, VIA
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.object_types import _confirmers, _content, element_row, enum_id
 from ontology_poc_generator.object_views import view_id, view_visible
 from ontology_poc_generator.ontopoc_query import QueryError, _ident, compile_query, is_graph, param_names, to_text
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_questions import _catalog_for_model, _heavy, _inputs, query_catalog, scope
 
 AGENT = 'board_drafter'
@@ -427,9 +426,9 @@ def draft(conn, gateway, user: dict | None, payload) -> dict:
         calls.spend()
         judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, {**request, **({'fix': fix} if fix else {})}, sent=model_ledger.from_catalog(sent, sc['types']))
         model = judgement.model or model
-        if judgement.failure == 'request':
+        if judgement.failure in ('request', 'blocked'):
             if not slots:
-                raise BoardDraftRefused(model_failure_text(judgement.message), 502)
+                raise blocked_refusal(BoardDraftRefused(judgement.said(), judgement.status or 502), judgement)
             break   # a revision that did not come back: what the first reply gave stands
         problem = _reply_problem(judgement)
         if problem:

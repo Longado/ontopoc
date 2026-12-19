@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ontology_poc_generator import heavy_work, model_ledger, model_text
-from ontology_poc_generator.recognition import RecognitionError
+from ontology_poc_generator.recognition import RecognitionError, model_failure_text
 
 AGENTS = {
     'table_modeller': '表格建模员',
@@ -41,18 +41,42 @@ AGENTS = {
 class Judgement:
     reply: object | None   # the parsed JSON; None when the request failed or the reply was not JSON
     model: str | None
-    failure: str | None    # None, 'request' or 'not_json'
+    failure: str | None    # None, 'request', 'not_json', or 'blocked' (the call was not made: see `code`; never raised, every place answers it in its own words)
     message: str = ''
     content: str | None = None         # the reply's text when it was not JSON (a reply cut off mid-way can still be read up to the cut)
     finish_reason: str | None = None   # why the provider stopped ("length": at the output limit), when the gateway said
     usage: dict | None = None          # the provider's token counts, when the gateway said
     settings: dict | None = None       # the call's own max_tokens and reasoning: as the gateway says it sent them, else as asked
-    status: int | None = None          # the HTTP status a refusal to call (nobody known to ask, the record not writable) goes out under: 503; None for a call that was made
+    status: int | None = None          # the HTTP status a blocked call goes out under: 503; None for a call that was made
+    code: str | None = None            # why it was blocked: model_off, model_cap (the cap, or one actor's share of it), no_actor, ledger_unwritable
 
     @property
     def account_empty(self) -> bool:
-        """The one failure where trying again cannot help."""
+        """The one failure of a request where trying again cannot help."""
         return self.failure == 'request' and 'HTTP Error 402' in self.message
+
+    @property
+    def stops(self) -> bool:
+        """Where trying again cannot help: an empty account, or a call that was blocked (the next one would be too)."""
+        return self.account_empty or self.failure == 'blocked'
+
+    def said(self) -> str:
+        """What to tell the person of a failed request or a blocked call: a block's own sentence (it says what to do), a request's as model_failure_text words it."""
+        return self.message if self.failure == 'blocked' else model_failure_text(self.message)
+
+
+def blocked_code(message) -> str | None:
+    """The code (model_off, model_cap ...) of the block this thread last met when `message` is its sentence, else None: a refusal that went out with a block's own words
+    carries the block's code in the answer."""
+    found = getattr(_ASKED, 'blocked', None)
+    return found[1] if found and found[0] == message else None
+
+
+def blocked_refusal(exc: BaseException, judgement: 'Judgement') -> BaseException:
+    """`exc`, a place's own refusal made from a blocked judgement, marked with the block's code (what the route does with the person's hourly ask depends on it: the
+    off switch gives it back, the cap does not)."""
+    exc.code = judgement.code
+    return exc
 
 
 def reads_images(gateway, agent: str | None = None) -> bool:
@@ -81,7 +105,8 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     the call went out with (of the images, their count).
     `sent` (model_ledger.Sent): which column names and what kind of content this call's request holds, as the site says; the record of the call is made from the request as
     built as well, so a name the site did not declare is recorded too. A gateway that records (the service's) is asked first (`reserve`): when nobody is known to be asking, or
-    the record cannot be written, the model is not called and the judgement is a failed request (`status` 503, never counted as a call of this thread)."""
+    the record cannot be written, an admin turned the model off, or the month's cap (or the actor's share of it) is reached, the model is not called and the judgement is
+    `failure='blocked'` (`status` 503 and a `code`; never counted as a call of this thread, never raised)."""
     label = AGENTS[agent]   # a call under a name nobody defined does not go out
     started = time.monotonic()
     if images and not reads_images(gateway, agent):
@@ -95,7 +120,8 @@ def ask_model(gateway, agent: str, prompt_version: str, system_prompt: str, requ
     ticket = reserve(estimate) if reserve else None
     log = getattr(gateway, 'log_call', None)
     if ticket is not None and ticket.refusal is not None:   # nothing goes out; the refusal is a row of its own where one can be written
-        judgement = Judgement(None, None, 'request', ticket.refusal.message, status=ticket.refusal.status)
+        judgement = Judgement(None, None, 'blocked', ticket.refusal.message, status=ticket.refusal.status, code=ticket.refusal.code)
+        _ASKED.blocked = (ticket.refusal.message, ticket.refusal.code)   # the route that answers with this message adds its code (blocked_code)
         if log and ticket.refusal.outcome:
             log({'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'agent': agent, 'label': label, 'prompt_version': prompt_version, 'model': None,
                  'ms': int((time.monotonic() - started) * 1000), 'outcome': ticket.refusal.outcome, 'error': '',

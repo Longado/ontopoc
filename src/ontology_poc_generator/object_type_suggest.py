@@ -14,7 +14,6 @@ from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.object_types import (
     CODE_TYPES, TypeRefused, _readable_dataset, dataset_columns, check_definition, element_row, check_names_free, write_elements, type_id)
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_store import current_dataset, log_line
 
 SUGGEST_PROMPT_VERSION = 'object_types.v1'
@@ -69,8 +68,8 @@ def suggest_types(conn, gateway, names, purpose, who: str | None, now: str, user
                           sent=model_ledger.Sent.of(*((i, [c['name'] for c in d['columns']]) for i, d in zip(ids, datasets)), kinds=('names',)))
     task = {'at': now, 'datasets': [d['name'] for d in datasets], 'purpose': purpose, 'model': judgement.model, 'proposed': [], 'rejected': [], 'error': None}
     reply = judgement.reply
-    if judgement.failure == 'request':
-        task['error'] = model_failure_text(judgement.message)
+    if judgement.failure in ('request', 'blocked'):
+        task['error'] = judgement.said()
     elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('object_types'), list):
         task['error'] = tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')
     if task['error']:

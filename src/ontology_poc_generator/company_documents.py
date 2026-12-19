@@ -444,9 +444,9 @@ def build_document_ontology(bundle: dict, gateway, progress=None) -> dict:
                    'known_concepts': [{'key': k, 'label': c['label']} for k, c in concepts.items()]}
         judgement = ask_model(gateway, 'document_modeller', DOCUMENT_PROMPT_VERSION, DOCUMENT_SYSTEM_PROMPT, request, sent=model_ledger.PASSAGES)
         model = judgement.model or model
-        if judgement.failure == 'request':
-            errors.append({'code': 'model_request_failed', 'message': judgement.message})
-            if judgement.account_empty:
+        if judgement.failure in ('request', 'blocked'):
+            errors.append({'code': 'model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', 'message': judgement.message})
+            if judgement.stops:
                 break   # the next chunk would hit the same empty account
             continue
         if judgement.failure == 'not_json':

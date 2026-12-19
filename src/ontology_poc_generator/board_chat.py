@@ -15,11 +15,10 @@ import json
 
 from ontology_poc_generator import model_ledger
 from ontology_poc_generator import dashboards
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.board_drafter import AGENT, KINDS, BoardDraftRefused, Calls, _Drop, _component, _drafting_catalog, _dry_run, _readable, _reads, _shape, _shown
 from ontology_poc_generator.lang import english, tr
 from ontology_poc_generator.ontopoc_query import QueryError, compile_query, is_graph, param_names, to_text
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_questions import QaRefused, _catalog_for_model, _heavy, _inputs, reopen, scope
 
 PROMPT_VERSION = 'board_chat.v1'
@@ -350,8 +349,8 @@ def propose(conn, gateway, user: dict | None, payload) -> dict:
     calls = Calls()
     calls.spend()
     judgement = ask_model(gateway, AGENT, PROMPT_VERSION, system, request, sent=model_ledger.from_catalog(sent, sc['types']))
-    if judgement.failure == 'request':
-        raise BoardDraftRefused(model_failure_text(judgement.message), 502)
+    if judgement.failure in ('request', 'blocked'):
+        raise blocked_refusal(BoardDraftRefused(judgement.said(), judgement.status or 502), judgement)
     problem = None
     if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict) or not isinstance(judgement.reply.get('changes'), list):
         problem = tr('模型返回的不是 {"changes": [...]} 这样的对象', 'The model did not return an object like {"changes": [...]}')

@@ -59,7 +59,6 @@ from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import ENUM_PREFIX, TYPE_PREFIX, _content, _visible, element_row, enum_id, type_id
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import dataset_hidden, hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
 
@@ -1219,10 +1218,9 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             not_returned += [c for c in whose if c not in reached]
             if together:
                 interactions['returned'] = 'cut'
-        elif judgement.failure == 'request':
-            message = judgement.message
-            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(lambda: model_failure_text(message)),
-                           'stop': judgement.account_empty})
+        elif judgement.failure in ('request', 'blocked'):
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(judgement.said),
+                           'stop': judgement.stops})
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('cases'), list):
             failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}),
                            'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})

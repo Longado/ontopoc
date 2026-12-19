@@ -74,9 +74,9 @@ def build_org_ontology(bundle: dict, gateway, progress=None) -> dict:
                    'known': [{'key': k, 'type': e['org_type'], 'name': e['label']} for k, e in entities.items()]}
         judgement = ask_model(gateway, 'org_mapper', ORG_PROMPT_VERSION, ORG_SYSTEM_PROMPT, request, sent=model_ledger.PASSAGES)
         model = judgement.model or model
-        if judgement.failure == 'request':
-            errors.append({'code': 'model_request_failed', 'message': judgement.message})
-            if judgement.account_empty:
+        if judgement.failure in ('request', 'blocked'):
+            errors.append({'code': 'model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', 'message': judgement.message})
+            if judgement.stops:
                 break
             continue
         if judgement.failure == 'not_json' or not isinstance(judgement.reply, dict):

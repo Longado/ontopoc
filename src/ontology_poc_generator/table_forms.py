@@ -1,6 +1,6 @@
 """The text of every CREATE TABLE this repo has shipped, by table (scripts/harvest_table_history.py writes this file; do not edit it by hand).
 
-126 forms of 90 tables, read from 270 first-parent commits of main and the working tree. See workspace_backup."""
+127 forms of 90 tables, read from 270 first-parent commits of main and the working tree. See workspace_backup."""
 FORMS = {
     'action_batch': [
         "CREATE TABLE IF NOT EXISTS action_batch ( id INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT NOT NULL, action_version INTEGER NOT NULL, type_id TEXT NOT NULL, op TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('all', 'each')), set_json TEXT NOT NULL, set_versions_json TEXT NOT NULL, dataset TEXT NOT NULL, dataset_version INTEGER NOT NULL, params_json TEXT NOT NULL, reason TEXT, count INTEGER NOT NULL, skipped_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'withdrawn', 'expired', 'needs_look')), submitted_by TEXT, submitted_by_user_id INTEGER, submitted_at TEXT NOT NULL, token_id INTEGER, decided_by TEXT, decided_by_user_id INTEGER, decided_at TEXT, note TEXT, why TEXT, new_version INTEGER, undo_of INTEGER, idempotency_key TEXT, request_hash TEXT)",
@@ -178,6 +178,7 @@ FORMS = {
     ],
     'model_hold': [
         'CREATE TABLE IF NOT EXISTS model_hold (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, tokens INTEGER NOT NULL, at TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS model_hold (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, tokens INTEGER NOT NULL, at TEXT NOT NULL, user_id INTEGER)',
     ],
     'model_sent': [
         'CREATE TABLE IF NOT EXISTS model_sent (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, json TEXT NOT NULL)',

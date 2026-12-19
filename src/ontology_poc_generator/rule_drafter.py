@@ -34,7 +34,6 @@ from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_mod
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values, visible_type_ids
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records
 
@@ -564,8 +563,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                                                                                  "The model's reply nests too deep to read: nothing of it was kept for these clauses")})
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             replies.append((batch, [], judgement.model, True, judgement.settings))
-        elif judgement.failure == 'request':
-            failed.append({'clauses': [c['label'] for c in batch], 'reason': model_failure_text(judgement.message), 'stop': judgement.account_empty})
+        elif judgement.failure in ('request', 'blocked'):
+            failed.append({'clauses': [c['label'] for c in batch], 'reason': judgement.said(), 'stop': judgement.stops})
         elif cut is not None:
             replies.append((batch, cut, judgement.model, True, judgement.settings))
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('items'), list):

@@ -19,7 +19,6 @@ import re
 from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.pipeline_ops import AGGREGATIONS, CAST_TYPES, visible
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.lang import english, tr
 
 PARSE_VERSION, PLAN_VERSION, EXPLAIN_VERSION = 'pipeline_condition_parser.v1', 'pipeline_planner.v1', 'pipeline_explainer.v1'
@@ -230,8 +229,8 @@ def parse_condition(gateway, sentence: str, facts: list[dict], seen: dict, answe
     """{'raw' (what the model said), 'where' (what stands, or None), 'questions', 'cites', 'basis'} or {'error'}; with `raw` the model is not asked again (a person answered a question)."""
     if raw is None:
         got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'filter', 'sentence': sentence, 'columns': facts}, sent=_sent_of(facts))
-        if got.failure == 'request':
-            return {'error': model_failure_text(got.message)}
+        if got.failure in ('request', 'blocked'):
+            return {'error': got.said(), **({'status': got.status} if got.status else {})}
         if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('where'), dict):
             return {'error': tr('模型返回的不是约定的 JSON：要有 where', 'The model did not return the agreed JSON: it needs where')}
         raw = got.reply
@@ -243,8 +242,8 @@ def parse_condition(gateway, sentence: str, facts: list[dict], seen: dict, answe
 def parse_expression(gateway, sentence: str, facts: list[dict], functions: list[str]) -> dict:
     """{'name', 'expression', 'basis'} the model wrote for a calculated column, or {'error'}; the expression is for the caller to check against the columns."""
     got = ask_model(gateway, 'condition_parser', PARSE_VERSION, _in_language(PARSE_SYSTEM_PROMPT), {'task': 'calc', 'sentence': sentence, 'columns': facts, 'functions': functions}, sent=_sent_of(facts))
-    if got.failure == 'request':
-        return {'error': model_failure_text(got.message)}
+    if got.failure in ('request', 'blocked'):
+        return {'error': got.said(), **({'status': got.status} if got.status else {})}
     reply = got.reply
     if got.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('expression'), str) or not isinstance(reply.get('name'), str):
         return {'error': tr('模型返回的不是约定的 JSON：要有 name 和 expression', 'The model did not return the agreed JSON: it needs name and expression')}
@@ -257,8 +256,8 @@ def ask_plan(gateway, sentence: str, selected: dict) -> dict:
     """The model's draft as it said it ({'basis', 'steps'}), or {'error'}. `selected` is {node id: its column facts}."""
     got = ask_model(gateway, 'pipeline_planner', PLAN_VERSION, _in_language(PLAN_SYSTEM_PROMPT), {'sentence': sentence, 'selected': [{'id': i, 'columns': f} for i, f in selected.items()]},
                     sent=_sent_of([x for f in selected.values() for x in f]))
-    if got.failure == 'request':
-        return {'error': model_failure_text(got.message)}
+    if got.failure in ('request', 'blocked'):
+        return {'error': got.said(), **({'status': got.status} if got.status else {})}
     if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('steps'), list):
         return {'error': tr('模型返回的不是约定的 JSON：要有 steps', 'The model did not return the agreed JSON: it needs steps')}
     return got.reply
@@ -309,8 +308,8 @@ def settle_plan(raw: dict, selected: dict, seen: dict, taken: set[str], model: s
 def explain(gateway, steps: list[dict]) -> dict:
     """{'text', 'basis'} in plain words for the selected steps, or {'error'}."""
     got = ask_model(gateway, 'pipeline_explainer', EXPLAIN_VERSION, _in_language(EXPLAIN_SYSTEM_PROMPT), {'steps': steps}, sent=model_ledger.Sent.of((None, _step_columns(steps)), kinds=('names', 'categories')))   # the columns the steps name, and the values a filter was written with
-    if got.failure == 'request':
-        return {'error': model_failure_text(got.message)}
+    if got.failure in ('request', 'blocked'):
+        return {'error': got.said(), **({'status': got.status} if got.status else {})}
     if got.failure == 'not_json' or not isinstance(got.reply, dict) or not isinstance(got.reply.get('text'), str) or not got.reply['text'].strip():
         return {'error': tr('模型返回的不是约定的 JSON：要有 text', 'The model did not return the agreed JSON: it needs text')}
     return {'text': got.reply['text'].strip(), 'basis': str(got.reply.get('basis') or '')}

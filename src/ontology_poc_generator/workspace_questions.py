@@ -33,10 +33,9 @@ from ontology_poc_generator.object_types import (
     _latest_counts, limited_note, presented_row, rules_untrusted, settle_rules, stale_word, type_id, waiting_for_viewer)
 from ontology_poc_generator.ontopoc_query import MAX_LIST, TODAY, QueryError, canonical as canonical_query, compile_query, is_graph, measure_of, measure_parts, parse as parse_query, reads_today, to_text
 from ontology_poc_generator.object_views import describe, kept_positions, view_id, view_visible, view_waiting_for_viewer
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.ontology_questions import RANGES, ROWS_IN_SQL, _catalog, _resolve_field, answer_query, ask_questions, clean_used, graph_objects
 from ontology_poc_generator.public_ontology import build_graph, normalize_proposal
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.relation_checks import unmatched_answer, with_relation_gaps
 from ontology_poc_generator import reader_rows
 from ontology_poc_generator.reader_rows import reader_of
@@ -1927,8 +1926,8 @@ def _answered_in_text(conn, gateway, user: dict | None, question: str, sc: dict)
     system = TEXT_SYSTEM_PROMPT + ENGLISH_NOTE if english() else TEXT_SYSTEM_PROMPT
     version, system = (f'{TEXT_PROMPT_VERSION}+{ROWS_PROMPT_VERSION}', system + TEXT_ROWS_PROMPT) if ROW_ANSWERS else (TEXT_PROMPT_VERSION, system)   # after it, every word of it as it was
     judgement = ask_model(gateway, 'question_writer', version, system, request, sent=model_ledger.from_catalog(catalog, sc['types']))
-    if judgement.failure == 'request':
-        raise QaRefused(model_failure_text(judgement.message), 502)
+    if judgement.failure in ('request', 'blocked'):
+        raise blocked_refusal(QaRefused(judgement.said(), judgement.status or 502), judgement)
     reply = judgement.reply if isinstance(judgement.reply, dict) else None
     if reply is None:
         raise QaRefused(tr('模型返回的不是 JSON 对象', 'The model did not return a JSON object'), 502)
