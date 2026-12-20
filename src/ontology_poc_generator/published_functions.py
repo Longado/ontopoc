@@ -33,11 +33,11 @@ import sqlite3
 import time
 import unicodedata
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import pipeline_llm, pipeline_python, rights
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.name_text import refusal, refused_in_name, refused_in_prose, keeping
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.object_types import (
     ENGLISH_NAME, TypeRefused, _confirmers, _content, _visible, element_row, enum_id, held_note, presented_row, type_id, write_confirmation)
 from ontology_poc_generator.object_views import view_id, view_visible
@@ -696,9 +696,10 @@ def _ask_rows(conn, user: dict | None, gateway, model: dict, names: list[str], r
     answers, calls, failed = {}, [], []
     for key in distinct:
         started = time.monotonic()
-        got = ask_model(gateway, 'row_judge', pipeline_llm.PROMPT_VERSION, pipeline_llm.SYSTEM_PROMPT, json.loads(key))
-        if got.failure == 'request':
-            outcome, why = 'request', model_failure_text(got.message)
+        asked = json.loads(key)
+        got = ask_model(gateway, 'row_judge', pipeline_llm.PROMPT_VERSION, pipeline_llm.SYSTEM_PROMPT, asked, sent=model_ledger.Sent.of((None, list(asked.get('inputs') or {})), kinds=('rows',)))
+        if got.failure in ('request', 'blocked'):
+            outcome, why = 'request', got.said()
         elif got.failure == 'not_json' or not isinstance(got.reply, dict):
             outcome, why = 'not_json', tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')
         else:

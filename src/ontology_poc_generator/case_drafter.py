@@ -52,13 +52,13 @@ from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from urllib.parse import quote
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import case_check, change_walk, document_answers, model_text, rights, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, blocked_refusal, reads_images, text_depth
 from ontology_poc_generator.grammars import plain
 from ontology_poc_generator.lang import english, speaking, tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import ENUM_PREFIX, TYPE_PREFIX, _content, _visible, element_row, enum_id, type_id
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import dataset_hidden, hidden_values
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records, drafted_by_model, element_ids, import_records, now_text, records_sha256
 
@@ -1169,6 +1169,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             'observed': [] if withheld else observed_sent(records, case_check._Terms(vocabulary, states)), 'methods': list(METHODS), 'time_units': list(plain.UNITS),
             'comes_from': list(COMES_FROM) if records_set else [k for k in COMES_FROM if k != 'observed']}   # no run, no "observed"
     calls, replies, failed, model, settings, not_returned, cut_calls = Calls(), [], [], None, None, [], []
+    blocked_by = None   # the first call that was blocked (off, cap): when no batch comes back, it is why
     figures_seen, figures_sent, prompt_versions = set(), set(), set()
     plan = [(False, batch) for batch in batches] + ([(True, asked)] if len(asked) >= 2 else [])   # the interaction call last, over every clause asked
     interactions = {'asked': False, 'cases': 0, 'refused': 0, 'returned': None}
@@ -1196,7 +1197,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             system, prompt_version = system + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
             prompt_versions.add(prompt_version)
         judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
-                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None, sent=model_ledger.PASSAGES)   # clause text (and figures: images are not names)
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -1218,10 +1219,10 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             not_returned += [c for c in whose if c not in reached]
             if together:
                 interactions['returned'] = 'cut'
-        elif judgement.failure == 'request':
-            message = judgement.message
-            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(lambda: model_failure_text(message)),
-                           'stop': judgement.account_empty})
+        elif judgement.failure in ('request', 'blocked'):
+            blocked_by = judgement if judgement.failure == 'blocked' else blocked_by
+            failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}), 'reason': _both(judgement.said),
+                           'stop': judgement.stops})
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('cases'), list):
             failed.append({'clauses': whose, **({'pass': 'interactions'} if together else {}),
                            'reason': _both(lambda: tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'))})
@@ -1233,6 +1234,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                 interactions['returned'] = 'cut' if judgement.finish_reason == 'length' else 'whole'
     if not replies:
         first = failed[0]['reason'] if failed else _both(lambda: tr('没有起草任何条款', 'No clause was drafted'))
+        if blocked_by is not None:   # every batch was blocked (the switch is off, or the month's cap is reached): a 503 in the block's own words
+            raise blocked_refusal(DraftRefused(blocked_by.message, blocked_by.status or 503), blocked_by)
         raise DraftRefused(first['en' if english() else 'zh'], 502)
     descriptions = {(r.get('term') or '').strip(): (r.get('description') or '').strip() for r in (dataset_records(conn, vocab_dataset) if vocab_dataset else [])
                     if 'description' not in unsent}

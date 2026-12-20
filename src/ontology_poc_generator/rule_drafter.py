@@ -28,12 +28,12 @@ import json
 import re
 from contextlib import nullcontext
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import change_walk, document_answers, rule_items
-from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, reads_images, text_depth
+from ontology_poc_generator.agent_harness import MAX_JSON_DEPTH, _depth, ask_model, blocked_refusal, reads_images, text_depth
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_gateway import reasoning_for
 from ontology_poc_generator.object_types import TypeRefused, _content, element_row, limited_on, type_id, whole_type_row
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.type_access import hidden_values, visible_type_ids
 from ontology_poc_generator.workspace_store import current_dataset, dataset_records
 
@@ -532,6 +532,7 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
     dataset = current_dataset(conn, _content(vocab_row)['dataset'])
     base = {'catalogue': catalogue(), 'vocabulary': vocabulary_sent(dataset_records(conn, dataset) if dataset else [], unsent), 'states': states_sent(_content(states_row)['values'] if states_row else None)}
     calls, replies, failed, model, settings, limits = Calls(), [], [], None, None, limits_for(gateway)
+    blocked_by = None   # the first call that was blocked (off, cap): when no batch comes back, it is why
     figures = document_answers.figures_of(conn, doc['element_id'], data=True)   # read with the document, which this person may read
     images, seen, sent = reads_images(gateway, AGENT), [], []
     for n, batch in enumerate(batches):
@@ -549,7 +550,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
             request['figures'] = [{'id': f['id'], 'clause': f['clause']} for f in going]
             system, prompt_version = SYSTEM_PROMPT + FIGURE_PROMPT, f'{PROMPT_VERSION}+{FIGURE_PROMPT_VERSION}'
         judgement = ask_model(gateway, AGENT, prompt_version, system, request, MODEL_SECONDS, limits['max_tokens'], limits.get('reasoning'),
-                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None)
+                              [{'id': f['id'], 'mime': f['mime'], 'data': f['data']} for f in going] or None,
+                              sent=model_ledger.Sent(kinds=('passages', 'rows')))   # clause text, and the vocabulary's terms and values (rows of a dataset); figures are images, not names
         model = judgement.model or model
         settings = judgement.settings or settings
         reply = judgement.reply
@@ -562,8 +564,9 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
                                                                                  "The model's reply nests too deep to read: nothing of it was kept for these clauses")})
         elif judgement.failure == 'request' and judgement.finish_reason == 'length':   # cut off before it wrote anything (all of it thinking, say)
             replies.append((batch, [], judgement.model, True, judgement.settings))
-        elif judgement.failure == 'request':
-            failed.append({'clauses': [c['label'] for c in batch], 'reason': model_failure_text(judgement.message), 'stop': judgement.account_empty})
+        elif judgement.failure in ('request', 'blocked'):
+            blocked_by = judgement if judgement.failure == 'blocked' else blocked_by
+            failed.append({'clauses': [c['label'] for c in batch], 'reason': judgement.said(), 'stop': judgement.stops})
         elif cut is not None:
             replies.append((batch, cut, judgement.model, True, judgement.settings))
         elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('items'), list):
@@ -571,6 +574,8 @@ def draft(conn, gateway, user: dict | None, payload: dict, who: str | None, lock
         else:
             replies.append((batch, reply['items'], judgement.model, False, judgement.settings))
     if not replies:
+        if blocked_by is not None:   # every batch was blocked (the switch is off, or the month's cap is reached): a 503 in the block's own words
+            raise blocked_refusal(DraftRefused(failed[0]['reason'], blocked_by.status or 503), blocked_by)
         raise DraftRefused(failed[0]['reason'] if failed else tr('没有起草任何条款', 'No clause was drafted'), 502)
     if wordless:
         failed.append({'clauses': wordless, 'reason': _figure_only_reason(wordless)})

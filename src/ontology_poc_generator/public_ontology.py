@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.agent_harness import ask_model
 
 ROLES = ('event', 'affected_object', 'mechanism', 'signal')
@@ -826,11 +827,12 @@ def auto_build_ontology(bundle: dict, gateway, profile: Profile | None = None, p
     report = progress or (lambda stage, detail: None)
     while True:
         report('propose', {'attempt': len(attempts) + 1})
-        judgement = ask_model(gateway, 'table_modeller', profile.prompt_version, profile.prompt, request)
+        judgement = ask_model(gateway, 'table_modeller', profile.prompt_version, profile.prompt, request,
+                              sent=model_ledger.Sent.of((None, [p for s in catalog.values() for p in s['fields']]), kinds=('names', 'examples', 'categories')))
         model = judgement.model or model
         candidate = judgement.reply
-        if judgement.failure == 'request':
-            result = {'errors': [_error('model_request_failed', judgement.message)], 'metrics': None}
+        if judgement.failure in ('request', 'blocked'):
+            result = {'errors': [{**_error('model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', judgement.message), **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})}], 'metrics': None}
         elif judgement.failure == 'not_json':
             result = {'errors': [_error('invalid_response', 'model response is not JSON')], 'metrics': None}
         else:
@@ -845,7 +847,7 @@ def auto_build_ontology(bundle: dict, gateway, profile: Profile | None = None, p
             drafted = (candidate, result, model)
         if not result['errors'] and candidate is not None and not data_retry:
             verified = (candidate, result, model)
-        if judgement.account_empty or len(attempts) - min(unreadable(), 1) >= MAX_MODELER_ATTEMPTS:
+        if judgement.stops or len(attempts) - min(unreadable(), 1) >= MAX_MODELER_ATTEMPTS:
             break
         if judgement.failure:   # no draft in the reply (not JSON, request failed): asked again, unchanged, and not counted as a draft
             if data_retry or (len(attempts) > 1 and attempts[-2].get('unreadable')):   # but not twice in a row, nor when only the data's retry was left

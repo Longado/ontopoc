@@ -41,7 +41,8 @@ import threading
 import time
 import unicodedata
 
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator import model_ledger
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.answer_checks import refusal as unmet_refusal
 from ontology_poc_generator.code_meanings import codes_for_label
 from ontology_poc_generator.lang import english, tr
@@ -50,7 +51,6 @@ from ontology_poc_generator.type_access import hidden_values
 from ontology_poc_generator.ontopoc_query import MAX_STEPS, QueryError, compile_query, is_graph, measure_of, parse as parse_query, to_text
 from ontology_poc_generator.ontology_questions import condition_normalizer, _types as _ontology_types
 from ontology_poc_generator.public_ontology import normalize_proposal
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator import workspace_questions as wq
 
 PROGRESS = threading.local()   # .hook(done, current): set by ask_tasks around a question run in the background
@@ -665,6 +665,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
     else:
         turns, dropped = earlier(conn, user, conversation)
     request = {'asked': question, 'ontology': catalog, **({'definitions': definitions} if definitions else {}), **({'earlier': turns} if turns else {})}
+    declared = model_ledger.from_catalog(catalog, sc['types'], ('names', 'categories') + (('turns',) if turns else ()))   # what the record says went out: the same cut catalog, and the person's earlier turns
     system = STEPS_SYSTEM_PROMPT + wq.ENGLISH_NOTE if english() else STEPS_SYSTEM_PROMPT
     version = STEPS_PROMPT_VERSION
     if profile is not None:   # the team's instructions, below every rule
@@ -698,9 +699,9 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             asking = {**request, **({'outside': outside['block']} if outside else {})}
             if problem is not None:
                 asking = {**asking, 'problem': problem, **({'previous_reply': reply} if reply is not None else {})}
-            judgement = ask_model(gateway, 'question_writer', version, system, asking)
-            if judgement.failure == 'request':
-                raise wq.QaRefused(model_failure_text(judgement.message), 502)
+            judgement = ask_model(gateway, 'question_writer', version, system, asking, sent=declared.plus('passages') if outside else declared)   # outside tools' text is passages
+            if judgement.failure in ('request', 'blocked'):   # a blocked call (off, cap, share) is a 503 in its own words; a request that failed is a 502
+                raise blocked_refusal(wq.QaRefused(judgement.said(), judgement.status or 502), judgement)
             model, reply = judgement.model, judgement.reply
             if calls == 1 and profile is not None and judgement.failure is None and isinstance(reply, dict) and reply.get('functions'):   # a function call instead of a plan: code runs it, no second call
                 reasoning = str(reply.get('reasoning') or '')
@@ -744,7 +745,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
             return None
         used['n'] += 1
         block = {'after_step': after, 'steps_left': left, 'results': results, 'remaining': [{'step': s['n'], 'query': s['written']} for s in rest]}
-        judgement = ask_model(gateway, 'question_writer', version, system, {**request, 'replan': block})
+        judgement = ask_model(gateway, 'question_writer', version, system, {**request, 'replan': block}, sent=declared)
         if judgement.failure is not None or not isinstance(judgement.reply, dict):
             return 'keep', None, True
         reply_ = judgement.reply
@@ -766,7 +767,7 @@ def _answer(conn, gateway, user: dict | None, question: str, sc: dict, conversat
         if used['n'] >= ask_calls() or left < 1:
             return None
         used['n'] += 1
-        judgement = ask_model(gateway, 'question_writer', f'{version}+{REPLAN_VERSION}', system + REPLAN_NOTE, {**request, 'replan': {'steps_left': left, 'results': results}})
+        judgement = ask_model(gateway, 'question_writer', f'{version}+{REPLAN_VERSION}', system + REPLAN_NOTE, {**request, 'replan': {'steps_left': left, 'results': results}}, sent=declared)
         if judgement.failure is not None:
             return None
         try:

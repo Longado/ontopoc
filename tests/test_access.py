@@ -69,7 +69,7 @@ class RouteTableTests(unittest.TestCase):
                 ('GET', '/api/workspace/mcp-servers', 'builder'), ('GET', '/api/workspace/mcp-servers/depot', 'builder'), ('GET', '/api/workspace/outside-calls', 'viewer'),
                 ('POST', '/api/workspace/mcp-servers', 'admin'), ('POST', '/api/workspace/mcp-servers/test', 'admin'), ('POST', '/api/workspace/mcp-servers/update', 'admin'),
                 ('POST', '/api/workspace/mcp-servers/delete', 'admin'),
-                ('POST', '/api/workspace/model/choose', 'admin'),
+                ('POST', '/api/workspace/model/choose', 'admin'), ('POST', '/api/workspace/model/limits', 'admin'), ('GET', '/api/workspace/model/calls', 'admin'),
                 ('GET', '/api/workspace/case-sets/history', 'builder'), ('GET', '/api/workspace/case-sets/choices', 'builder'), ('GET', '/api/workspace/case-sets/export', 'builder'),
                 ('GET', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates', 'builder'), ('POST', '/api/workspace/case-templates/update', 'builder'),
                 ('POST', '/api/workspace/case-templates/confirm', 'builder'),
@@ -580,7 +580,9 @@ NEW_ROUTES = {
     ('GET', r'/api/workspace/audit(/export)?'): ('viewer', 'builder', 'admin'),   # the workspace log, each reader's own share of it (audit_log)
     ('GET', r'/api/workspace/audit/verify'): ('admin',),   # the chain check reads every line
     ('GET', r'/api/workspace/model'): ('admin',),   # the Model page (model_page): the model, the service state, the limits and the recent calls; never a key
+    ('GET', r'/api/workspace/model/calls'): ('admin',),   # the record of model calls as CSV or JSON (model_export); never a token
     ('POST', r'/api/workspace/model/choose'): ('admin',),   # an admin chooses the active model for a place (model_choice); never a token
+    ('POST', r'/api/workspace/model/limits'): ('admin',),   # an admin sets the month's cap, the share of it one person may use and the off switch (model_ledger); never a token
     ('POST', r'/api/workspace/actions/batch(/(decide|withdraw|undo))?'): ('builder', 'admin'),   # one action over an object set (action_batches)
     ('POST', r'/api/workspace/actions/notify/(preview|test|resend)'): ('builder', 'admin'),   # a notice's text for one object, a test send to oneself, an e-mail sent again (notices)
 }

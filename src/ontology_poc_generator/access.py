@@ -110,6 +110,8 @@ TABLE: list[tuple[str, str, str, object]] = [
     ('POST', r'/api/workspace/mcp-servers(/(update|delete|test))?', 'admin', 'admin'),   # register, change, delete and test one: an admin at the page (SIGNED_IN_POSTS); test reaches the outside server
     ('GET', r'/api/workspace/audit(/export)?', 'viewer', None),   # the workspace log: every line to an admin, a builder the elements they may open and their own, a viewer their own, a token its own; the export is the same lines as CSV (audit_log)
     ('GET', r'/api/workspace/audit/verify', 'admin', None),   # the chain check over every line of the log (audit_log.verify)
+    ('GET', r'/api/workspace/model/calls', 'admin', None),   # the record of model calls as CSV or JSON, for an admin at the page (a token is refused by the handler: TOKEN_REFUSED_GETS); model_export
+    ('POST', r'/api/workspace/model/limits', 'admin', 'admin'),   # an admin sets the month's cap on model tokens, the share of it one person may use and the off switch (a token is refused: SIGNED_IN_POSTS); model_limits
     ('POST', r'/api/workspace/model/choose', 'admin', 'admin'),   # an admin chooses the active model of a place from the configured list (a token is refused: SIGNED_IN_POSTS); no credential is touched (model_choice)
     ('GET', r'/api/workspace/model', 'admin', None),   # the Model page: the model each place uses, the service state, the limits, the recent calls; an admin at the page (a token is refused by the handler), never a key (model_page)
     ('GET', r'/api/workspace/outside-calls', 'viewer', None),   # the log of outside tool calls: every line for a builder at the page (inputs of others' only to one no rule limits), a token's own, a viewer's own (outside_mcp)
@@ -351,7 +353,7 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
                    # a value type or a shared property is written, edited and deleted by a builder at the page: no token writes one (shared_definitions, D17)
                    '/api/workspace/shared', '/api/workspace/shared/update', '/api/workspace/shared/delete',
                    # a measure is written, edited and deleted by a builder at the page: no token writes one (measures, D17)
-                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS + ('/api/workspace/model/choose',) + ACCESS_POSTS
+                   '/api/workspace/measures', '/api/workspace/measures/update', '/api/workspace/measures/delete') + SOURCE_POSTS + MCP_SERVER_POSTS + ('/api/workspace/model/choose', '/api/workspace/model/limits') + ACCESS_POSTS
 
 
 # The only admin-role POSTs a request that carries a token may call. Empty: every admin POST of the table sets who sees what (row rules, column access, type
@@ -359,6 +361,10 @@ SIGNED_IN_POSTS = ('/api/workspace/needed', '/api/workspace/needed/update', '/ap
 # 2026-12, finding 1). A new admin route is refused to tokens until someone lists it here on purpose, with the reason beside it, and in
 # tests/test_token_no_access_change.py.
 TOKEN_ADMIN_POSTS: tuple[str, ...] = ()
+
+
+# Reads only a person at the page may make: a request that carries a token is refused by the handler, even an admin's (the Model page and the record of model calls).
+TOKEN_REFUSED_GETS = ('/api/workspace/model', '/api/workspace/model/calls')
 
 
 def token_allows(method: str, path: str) -> bool:

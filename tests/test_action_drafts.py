@@ -93,14 +93,14 @@ class DraftTests(Workspace):
             self.assertIn('已交付', d['asked_text'])
             self.assertEqual([x['id'] for x in got['definitions']][:2], ['objaction:改订单状态', 'objtype:order'])
             self.assertEqual(got['types'], [{'id': 'order', 'name': '订单'}])
-            # over HTTP the asked question is kept, as every question is; nothing else changes but the hourly ask count
+            # over HTTP the asked question is kept, as every question is; nothing else changes but the hourly ask count and the record of the call
             before = tables(folder / 'workspace.sqlite')
             status, body = self.ask(team['ann'], question, draft('改订单状态', {'订单号': IN_PRODUCTION}, {'状态码': '已交付'}))
             self.assertEqual((status, body['status']), (200, 'draft'), body)
             self.assertEqual(body['draft']['params'], {'状态码': '0'})   # a meaning written as its label is the one code that has it
             after = tables(folder / 'workspace.sqlite')
             changed = {n for n in after if after[n] != before.get(n)}
-            self.assertLessEqual(changed, {'qa_question', 'sqlite_sequence', 'ask_budget', 'session'}, changed)
+            self.assertLessEqual(changed, {'qa_question', 'sqlite_sequence', 'ask_budget', 'session', 'model_call', 'model_sent', 'model_call_answer'}, changed)   # an ask is also a row of the record of model calls, the set of columns it sent and the tie to its answer
             self.assertEqual(len(after['qa_question']), len(before['qa_question']) + 1)
             self.assertEqual(records(folder / 'workspace.sqlite'), [])
             kept = json.loads(sqlite3.connect(folder / 'workspace.sqlite').execute('SELECT answer_json FROM qa_question WHERE id = ?', (body['id'],)).fetchone()[0])

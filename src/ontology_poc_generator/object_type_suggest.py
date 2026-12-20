@@ -7,13 +7,13 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.assistant_checks import type_assumptions, type_self_check
 from ontology_poc_generator.draft_receipts import issue, type_fingerprint
 from ontology_poc_generator.lang import english, tr
-from ontology_poc_generator.agent_harness import ask_model
+from ontology_poc_generator.agent_harness import ask_model, blocked_refusal
 from ontology_poc_generator.object_types import (
     CODE_TYPES, TypeRefused, _readable_dataset, dataset_columns, check_definition, element_row, check_names_free, write_elements, type_id)
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_store import current_dataset, log_line
 
 SUGGEST_PROMPT_VERSION = 'object_types.v1'
@@ -36,16 +36,18 @@ SYSTEM_PROMPT = """你在帮顾问从数据集里建议对象类型。一个对�
 """
 
 
-def _described(conn, names: list[str], user: dict | None) -> list[dict]:
-    out = []
+def _described(conn, names: list[str], user: dict | None) -> tuple[list[dict], list[int]]:
+    """(what the model is shown of each dataset, the datasets' ids): the ids stay with the record of the call and are not sent."""
+    out, ids = [], []
     for name in names:
         dataset = _readable_dataset(conn, name, user)
         if dataset is None:
             raise TypeRefused(tr(f'没有叫“{name}”的数据集', f'No dataset named “{name}”'), 404)
+        ids.append(dataset['id'])
         out.append({'name': name, 'rows': dataset['rows_stored'], 'columns': [
             {'name': column, 'type': c['type'], 'distinct': c['distinct'], 'empty': c['missing'], 'all_different': c['missing'] == 0 and c['distinct'] == dataset['rows_stored']}
             for column, c in dataset_columns(conn, dataset['id']).items()]})
-    return out
+    return out, ids
 
 
 def _task_line(conn, who: str | None, after: dict) -> None:
@@ -61,14 +63,17 @@ def suggest_types(conn, gateway, names, purpose, who: str | None, now: str, user
     if not isinstance(purpose, str) or len(purpose.strip()) > MAX_PURPOSE:
         raise TypeRefused(tr(f'建模目的最多 {MAX_PURPOSE} 个字', f'The modelling purpose is at most {MAX_PURPOSE} characters'))
     purpose = purpose.strip()
-    datasets = _described(conn, list(dict.fromkeys(names)), user)
-    judgement = ask_model(gateway, 'type_suggester', SUGGEST_PROMPT_VERSION, suggest_prompt(), {'purpose': purpose, 'datasets': datasets}, MODEL_SECONDS)
+    datasets, ids = _described(conn, list(dict.fromkeys(names)), user)
+    judgement = ask_model(gateway, 'type_suggester', SUGGEST_PROMPT_VERSION, suggest_prompt(), {'purpose': purpose, 'datasets': datasets}, MODEL_SECONDS,
+                          sent=model_ledger.Sent.of(*((i, [c['name'] for c in d['columns']]) for i, d in zip(ids, datasets)), kinds=('names',)))
     task = {'at': now, 'datasets': [d['name'] for d in datasets], 'purpose': purpose, 'model': judgement.model, 'proposed': [], 'rejected': [], 'error': None}
     reply = judgement.reply
-    if judgement.failure == 'request':
-        task['error'] = model_failure_text(judgement.message)
+    if judgement.failure in ('request', 'blocked'):
+        task['error'] = judgement.said()
     elif judgement.failure == 'not_json' or not isinstance(reply, dict) or not isinstance(reply.get('object_types'), list):
         task['error'] = tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON')
+    if judgement.failure == 'blocked':   # nothing was asked: no task line, a 503 in the block's own words
+        raise blocked_refusal(TypeRefused(judgement.message, judgement.status or 503), judgement)
     if task['error']:
         _task_line(conn, who, task)
         raise TypeRefused(task['error'], 502)

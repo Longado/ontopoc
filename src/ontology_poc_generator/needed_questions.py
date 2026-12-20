@@ -48,6 +48,7 @@ import threading
 import traceback
 import uuid
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator import model_text
 from ontology_poc_generator.accounts import transaction, two_person
@@ -590,6 +591,11 @@ class _RunGateway:
             self.failure = str(exc)[:200]
             raise
 
+    def reserve(self, estimate: int):
+        """The service's record asks first (model_ledger); a gateway with none has nothing to ask."""
+        reserve = getattr(self._gateway, 'reserve', None)
+        return reserve(estimate) if reserve else None
+
     def log_call(self, record: dict) -> None:
         log = getattr(self._gateway, 'log_call', None)
         if log:
@@ -787,6 +793,12 @@ def start(conn, gateway, user: dict | None, payload: dict, connect) -> dict:
 
 
 def _execute(conn, gateway, user: dict | None, run_id: int, owner: str, rows: list[dict], repeats: int) -> None:
+    """The run, recorded as the run of the person who started it (model_ledger): every model call it makes is that person's and this run's."""
+    with model_ledger.acting('run', 'run', run_id, user=user):
+        _execute_run(conn, gateway, user, run_id, owner, rows, repeats)
+
+
+def _execute_run(conn, gateway, user: dict | None, run_id: int, owner: str, rows: list[dict], repeats: int) -> None:
     """Ask each question, judge it and store the run once. A model that cannot be reached, or any error, stops it: the questions not asked come back as not run,
     and the run is closed as stopped with the calls it made."""
     counted = _RunGateway(gateway, conn, run_id)

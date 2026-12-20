@@ -22,7 +22,7 @@ form of the same SQL), how many answers were worked out in SQLite and how many w
 sent; an admin also reads each one's default and setting."""
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work, import_limits, notice_email, outside_mcp, pipeline_python, query_sql, source_connect, source_rest, writeback
+from ontology_poc_generator import heavy_work, import_limits, model_ledger, notice_email, outside_mcp, pipeline_python, query_sql, source_connect, source_rest, writeback
 from ontology_poc_generator.model_gateway import model_missing
 from ontology_poc_generator.needed_questions import _one_moment
 
@@ -50,6 +50,15 @@ def _python(conn, user: dict | None) -> dict:
     return _state(found['code'] or 'unavailable', action, setting)
 
 
+def _model(conn, gateway) -> dict:
+    """No key, else switched off by an admin (the setting model_off, read from the file), else ready."""
+    missing = model_missing(gateway)
+    if missing is not None:
+        return _state(missing, 'set_env', 'DEEPSEEK_API_KEY, OPENROUTER_API_KEY')
+    switched = conn.execute('SELECT value FROM setting WHERE key = ?', (model_ledger.OFF_SETTING,)).fetchone()
+    return _state('switched_off', 'switch_on', model_ledger.OFF_SETTING) if switched and switched[0] == '1' else _state(None)
+
+
 def report(conn, user: dict | None, gateway) -> dict:
     """{'capabilities': {name: {available, reason, action[, setting]}}, 'admin'}: `setting` (an environment variable, a package, a command or a settings key) only
     for an admin."""
@@ -58,7 +67,7 @@ def report(conn, user: dict | None, gateway) -> dict:
         python = _python(conn, user)
         email = _state(None if notice_email.ready(conn) else 'no_mail_server', 'set_up_email', 'smtp')
     found = {
-        'model': _state(model_missing(gateway), 'set_env', 'DEEPSEEK_API_KEY, OPENROUTER_API_KEY'),
+        'model': _model(conn, gateway),
         'rest_hosts': _state(source_rest.hosts_missing(source_rest.ALLOW_ENV), 'set_env', source_rest.ALLOW_ENV),
         **{kind: _state(source_connect.driver_missing(kind), 'install', SOURCES_EXTRA) for kind in source_connect.KINDS},
         'python_step': python,

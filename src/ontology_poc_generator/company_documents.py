@@ -17,6 +17,7 @@ import tempfile
 from xml.etree import ElementTree
 import zipfile
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator.company_sources import DEFAULT_PURPOSE, MAX_BYTES
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.lang import tr
@@ -441,11 +442,11 @@ def build_document_ontology(bundle: dict, gateway, progress=None) -> dict:
             progress('chunk', {'index': index, 'total': len(chunks)})
         request = {'purpose': bundle['decision'], 'text': chunk,
                    'known_concepts': [{'key': k, 'label': c['label']} for k, c in concepts.items()]}
-        judgement = ask_model(gateway, 'document_modeller', DOCUMENT_PROMPT_VERSION, DOCUMENT_SYSTEM_PROMPT, request)
+        judgement = ask_model(gateway, 'document_modeller', DOCUMENT_PROMPT_VERSION, DOCUMENT_SYSTEM_PROMPT, request, sent=model_ledger.PASSAGES)
         model = judgement.model or model
-        if judgement.failure == 'request':
-            errors.append({'code': 'model_request_failed', 'message': judgement.message})
-            if judgement.account_empty:
+        if judgement.failure in ('request', 'blocked'):
+            errors.append({'code': 'model_blocked' if judgement.failure == 'blocked' else 'model_request_failed', 'message': judgement.message, **({'blocked': judgement.code} if judgement.failure == 'blocked' else {})})
+            if judgement.stops:
                 break   # the next chunk would hit the same empty account
             continue
         if judgement.failure == 'not_json':

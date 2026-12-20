@@ -104,12 +104,12 @@ def parse(conn, engine, payload: dict, user: dict | None, llm: LlmService | None
         if kind == 'filter':
             drafted = _settled(lambda: parse_condition(gateway, sentence, facts, seen, answers, _confirmed_by(conn, found['ctx'], meaning_ids, columns), raw), raw)
             if 'error' in drafted:
-                raise TypeRefused(drafted['error'], 409)
+                raise TypeRefused(drafted['error'], drafted.get('status', 409))
             check = {'ok': False, 'error': tr('没有一个条件能先写下来：先回答下面的问题', 'No condition could be drafted yet. Answer the questions below first')} if drafted['where'] is None else _checked_filter(drafted['where'], compiled['columns'], found['ctx'])
             return {**out, **drafted, 'check': check}
         drafted = parse_expression(gateway, sentence, facts, FUNCTIONS)
         if 'error' in drafted:
-            raise TypeRefused(drafted['error'], 409)
+            raise TypeRefused(drafted['error'], drafted.get('status', 409))
         result = compile_expression(drafted['expression'], [{'name': c['name'], 'type': c['type']} for c in columns])
         check = {'ok': True, 'type': result['type']} if result['ok'] else {'ok': False, 'error': result['errors'][0]['message']}
         return {**out, **drafted, 'questions': [], 'cites': [], 'check': check}
@@ -165,7 +165,7 @@ def _draft(conn, engine, payload: dict, user: dict | None, llm: LlmService | Non
             by[i] = _confirmed_by(conn, found['ctx'], meaning_ids, compiled[i]['columns'])
         asked = ask_plan(gateway, sentence, facts) if raw is None else raw
         if 'error' in asked:
-            raise TypeRefused(asked['error'], 409)
+            raise TypeRefused(asked['error'], asked.get('status', 409))
         merged_by = {c: w for i in selected for c, w in by[i].items()}
         elements = {c['name']: meaning_ids[c['origin']] for i in selected for c in visible(compiled[i]['columns']) if c.get('origin') in found['ctx']['meanings'] and c.get('origin') in meaning_ids}
     finally:
@@ -207,6 +207,6 @@ def explain_steps(conn, engine, payload: dict, user: dict | None, llm: LlmServic
     steps = [s for s in found['content']['spec']['steps'] if s['id'] in selected]
     said = explain(gateway, pipeline_python.without_code(steps))   # a Python step's code never goes to the model: its settings (what it reads and writes) do
     if 'error' in said:
-        raise TypeRefused(said['error'], 409)
+        raise TypeRefused(said['error'], said.get('status', 409))
     return {**said, 'selected': selected, 'label': tr('AI 写的说明，供读的人参考；以步骤的设置为准', 'Explained by AI, for reading only. The step settings are what counts'),
             'sees': {'text': tr('会把选中步骤的设置发给模型，设置里写的具体取值（比如过滤条件里的客户名、编号）也在内；不发数据行，不发取值统计，也不发 Python 代码。', 'The settings of the selected steps are sent to the model, including the values written in them (for example a customer name or id in a filter). No data rows and no value counts are sent, and no Python code.')}}

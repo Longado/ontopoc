@@ -333,6 +333,7 @@ CALLS = [
     ('GET', '/api/workspace/audit/export', None),   # the same lines as CSV
     ('GET', '/api/workspace/audit/verify', None),   # the chain check: an admin's, refused to both readers
     ('GET', '/api/workspace/model', None),   # the Model page: an admin's, refused to both readers
+    ('GET', '/api/workspace/model/calls?format=json', None),   # the record of model calls as a download (model_export): an admin's, refused to both readers
     ('GET', '/api/workspace/profile-links', None),   # agent links (profile_links): the ones shared with the reader, and for a builder every link with its readers and uses
     ('POST', '/api/workspace/ask', {'question': QUESTION, 'link': '{link}'}),   # through the link the profile was published with, to both readers: their own ask through it
     ('GET', '/api/workspace/ask', None),
@@ -461,6 +462,7 @@ POST_CLASSES = {
     '/api/workspace/profiles(/(update|confirm))?': TRACE + '; ' + WRITES + ' (an agent profile, put forward by a person at the page and confirmed by another: agent_profiles)',
     '/api/workspace/profile-links(/revoke)?': TRACE + '; ' + WRITES + ' (an agent link published, extended or revoked by a person at the page: profile_links)',
     '/api/workspace/model/choose': WRITES + ' (an admin at the page chooses the active model of a place from the configured list; no credential is touched: model_choice)',
+    '/api/workspace/model/limits': WRITES + ' (an admin at the page sets the month\'s cap on model tokens, the share one person may use, and the off switch: model_ledger)',
     '/api/workspace/mcp-servers(/(update|delete|test))?': WRITES + '; test reaches an outside MCP server (an admin at the page: outside_mcp)',
     '/api/workspace/profiles/skills(/delete)?': TRACE + '; ' + WRITES + ' (a skill folder imported onto an agent profile, replaced or deleted by a person at the page, which puts the profile forward again: skill_import)',
     '/api/workspace/change-walk': TRACE + '; ' + 'the walk a new version of a document would make, worked out on a copy of the workspace that is thrown away: ' + DRAFT,

@@ -20,11 +20,11 @@ import hashlib
 import json
 import time
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import heavy_work
 from ontology_poc_generator.agent_harness import ask_model
 from ontology_poc_generator.pipeline_funcs import number_text
 from ontology_poc_generator.pipeline_ops import _new_name, visible
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_store import now_text
 from ontology_poc_generator import lang
 from ontology_poc_generator.lang import tr
@@ -324,9 +324,9 @@ def judge(gateway, eff: dict, request: dict) -> dict:
     will not mend). Nothing is kept here."""
     if gateway is None:
         return {'status': 'failed', 'values': None, 'message': tr('本机服务没有模型凭据，不能调用模型', 'This server has no model credentials, so the model cannot be called'), 'raw': None, 'request_failed': True}
-    got = ask_model(gateway, 'row_judge', PROMPT_VERSION, SYSTEM_PROMPT, request)
-    if got.failure == 'request':
-        return {'status': 'failed', 'values': None, 'message': model_failure_text(got.message), 'raw': None, 'request_failed': True}
+    got = ask_model(gateway, 'row_judge', PROMPT_VERSION, SYSTEM_PROMPT, request, sent=model_ledger.Sent.of((None, list(request.get('inputs') or {})), kinds=('rows',)))
+    if got.failure in ('request', 'blocked'):   # a blocked row stops the rows after it (call_many), as a request that failed does
+        return {'status': 'failed', 'values': None, 'message': got.said(), 'raw': None, 'request_failed': True}
     if got.failure == 'not_json' or not isinstance(got.reply, dict):
         return {'status': 'failed', 'values': None, 'message': tr('模型返回的不是约定的 JSON', 'The model did not return the agreed JSON'), 'raw': None, 'request_failed': False}
     return {**parse_reply(eff, got.reply), 'raw': json.dumps(got.reply, ensure_ascii=False), 'request_failed': False}

@@ -7,7 +7,7 @@ and how many rows it looked at, so a later stage can show the evidence behind a 
 """
 from __future__ import annotations
 
-from ontology_poc_generator import heavy_work, log_chain, schema_version
+from ontology_poc_generator import heavy_work, log_chain, model_ledger, schema_version
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.model_text import normal, noted_runs, sentences, text_runs
 from ontology_poc_generator.name_text import resolve_name
@@ -272,7 +272,7 @@ def added_columns() -> dict:
 
 def legacy_open(conn) -> None:
     """Step 1 of schema_version: what opening a workspace did before it had a version, unchanged. Every part is safe to repeat and looks again under the write lock."""
-    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA)
+    conn.executescript(SCHEMA + ACCOUNTS_SCHEMA + RIGHTS_SCHEMA + model_ledger.SCHEMA)   # the record of model calls (step 2) is in the shape of a new file
     for table, column in LEGACY_COLUMNS:
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:   # a file made before the column existed
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {_legacy_declared(column)}')

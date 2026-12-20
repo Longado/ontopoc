@@ -33,11 +33,11 @@ import json
 import re
 import unicodedata
 
+from ontology_poc_generator import model_ledger
 from ontology_poc_generator import agent_harness, ask_budget, marker_text
 from ontology_poc_generator.accounts import transaction, two_person
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.rights import withheld
-from ontology_poc_generator.recognition import model_failure_text
 from ontology_poc_generator.workspace_store import current_dataset, log_write
 
 PROMPT_VERSION = 'memory.v1'
@@ -674,10 +674,11 @@ def propose(conn, gateway, user: dict | None, payload: dict) -> dict:
         _refuse('没有可用的模型，不能起草记忆', 'No model is set up, so memory cannot be proposed', 503, 'no_model')
     turns, source = _source(conn, user, payload.get('thread'))
     ask_budget.take(conn, user)
-    judgement = agent_harness.ask_model(gateway, 'memory_writer', WRITER_VERSION, SYSTEM_PROMPT, {'turns': turns, 'limits': limits()})
+    judgement = agent_harness.ask_model(gateway, 'memory_writer', WRITER_VERSION, SYSTEM_PROMPT, {'turns': turns, 'limits': limits()}, sent=model_ledger.Sent(kinds=('turns',)))
     if judgement.failure is not None:
-        ask_budget.give_back(conn, user)
-        raise MemoryRefused(model_failure_text(judgement.message) if judgement.failure == 'request' else tr('模型的回答读不出来', 'The model\'s reply could not be read'), 502)
+        if judgement.code != 'model_cap':   # the cap's refusal is an ask that was made; the off switch's, and any other, was not
+            ask_budget.give_back(conn, user)
+        raise agent_harness.blocked_refusal(MemoryRefused(judgement.said() if judgement.failure in ('request', 'blocked') else tr('模型的回答读不出来', 'The model\'s reply could not be read'), judgement.status or 502), judgement)
     kept, dropped = _clean_items(judgement.reply, source)
     made = []
 
