@@ -436,7 +436,7 @@ def th(term: str, op: str, value) -> dict:
     return {'form': 'threshold', 'term': term, 'op': op, 'value': value}
 
 
-UNITS = {'air_temp': '°C', 'soil_temp': '°C'}
+UNITS = {'air_temp': '°C', 'soil_temp': '°C', 'line_pressure': 'kPa', 'humidity': '%'}
 D1_1 = 'Heat stress holds when the air temperature is above 32 °C'
 D1_1_CHANGE = {'kind': 'value', 'old': {'label': 'D1.1', 'text': f'D1.1 {D1_1}.'}, 'new': {'label': 'D1.1', 'text': f'D1.1 {D1_1.replace("32", "30")}.'}}
 
@@ -540,6 +540,67 @@ class CopyCheckTests(unittest.TestCase):
         self.assertEqual(self.sources([(None, None, unread)]), ([], [{'clause': 'D9.1', 'why': 'no_item'}]))   # no item reads it: the term is unknown
         self.assertEqual(self.sources([(None, None, unread), ('d2', value_set, modes)])[1], [{'clause': 'D9.1', 'why': 'no_item'}, {'clause': 'D2.1', 'why': 'not_a_threshold'}])
 
+    def change(self, label, old, new, where='paragraph 4'):
+        return {'kind': 'value', 'old': {'label': label, 'text': f'{label} {old}' if label else old, 'where': where},
+                'new': {'label': label, 'text': f'{label} {new}' if label else new, 'where': where}}
+
+    def test_a_signed_number_a_separator_or_a_clock_time_is_not_read_as_a_number(self):
+        """The walk reads numbers without their sign, and "1,012" or "17:00" as two numbers (_NUMBER): the copy check then says it did not run, never names a
+        term whose number did not change (the review's two probes, a decimal comma and a clock time)."""
+        from ontology_poc_generator import change_walk
+        probes = [
+            ('a sign', 'Frost holds when the air temperature is below -5 °C while the line pressure is above 5 kPa.', ('-5', '-8'),
+             {'all': [th('air_temp', 'lt', -5), th('line_pressure', 'gt', 5)]}),
+            ('a thousands separator', 'Storm holds when the line pressure is above 1,012 kPa and the soil temperature is above 12 °C.', ('1,012', '1,015'),
+             {'all': [th('line_pressure', 'gt', 1012), th('soil_temp', 'gt', 12)]}),
+            ('a decimal comma', 'Heat stress holds when the air temperature is above 32,5 °C.', ('32,5', '30,5'), {'all': [th('air_temp', 'gt', 32.5)]}),
+            ('a clock time', 'Night holds after 17:00 when the air temperature is below 12 °C.', ('17:00', '18:00'), {'all': [th('air_temp', 'lt', 12)]}),
+            ('a plus sign', 'Drift holds when the soil temperature is +4 °C above the air temperature of 20 °C.', ('+4', '+6'), {'all': [th('soil_temp', 'gt', 4)]}),
+        ]
+        for name, text, (was, now), when in probes:
+            with self.subTest(probe=name):
+                item = climate_rule('D1.1', when, text.split(' when')[0], document='document:defs')
+                sources, not_run = self.sources([('d1', item, self.change('D1.1', text, text.replace(was, now)))])
+                self.assertEqual((sources, not_run), ([], [{'clause': 'D1.1', 'why': 'not_certain'}]))
+                self.assertEqual(change_walk.copies(sources, {'d1': item, 'x': climate_rule('V1.1', {'all': [th('line_pressure', 'ge', 5)]})}, {'d1'}, lambda i: i), [])
+        # a hyphen inside a clause number ("DS-1", "per DS-2") is no sign: the check still runs
+        sources, not_run = self.sources([('d1', SOURCE, self.change('DS-1', f'{D1_1} (see DS-2).', f'{D1_1.replace("32", "30")} (see DS-2).'))])
+        self.assertEqual(([(s['term'], s['old'], s['new']) for s in sources], not_run), ([('air_temp', 32, 30)], []))
+
+    def test_a_threshold_that_cannot_be_read_is_skipped_never_raised(self):
+        from ontology_poc_generator import change_walk
+        sources, _ = self.sources([('d1', SOURCE, D1_1_CHANGE)])
+        broken = {'x': climate_rule('V9.1', {'all': [{'form': 'threshold', 'term': 'air_temp', 'value': 32}]}),
+                  'y': climate_rule('V9.2', {'all': [{'form': 'threshold', 'op': 'gt', 'value': 32}]}),
+                  'z': climate_rule('V9.3', {'all': [th('air_temp', 'gt', 'warm')]})}
+        self.assertEqual(change_walk.copies(sources, {'d1': SOURCE, **broken}, {'d1'}, lambda i: i), [])
+        no_op = climate_rule('D1.1', {'all': [{'form': 'threshold', 'term': 'air_temp', 'value': 32}]}, D1_1, document='document:defs')
+        self.assertEqual(self.sources([('d1', no_op, D1_1_CHANGE)]), ([], [{'clause': 'D1.1', 'why': 'not_certain'}]))
+
+    def test_a_copy_of_two_numbers_of_one_item_is_listed_once_per_number(self):
+        from ontology_poc_generator import change_walk
+        text = 'Heat stress holds when the air temperature is above 32 °C and the humidity is above 80 %.'
+        item = climate_rule('D4.1', {'all': [th('air_temp', 'gt', 32), th('humidity', 'gt', 80)]}, text[:-1], document='document:defs')
+        sources, not_run = self.sources([('d4', item, self.change('D4.1', text, text.replace('32', '30').replace('80', '85')))])
+        self.assertEqual(([(s['term'], s['old'], s['new']) for s in sources], not_run), ([('air_temp', 32, 30), ('humidity', 80, 85)], []))
+        both = climate_rule('V9.1', {'all': [th('air_temp', 'gt', 32), th('humidity', 'ge', 80)]})
+        found = change_walk.copies(sources, {'d4': item, 'x': both}, {'d4'}, lambda i: i)
+        self.assertEqual([(c['id'], c['of'], c['term'], c['old'], c['path']) for c in found],
+                         [('x', 'd4', 'air_temp', 32, 'when.all[0].value'), ('x', 'd4', 'humidity', 80, 'when.all[1].value')])
+
+    def test_a_change_outside_numbered_clauses_is_not_run_and_says_so(self):
+        text = 'Heat stress holds when the air temperature is above 32 °C.'
+        item = climate_rule(None, {'all': [th('air_temp', 'gt', 32)]}, text[:-1], document='document:defs')
+        sources, not_run = self.sources([('d0', item, self.change(None, text, text.replace('32', '30'), where='paragraph 2'))])
+        self.assertEqual((sources, not_run), ([], [{'clause': 'paragraph 2', 'why': 'not_numbered'}]))   # never a clause None
+
+    def test_a_signed_number_in_the_quote_is_not_the_old_number(self):
+        from ontology_poc_generator import change_walk
+        sources, _ = self.sources([('d1', SOURCE, D1_1_CHANGE)])
+        [found] = change_walk.copies(sources, {'d1': SOURCE, 'x': climate_rule('V9.1', {'all': [th('air_temp', 'gt', 32)]}, 'Unless the air is at -32 °C the fan runs')},
+                                     {'d1'}, lambda i: i)
+        self.assertFalse(found['states_number'])
+
     def test_the_functions_read_nothing_and_ask_no_model(self):
         import inspect
         from ontology_poc_generator import change_walk
@@ -550,7 +611,8 @@ class CopyCheckTests(unittest.TestCase):
 
 
 CLIMATE_TERMS = ('term,kind,values,unit,description\n'
-                 'air_temp,input,0..60,°C,Air temperature in the house\n'
+                 'air_temp,input,-40..60,°C,Air temperature in the house\n'
+                 'line_pressure,input,0..2000,kPa,Line pressure of the misting pump\n'
                  'soil_temp,input,0..60,°C,Soil temperature in the beds\n'
                  + ''.join(f'{t},output,0|1,,{d}\n' for t, d in (('heat_flag', 'Heat stress flag'), ('cold_flag', 'Cold stress flag'), ('vent_cmd', 'Vent command'),
                                                                  ('alarm_cmd', 'Alarm panel lamp'), ('shade_cmd', 'Shade screen command'), ('mist_cmd', 'Misting command'),
@@ -752,6 +814,29 @@ class CopyWalkTests(CopyWalkCase):
         for who in (self.bob, self.carl):
             self.assertEqual(self.told(who, EN), [DOSING_NOTICE['en']])   # byte for byte
             self.assertEqual(self.told(who, ZH), [DOSING_NOTICE['zh']])
+
+    def test_a_signed_clause_makes_no_false_copy_and_no_notice(self):
+        """The review's end-to-end probe: frost at -5 °C beside a line pressure of 5 kPa; -5 becomes -8. Nothing is listed for the pressure, nobody is told of
+        a copy, and the walk says the copy check did not run for D1.1."""
+        self.climate()
+        frost = 'Frost holds when the air temperature is below -5 °C while the line pressure is above 5 kPa'
+        pump = 'The misting pump shall be 0 while the line pressure is at least 5 kPa'
+        text = f'# Frost definitions\n\nInvented for tests.\n\nD1.1 {frost}.\n\nD2.1 {pump}.\n\nD3.1 The fan command shall be 1 while the air temperature is below -5 °C.\n'
+        doc = self.put_doc(text, 'frost-definitions.md')
+        for clause, quote, when in (('F1', frost, {'all': [th('air_temp', 'lt', -5), th('line_pressure', 'gt', 5)]}),
+                                    ('F2', pump, {'all': [th('line_pressure', 'ge', 5)]}),
+                                    ('F3', 'The fan command shall be 1 while the air temperature is below -5 °C', {'all': [th('air_temp', 'lt', -5)]})):
+            body = {'document': doc['id'], 'passage': self.passage(quote, doc), 'quote': quote, 'suffix': 'a', 'vocabulary': 'climate_term', 'kind': 'state',
+                    'when': when, 'then': sets('fan_cmd', '1')}
+            self.ids[clause] = self.ok(self.ann.post(ITEMS_URL, body))['id']
+            self.confirm(clause)
+        self.ok(self.ann.post('/api/workspace/documents/upload', part('frost-definitions.md', text.replace(frost, frost.replace('-5', '-8')))))
+        walk = self.walk(document=doc['id'])
+        self.assertEqual(kinds(walk), [('value', 'D1.1', 'D1.1')])
+        self.assertEqual((walk['copies'], walk['copy_check_not_run']), ([], [{'clause': 'D1.1', 'why': 'not_certain'}]))
+        for who in (self.ann, self.bob, self.carl):
+            for lang, headers in (('en', EN), ('zh', ZH)):
+                self.assertTrue(all(COPY_SENTENCE[lang] not in t for t in self.told(who, headers)))
 
     def test_a_document_with_one_version_has_empty_copy_lists(self):
         self.start()
