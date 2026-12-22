@@ -400,9 +400,10 @@ def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
 COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold', 'not_numbered')
 COPIES_LISTED = 200   # copies listed in a walk and in each packet; the rest are counted (copies_more)
 COPY_SOURCES_LISTED = 5   # changed items named on one copy; the rest are counted (of_more)
-# What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5), a thousands separator or a decimal comma ("1,012", "32,5") and a clock time
-# ("17:00"), each read as two numbers. A hyphen inside a clause number ("DS-1") follows a letter and is no sign.
-_UNSURE_NUMBER = re.compile(r'(?<!\w)[-\u2212+]\s?\d|\d[,:]\d')
+# What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5; also a dash or hyphen used as the minus, U+2010 to U+2015, U+FE63, U+FF0D), a
+# thousands separator or a decimal comma ("1,012", "32,5", and "1 012" with a space, a no-break, figure, thin or narrow no-break space) and a clock time
+# ("17:00"), each read as two numbers. A hyphen or dash inside a clause number ("DS-1", "DS–1") or a range ("5–10") follows a letter or digit and is no sign.
+_UNSURE_NUMBER = re.compile(r'(?<!\w)[-+\u2010-\u2015\u2212\ufe63\uff0d]\s?\d|\d[,:]\d|(?<![\d.])\d{1,3}(?:[ \u00a0\u2007\u2009\u202f]\d{3})+(?![\d.])')
 _QUOTED_NUMBER = re.compile(r'(?<![\w.])([-\u2212]?)(\d+(?:\.\d+)?)')   # a number a quote states, with its sign; not the digits of a clause number ("D1.1")
 
 
@@ -421,7 +422,13 @@ def _thresholds(node, path: str):
 
 def _readable(node: dict) -> bool:
     """Whether a threshold can be compared: a term, a comparison and a number (validation makes them so; anything else is skipped, never raised)."""
-    return isinstance(node.get('term'), str) and node.get('op') in rule_items.OPS and _numeric(node.get('value')) is not None
+    op = node.get('op')
+    return isinstance(node.get('term'), str) and isinstance(op, str) and op in rule_items.OPS and _numeric(node.get('value')) is not None
+
+
+def copy_count(found: list[dict]) -> int:
+    """How many items may copy: one item copying two numbers is one (the screen says items)."""
+    return len({c['id'] for c in found})
 
 
 def copy_sources(pairs: list, unit_of) -> tuple[list[dict], list[dict]]:
@@ -730,7 +737,7 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
             pairs += cited.get(id(c)) or ([(None, None, c)] if c in numbered else [])
     found, not_run = _copy_check(conn, row, pairs, items, rows, {r['id'] for r in reached}, now_passages, now_sha, order, cache)
     out['copies'], out['copy_check_not_run'] = found, not_run   # every copy, for the packets; then only the listed ones
-    out['counts'].update(copies=len(found), copy_check_not_run=len(not_run))
+    out['counts'].update(copies=copy_count(found), copy_check_not_run=len(not_run))
     out['packets'] = notices.packets(conn, out, rows, ids) if packets and rule_items._builder(user) else []   # `ids`: with each person's account, to tell them
     out['copies'], out['copies_more'], _ = copy_listing(found)
     return out
