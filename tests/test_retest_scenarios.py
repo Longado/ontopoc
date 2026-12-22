@@ -78,6 +78,50 @@ EXPECTED = {
         ('TC-L2', 'expectation_may_change', 'cites the rule that reads both: two paths to the moved number, listed once'),
         ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
     ],
+    # Variants where a silent flip cannot stand in: the gap cases' steps leave the contact time unsaid (only the turbidity, at 2 NTU, is given), so no item
+    # resting on the definition is decided on either version, and only the reference walk or the copy check can flag the case. The definition's case and
+    # the filter case keep their steps.
+    'copied_value_unsaid': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved (its steps still cross the window)'),
+        ('TC-L1', 'expectation_may_change', 'cites a rule that refers to the definition (its steps still cross the window)'),
+        ('TC-L2', 'may_copy', 'cites the copy, contact time unsaid: no flip can show it, only the copy check (which takes no step filter, retest card 2.3)'),
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
+    'six_level_chain_unsaid': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
+        *[(f'TC-L{n}', 'expectation_may_change', f'cites the rule {n} references down; its steps cross the window') for n in range(1, 5)],
+        ('TC-L5', 'expectation_may_change', 'five references down, contact time unsaid: its expectation rests on the moved number all the same, which a '
+                                            'dependency sheet would list; only the reference walk can say so (within the five levels walked today)'),
+        ('TC-L6', 'expectation_may_change', 'six references down, contact time unsaid: only a reference walk past five levels can say so'),
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
+    'separate_links_complete_unsaid': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
+        ('TC-L1', 'expectation_may_change', 'refers across documents, contact time unsaid: only the cross-document reference can flag it'),
+        ('TC-L2', 'expectation_may_change', 'two references down across documents, contact time unsaid'),
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
+    'separate_copied_value_unsaid': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
+        ('TC-L1', 'expectation_may_change', 'refers across documents, contact time unsaid'),
+        ('TC-L2', 'may_copy', 'the copy in the other document, contact time unsaid: only the copy check can flag it'),
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
+    'separate_six_level_chain_unsaid': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
+        *[(f'TC-L{n}', 'expectation_may_change', f'{n} reference{"s" if n > 1 else ""} down across documents, contact time unsaid') for n in range(1, 7)],
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
+    # The control: TC-L2's steps put the contact time at 50 min, clearly above both 30 and 40, so the definition holds on both versions and the case's own
+    # expectation (the clear-well pump starts) is the same on both. The precise reading is "unchanged"; case reach is expected to list it all the same,
+    # with the reference as its one reason (no flip): a reference is a pointer for a person, and the walk does not read the referring item again on the new
+    # side ("what it held on may be gone"). Listing it costs one look; dropping it would rest on a reading of the new side the reach does not make.
+    'outside_window': [
+        ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
+        ('TC-L1', 'expectation_may_change', 'cites a rule that refers to the definition; steps at 30 min'),
+        ('TC-L2', 'expectation_may_change', 'the control at 50 min: listed by its reference alone, no flip'),
+        ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
+    ],
 }
 
 import csv
