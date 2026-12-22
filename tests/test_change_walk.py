@@ -285,7 +285,8 @@ class WalkTests(ChangeWalkCase):
         self.assertEqual(walk['conflicts']['added'], [])
         value = [s for s in walk['siblings'] if s['item'] == self.ids['R11.2']]
         self.assertEqual([(s['path'], s['group'], s['may_flip']) for s in value], [('when.all[1]', 'all', 'negative')])   # flow_sensor_ok is 0, beside the changed mode
-        self.assertEqual(walk['counts'], {'changes': 5, 'other_text': 0, 'touched': len(CLAUSES), 'clause_changed': 3, 'siblings': 4, 'referrers': 2, 'conflicts_added': 0, 'conflicts_removed': 1})
+        self.assertEqual(walk['counts'], {'changes': 5, 'other_text': 0, 'touched': len(CLAUSES), 'clause_changed': 3, 'siblings': 4, 'referrers': 2, 'conflicts_added': 0, 'conflicts_removed': 1,
+                                          'copies': 0, 'copy_check_not_run': 2})
 
     def test_a_value_change_can_add_a_conflict_pair(self):
         self.start()
