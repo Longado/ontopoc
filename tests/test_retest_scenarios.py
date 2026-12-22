@@ -4,13 +4,18 @@ An invented clear-well plant controller. A shared definition holds one number (w
 refer to it, rules refer to those, and one unrelated rule (the filter alarm above 4 NTU of turbidity) has its own number that never changes. Each scenario
 builds the workspace through the HTTP API (a vocabulary type, the document confirmed, the rule items proposed and confirmed, a case set uploaded as a
 dataset with one case per rule on its boundary, each citing its rule's clause), uploads and confirms a new version that changes only the shared number (30
-to 40 min; scenario renumber_only gives one clause a new number instead), and asks GET /api/workspace/case-check/change-reach for the changed document.
+to 40 min; scenario renumber_only gives one clause a new number instead), and asks GET /api/workspace/case-check/change-reach for the changed document
+(with for=<the rules document> when the definition is in its own document: the cross-document reach of ops/briefs/retest-card.md, section 2.3).
 
 The expected outcome of every case is written below from first principles, before anything was run: which cases' expectations really change when the number
 changes, which do not. Every boundary case puts the contact time at 30 min, held on version 1 (at least 30) and not on version 2 (at least 40), so every
 case resting on the definition, however it rests on it, expects something else now. The filter case never sets the contact time: nothing it rests on moved.
 Labels are case reach's own (case_reach.LABELS), plus "unaffected" and "cannot_tell" for its two other lists. The asserts are exact: no rerun missing, no
 unrelated case included.
+
+The copied-value labels follow the retest card (section 3, its note for these sets), which came after the first expectations and changed them: in one
+document, a case citing the copy whose steps cross the old-to-new window is a silent flip (the definition's own item holds on one version only) with a
+may_copy reason naming the copy; with the definition in another document it is labelled may_copy, a label case reach does not have yet.
 
 No model is called anywhere (the service runs on a gateway that fails on any call)."""
 
@@ -25,8 +30,8 @@ EXPECTED = {
     'copied_value': [
         ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
         ('TC-L1', 'expectation_may_change', 'cites a rule that refers to the definition'),
-        ('TC-L2', 'expectation_may_change', 'cites a rule that restates the old 30 min on the same term and unit instead of referring: it may copy the old value, '
-                                            'and a person must say whether it should have followed the definition'),
+        ('TC-L2', 'silent_flip', 'cites a rule that restates the old 30 min on the same term and unit instead of referring: it may copy the old value (a may_copy '
+                                 'reason), and its steps at 30 min make the definition hold on version 1 only; a person says whether it should have followed'),
         ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
     ],
     'renumber_only': [
@@ -50,7 +55,7 @@ EXPECTED = {
     'separate_copied_value': [
         ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
         ('TC-L1', 'expectation_may_change', 'cites a rule that refers to the definition across documents'),
-        ('TC-L2', 'expectation_may_change', 'cites a rule in the other document that restates the old 30 min instead of referring: it may copy the old value'),
+        ('TC-L2', 'may_copy', 'cites a rule in the other document that restates the old 30 min instead of referring: it may copy the old value'),
         ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
     ],
     'separate_six_level_chain': [
@@ -149,6 +154,8 @@ SCENARIOS = {
 }
 # the cases whose rule refers (through refers_to) to the definition, directly or not: their reasons must include the reference, ending at the definition
 REFERRING = {name: [r[0] for r in rules if r is not COPIED] for name, (rules, *_rest) in SCENARIOS.items()}
+# the cases whose rule restates the definition's old number: their reasons must include a may_copy reason on the contact time (retest card, 2.3)
+COPYING = {name: [r[0] for r in rules if r is COPIED] for name, (rules, *_rest) in SCENARIOS.items()}
 
 
 def text(title: str, sections: list[tuple[str, list[tuple[str, str]]]]) -> str:
@@ -230,7 +237,8 @@ class RetestScenarioCase(SigningTestCase):
         self.assertEqual(new.count(OLD), old.count(OLD) - (0 if renumber else 1))   # only the shared number (a copy elsewhere stays)
         self.upload(def_name, new)
         self.docs = def_doc, rule_doc
-        found = self.ok(self.bob.get(f'{REACH_URL}?document={url_quote(def_doc["id"], safe="")}&cases=clearwell-cases'))
+        for_rules = f'&for={url_quote(rule_doc["id"], safe="")}' if separate else ''   # the cases were written for the rules document (retest card, 2.4)
+        found = self.ok(self.bob.get(f'{REACH_URL}?document={url_quote(def_doc["id"], safe="")}&cases=clearwell-cases{for_rules}'))
         self.assertEqual(self.model.calls, 0)
         return found, labels
 
@@ -257,11 +265,14 @@ class RetestScenarioTests(RetestScenarioCase):
             self.assertEqual(len(reference), 1, (case, by[case]['why']))
             self.assertEqual(reference[0]['clause'], labels[case])
             self.assertEqual(reference[0]['via'][-1], labels['TC-DEF'], (case, reference[0]))   # the walk ends at the definition
+        for case in COPYING[name]:
+            copied = [w for w in by[case]['why'] if w['kind'] == 'may_copy']
+            self.assertEqual([(w['clause'], w['term']) for w in copied], [(labels[case], 'contact_time')], (case, by[case]['why']))
 
     def test_links_complete(self):
         self.check('links_complete')
 
-    @unittest.expectedFailure   # waits on: copied values (TC-L2 restates 30 min and is reached only as a silent flip of the definition over its steps)
+    @unittest.expectedFailure   # waits on: copied values (TC-L2 restates 30 min: today a silent flip of the definition over its steps, with no may_copy reason)
     def test_copied_value(self):
         self.check('copied_value')
 
@@ -272,14 +283,17 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_six_level_chain(self):
         self.check('six_level_chain')
 
-    # The three separate-document scenarios are not marked: they wait on neither defect. Case reach reads the rule items of the changed document only
-    # (case_check._items), so a reference from the rules document to the definition is not followed.
+    # Case reach reads the rule items of the changed document only (case_check._items) and has no for=: the rules document's references to the definition
+    # are not followed, and its cases come out as silent flips (or unaffected, asked on the rules document).
+    @unittest.expectedFailure   # waits on: cross-document reach
     def test_separate_links_complete(self):
         self.check('separate_links_complete')
 
+    @unittest.expectedFailure   # waits on: cross-document reach, copied values
     def test_separate_copied_value(self):
         self.check('separate_copied_value')
 
+    @unittest.expectedFailure   # waits on: cross-document reach, walk depth
     def test_separate_six_level_chain(self):
         self.check('separate_six_level_chain')
 
