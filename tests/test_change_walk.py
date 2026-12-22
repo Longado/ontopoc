@@ -465,7 +465,9 @@ class CopyCheckTests(unittest.TestCase):
         from ontology_poc_generator import change_walk
         sources, not_run = self.sources([('d1', SOURCE, D1_1_CHANGE)])
         self.assertEqual(not_run, [])
-        return change_walk.copies(sources, {'d1': SOURCE, **candidates}, {'d1', *skip}, lambda i: i)
+        listed, more, _ = change_walk.copy_listing(change_walk.copies(sources, {'d1': SOURCE, **candidates}, {'d1', *skip}, lambda i: i), lambda i: i)
+        self.assertEqual(more, 0)
+        return listed
 
     def test_a_value_change_on_a_threshold_is_one_source(self):
         self.assertEqual(self.sources([('d1', SOURCE, D1_1_CHANGE)]),
@@ -481,9 +483,10 @@ class CopyCheckTests(unittest.TestCase):
         })
         self.assertEqual([(c['id'], c['tier'], c['names_clause'], c['states_number']) for c in found],
                          [('d-alarm', 1, True, True), ('c-fan', 2, False, False), ('a-normal', 3, False, False), ('b-seedlings', 3, False, True)])   # tier, then order
-        self.assertEqual(found[0], {'id': 'd-alarm', 'clause': 'V3.1', 'document': 'document:rules', 'of': 'd1', 'of_clause': 'D1.1', 'term': 'air_temp', 'unit': '°C',
-                                    'op': 'gt', 'of_op': 'gt', 'old': 32, 'new': 30, 'path': 'when.all[0].value', 'tier': 1, 'names_clause': True, 'states_number': True})
-        self.assertEqual((found[3]['op'], found[3]['of_op']), ('le', 'gt'))
+        self.assertEqual(found[0], {'id': 'd-alarm', 'clause': 'V3.1', 'document': 'document:rules', 'term': 'air_temp', 'unit': '°C', 'op': 'gt', 'old': 32,
+                                    'path': 'when.all[0].value', 'tier': 1, 'names_clause': True, 'states_number': True,
+                                    'of': [{'item': 'd1', 'clause': 'D1.1', 'op': 'gt', 'new': 30, 'tier': 1}], 'of_more': 0})
+        self.assertEqual((found[3]['op'], found[3]['of'][0]['op'], found[3]['of'][0]['tier']), ('le', 'gt', 3))
 
     def test_the_greenhouse_examples_that_are_not_flagged(self):
         refers_and_restates = climate_rule('V2.1', {'all': [{'form': 'refers_to', 'item': 'd1'}, th('air_temp', 'gt', 32)]}, 'When heat stress (D1.1) holds the vents open')
@@ -584,8 +587,8 @@ class CopyCheckTests(unittest.TestCase):
         sources, not_run = self.sources([('d4', item, self.change('D4.1', text, text.replace('32', '30').replace('80', '85')))])
         self.assertEqual(([(s['term'], s['old'], s['new']) for s in sources], not_run), ([('air_temp', 32, 30), ('humidity', 80, 85)], []))
         both = climate_rule('V9.1', {'all': [th('air_temp', 'gt', 32), th('humidity', 'ge', 80)]})
-        found = change_walk.copies(sources, {'d4': item, 'x': both}, {'d4'}, lambda i: i)
-        self.assertEqual([(c['id'], c['of'], c['term'], c['old'], c['path']) for c in found],
+        found = change_walk.copy_listing(change_walk.copies(sources, {'d4': item, 'x': both}, {'d4'}, lambda i: i), lambda i: i)[0]
+        self.assertEqual([(c['id'], c['of'][0]['item'], c['term'], c['old'], c['path']) for c in found],
                          [('x', 'd4', 'air_temp', 32, 'when.all[0].value'), ('x', 'd4', 'humidity', 80, 'when.all[1].value')])
 
     def test_a_change_outside_numbered_clauses_is_not_run_and_says_so(self):
@@ -601,10 +604,63 @@ class CopyCheckTests(unittest.TestCase):
                                      {'d1'}, lambda i: i)
         self.assertFalse(found['states_number'])
 
+    def test_one_entry_per_copy_item_and_old_number_lists_its_source_clauses(self):
+        from ontology_poc_generator import change_walk
+        other = climate_rule('D5.1', {'all': [th('air_temp', 'ge', 32)]}, 'House two is hot when the air temperature is at least 32 °C', document='document:defs')
+        change = {'kind': 'value', 'old': {'label': 'D5.1', 'text': 'D5.1 House two is hot when the air temperature is at least 32 °C.'},
+                  'new': {'label': 'D5.1', 'text': 'D5.1 House two is hot when the air temperature is at least 31 °C.'}}
+        sources, _ = self.sources([('d1', SOURCE, D1_1_CHANGE), ('d5', other, change)])
+        candidate = climate_rule('V9.1', {'all': [th('air_temp', 'ge', 32)]}, 'The fan runs per D1.1 when the air temperature is at least 32 °C')
+        [found] = change_walk.copy_listing(change_walk.copies(sources, {'d1': SOURCE, 'd5': other, 'x': candidate}, {'d1', 'd5'}, lambda i: i), lambda i: i)[0]
+        self.assertEqual(found['of'], [{'item': 'd1', 'clause': 'D1.1', 'op': 'gt', 'new': 30, 'tier': 1}, {'item': 'd5', 'clause': 'D5.1', 'op': 'ge', 'new': 31, 'tier': 2}])
+        self.assertEqual((found['tier'], found['names_clause'], found['of_more']), (1, True, 0))
+
+    def test_a_large_copy_list_is_capped_with_an_honest_count_of_the_rest(self):
+        """The security review's size (F1): 300 items citing changed clauses on air_temp 32 and 2,000 rules restating 32, which used to give 600,000 entries.
+        Now one entry per rule and old number: at most COPIES_LISTED listed, each naming at most COPY_SOURCES_LISTED clauses, with the rest counted. A reader
+        who sees only some sources gets only those, and a rule whose every source is kept from them is neither listed nor counted."""
+        import json as _json
+        from ontology_poc_generator import change_walk
+        pairs, contents = [], {}
+        for n in range(300):
+            label = f'D{n + 1}.1'
+            contents[f's{n:03d}'] = climate_rule(label, {'all': [th('air_temp', 'gt', 32)]}, 'Heat stress holds when the air temperature is above 32 °C', document='document:defs')
+            pairs.append((f's{n:03d}', contents[f's{n:03d}'], {'kind': 'value', 'old': {'label': label, 'text': f'{label} {D1_1}.'},
+                                                               'new': {'label': label, 'text': f'{label} {D1_1.replace("32", "30")}.'}}))
+        contents['h'] = climate_rule('D999.1', {'all': [th('air_temp', 'gt', 33)]}, 'Kept heat holds when the air temperature is above 33 °C', document='document:kept')
+        pairs.append(('h', contents['h'], {'kind': 'value', 'old': {'label': 'D999.1', 'text': 'D999.1 Kept heat holds when the air temperature is above 33 °C.'},
+                                           'new': {'label': 'D999.1', 'text': 'D999.1 Kept heat holds when the air temperature is above 34 °C.'}}))
+        sources, not_run = self.sources(pairs)
+        self.assertEqual((len(sources), not_run), (301, []))
+        rules = {f'c{n:04d}': climate_rule(f'V{n}.1', {'all': [th('air_temp', 'gt', 32)]}) for n in range(2000)}
+        kept = {f'k{n:04d}': climate_rule(f'W{n}.1', {'all': [th('air_temp', 'gt', 33)]}) for n in range(100)}   # copies of the hidden item only
+        order = lambda i: i
+        found = change_walk.copies(sources, {**contents, **rules, **kept}, set(contents), order)
+        self.assertEqual(len(found), 2100)   # one per rule and old number, not one per rule and source
+        listed, more, items = change_walk.copy_listing(found, order)
+        self.assertEqual((len(listed), more, items), (change_walk.COPIES_LISTED, 2100 - change_walk.COPIES_LISTED, 2100))
+        self.assertEqual({(len(c['of']), c['of_more']) for c in listed if c['old'] == 32}, {(change_walk.COPY_SOURCES_LISTED, 300 - change_walk.COPY_SOURCES_LISTED)})
+        self.assertLess(len(_json.dumps(listed)), 200_000)
+        # a reader who sees one source and every rule but the hidden item's copies' source
+        seen = {'s007'}
+        mine = set(rules) | set(kept)
+        listed, more, items = change_walk.copy_listing(found, order, mine=mine, seen=seen)
+        self.assertEqual((len(listed), more, items), (change_walk.COPIES_LISTED, 2000 - change_walk.COPIES_LISTED, 2000))
+        self.assertEqual({(tuple(o['item'] for o in c['of']), c['of_more']) for c in listed}, {(('s007',), 0)})
+        shown = _json.dumps(listed)
+        for hidden in ('"h"', 'D999.1', 's006', 'k0000'):
+            self.assertNotIn(hidden, shown)
+        self.assertEqual({c['old'] for c in listed}, {32})
+        alone = change_walk.copies([s for s in sources if s['item'] != 'h'], {**contents, **rules}, set(contents), order)   # as if the hidden item and its copies were not there
+        self.assertEqual(change_walk.copy_listing(alone, order, mine=set(rules), seen=seen), (listed, more, items))
+        # only the rules they may confirm, and the cap per packet
+        listed, more, items = change_walk.copy_listing(found, order, mine={'c0001', 'c0002', 'k0001'}, seen=seen)
+        self.assertEqual(([c['id'] for c in listed], more, items), (['c0001', 'c0002'], 0, 2))
+
     def test_the_functions_read_nothing_and_ask_no_model(self):
         import inspect
         from ontology_poc_generator import change_walk
-        for fn in (change_walk.copy_sources, change_walk.copies):
+        for fn in (change_walk.copy_sources, change_walk.copies, change_walk.copy_listing):
             source = inspect.getsource(fn)
             for door in ('conn', 'execute', 'element_row', 'open(', 'model'):
                 self.assertNotIn(door, source, (fn.__name__, door))
@@ -714,10 +770,11 @@ class CopyWalkTests(CopyWalkCase):
         self.assertEqual(self.copied(walk['copies']), [('V3.1', 1), ('D3.1', 2), ('V4.1', 3)])   # after the referrers, in tiers
         self.assertEqual([(self.clause_of(r['id']), r['depth']) for r in walk['referrers']], [('V2.1', 1)])   # reached by reference, so not a copy
         rules = {'id': self.docs['rules']['id'], 'name': RULES_NAME}
-        self.assertEqual(walk['copies'][0], {'id': self.ids['V3.1'], 'clause': 'V3.1', 'document': rules, 'of': self.ids['D1.1'], 'of_clause': 'D1.1', 'term': 'air_temp',
-                                             'unit': '°C', 'op': 'gt', 'of_op': 'gt', 'old': 32, 'new': 30, 'path': 'when.all[0].value', 'tier': 1,
-                                             'names_clause': True, 'states_number': True, 'state': 'confirmed'})
-        self.assertEqual((walk['copies'][2]['op'], walk['copies'][2]['of_op'], walk['copies'][2]['document'], walk['copies'][2]['state']), ('le', 'gt', rules, 'confirmed'))
+        self.assertEqual(walk['copies'][0], {'id': self.ids['V3.1'], 'clause': 'V3.1', 'document': rules, 'term': 'air_temp', 'unit': '°C', 'op': 'gt', 'old': 32,
+                                             'path': 'when.all[0].value', 'tier': 1, 'names_clause': True, 'states_number': True,
+                                             'of': [{'item': self.ids['D1.1'], 'clause': 'D1.1', 'op': 'gt', 'new': 30, 'tier': 1}], 'of_more': 0, 'state': 'confirmed'})
+        self.assertEqual((walk['copies'][2]['op'], walk['copies'][2]['of'][0]['op'], walk['copies'][2]['document'], walk['copies'][2]['state']), ('le', 'gt', rules, 'confirmed'))
+        self.assertEqual(walk['copies_more'], 0)
         states = self.climate_states()
         self.assertEqual((states['V3.1'], states['V4.1']), ('confirmed', 'confirmed'))   # listed, not sent back
         self.assertEqual([c['state'] for c in walk['copies']], [states[self.clause_of(c['id'])] for c in walk['copies']])
@@ -731,7 +788,7 @@ class CopyWalkTests(CopyWalkCase):
         self.defs_v2()
         walk = self.defs_walk()
         same = next(c for c in walk['copies'] if c['id'] == self.ids['D3.1'])
-        self.assertEqual((same['document'], same['tier'], same['names_clause'], same['states_number'], same['op'], same['of_op']),
+        self.assertEqual((same['document'], same['tier'], same['names_clause'], same['states_number'], same['op'], same['of'][0]['op']),
                          ({'id': self.docs['defs']['id'], 'name': DEFS_NAME}, 2, False, True, 'gt', 'gt'))
         self.assertEqual(same['state'], 'needs_look')   # sent back by D24 like every item citing the document: the copy check only places it
         self.assertEqual(self.read(self.ids['D3.1'])['state'], 'needs_look')
@@ -814,6 +871,36 @@ class CopyWalkTests(CopyWalkCase):
         for who in (self.bob, self.carl):
             self.assertEqual(self.told(who, EN), [DOSING_NOTICE['en']])   # byte for byte
             self.assertEqual(self.told(who, ZH), [DOSING_NOTICE['zh']])
+
+    def test_the_walk_and_each_packet_list_at_most_the_cap_and_count_the_rest(self):
+        """With the cap set to 1: the walk lists one copy and counts 2 more; counts.copies stays 3; each packet lists one of its own and counts the rest; the notice
+        counts every one of the person's items. A reader kept from a copy gets the same list, count and notice as with no such copy."""
+        from unittest import mock
+        from ontology_poc_generator import change_walk
+
+        def run(hidden_copy):
+            self.climate(hidden_copy=hidden_copy, rule=True)
+            with mock.patch.object(change_walk, 'COPIES_LISTED', 1):
+                self.defs_v2()
+                seen = {'bob': self.defs_walk(), 'carl': self.defs_walk(who=self.carl), 'ann told': self.told(self.ann), 'carl told': self.told(self.carl)}
+            hidden = self.ids.get('V8.1')
+            self.doCleanups()
+            return seen, hidden
+        plain, _ = run(False)
+        bob = plain['bob']
+        self.assertEqual((self.copied(bob['copies']), bob['copies_more'], bob['counts']['copies']), ([('V3.1', 1)], 2, 3))
+        packets = {p['person']: p for p in bob['packets']}
+        self.assertEqual((self.copied(packets['Bob']['copies']), packets['Bob']['copies_more']), ([('V3.1', 1)], 2))
+        self.assertEqual((self.copied(packets['Ann']['copies']), packets['Ann']['copies_more']), ([('V3.1', 1)], 1))
+        self.assertEqual((len(packets['Carl']['copies']), packets['Carl']['copies_more']), (1, 0))
+        [text] = plain['ann told']
+        self.assertTrue(text.endswith('2 ' + COPY_SENTENCE['en']), text)   # both of her items, though one is listed
+        kept, hidden_id = run(True)
+        self.assertEqual(kept['bob']['counts']['copies'], 4)
+        self.assertEqual(kept['bob']['copies_more'], 3)
+        self.assertEqual(blank(kept['carl']), blank(plain['carl']))   # Carl may not see V8.1: nothing listed, counted or more
+        self.assertEqual(kept['carl told'], plain['carl told'])
+        self.assertNotIn(hidden_id, json.dumps(kept['carl']))
 
     def test_a_signed_clause_makes_no_false_copy_and_no_notice(self):
         """The review's end-to-end probe: frost at -5 °C beside a line pressure of 5 kPa; -5 becomes -8. Nothing is listed for the pressure, nobody is told of
