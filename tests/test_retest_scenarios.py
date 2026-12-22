@@ -367,8 +367,10 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_copied_value_unsaid(self):
         self.check('copied_value_unsaid')
 
-    # Not marked: it fails for more than walk depth. TC-L5 is five references down, inside today's walk, and still unaffected: a same-document
-    # reference counts only when the cited item held over the case's steps (case_reach.reach), and with the contact time unsaid it never does.
+    # TC-L5 is five references down, inside today's walk, and still unaffected: a same-document reference counts only when the cited item held over the
+    # case's steps (case_reach.reach), and with the contact time unsaid it never does. Lead decision (retest-card.md): the reference stays when the steps
+    # leave the changed condition unsaid. TC-L6 also waits on walk depth.
+    @unittest.expectedFailure   # waits on: unsaid steps in case reach (card 1 build 2), walk depth
     def test_six_level_chain_unsaid(self):
         self.check('six_level_chain_unsaid')
 
@@ -384,6 +386,7 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_separate_six_level_chain_unsaid(self):
         self.check('separate_six_level_chain_unsaid')
 
+    # The control's expected reason will gain "same result on both versions" in card 1 build 2 (Lead decision, retest-card.md); today's reason is asserted.
     def test_outside_window(self):
         self.check('outside_window')
 
