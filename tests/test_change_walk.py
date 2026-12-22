@@ -566,7 +566,11 @@ class CopyCheckTests(unittest.TestCase):
              {'all': [th('air_temp', 'lt', -5), th('line_pressure', 'gt', 5)]}),
             ('a space as thousands separator', 'Storm holds when the line pressure is above 1 012 kPa and the soil temperature is above 12 °C.', ('1 012', '1 015'),
              {'all': [th('line_pressure', 'gt', 1012), th('soil_temp', 'gt', 12)]}),
-            ('a narrow no-break space as thousands separator', 'Storm holds when the line pressure is above 1\u202f012 kPa and the soil temperature is above 12 °C.',
+            ('a grouped number at the end of a sentence', 'Storm holds when the soil temperature is above 12 °C and the line pressure is above 1 012.', ('1 012.', '1 015.'),
+             {'all': [th('soil_temp', 'gt', 12), th('line_pressure', 'gt', 1012)]}),
+            ('a grouped number with decimals', 'Storm holds when the soil temperature is above 12.5 °C and the line pressure is above 1 012.5 kPa.', ('1 012.5', '1 015.5'),
+             {'all': [th('soil_temp', 'gt', 12.5), th('line_pressure', 'gt', 1012.5)]}),
+            ('a narrow no-break space as thousands separator','Storm holds when the line pressure is above 1\u202f012 kPa and the soil temperature is above 12 °C.',
              ('1\u202f012', '1\u202f015'), {'all': [th('line_pressure', 'gt', 1012), th('soil_temp', 'gt', 12)]}),
         ]
         for name, text, (was, now), when in probes:
