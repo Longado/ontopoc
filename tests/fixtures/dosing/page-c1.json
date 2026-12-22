@@ -2432,7 +2432,9 @@
        }
       ]
      },
-     "copies": []
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     },
     {
      "person": "Carl",
@@ -2714,7 +2716,9 @@
        }
       ]
      },
-     "copies": []
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     },
     {
      "person": "管理员",
@@ -2996,7 +3000,9 @@
        }
       ]
      },
-     "copies": []
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     }
    ],
    "copies": [],
@@ -3010,6 +3016,7 @@
      "why": "not_a_threshold"
     }
    ],
+   "copies_more": 0,
    "preview": true
   },
   "fields": {
