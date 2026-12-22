@@ -4,7 +4,8 @@ walk (case_check._Trace) once over the rule items as they read the old version a
 
 Every case is held against the change in three ways:
 - its citations: a cited clause renumbered (paired by its words, change_walk.diff), changed (value or structural) or removed;
-- a reference walk: a cited item that refers or links to a changed or removed one, however deep (change_walk.referrers: R9.1 reads R4.1, R9.2 reads R9.1);
+- a reference walk: a cited item that refers or links to a changed or removed one, however deep, followed to the end with no cap (change_walk.referrers:
+  R9.1 reads R4.1, R9.2 reads R9.1), the whole chain given as the reason;
 - a silent flip: a changed, removed or added clause whose items, over the case's steps, hold on one side only (R4.1 held at 8.5 bar for 3 s; version 2 has
   no R4.1; the tank at 4 % makes version 2's R11.1 hold), or hold on both and give something else (R7.2 setting the run command to 1 instead of 0, reached
   through R11.1's Fault), though the case does not cite it. A clause that holds on neither side, decided or left unsaid by
