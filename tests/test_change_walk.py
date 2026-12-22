@@ -559,6 +559,15 @@ class CopyCheckTests(unittest.TestCase):
             ('a decimal comma', 'Heat stress holds when the air temperature is above 32,5 °C.', ('32,5', '30,5'), {'all': [th('air_temp', 'gt', 32.5)]}),
             ('a clock time', 'Night holds after 17:00 when the air temperature is below 12 °C.', ('17:00', '18:00'), {'all': [th('air_temp', 'lt', 12)]}),
             ('a plus sign', 'Drift holds when the soil temperature is +4 °C above the air temperature of 20 °C.', ('+4', '+6'), {'all': [th('soil_temp', 'gt', 4)]}),
+            # round 2 of the review: a dash used as the minus sign, and a space as the thousands separator
+            ('an en dash as minus', 'Frost holds when the air temperature is below \u20135 °C while the line pressure is above 5 kPa.', ('\u20135', '\u20138'),
+             {'all': [th('air_temp', 'lt', -5), th('line_pressure', 'gt', 5)]}),
+            ('a hyphen sign U+2010', 'Frost holds when the air temperature is below \u20105 °C while the line pressure is above 5 kPa.', ('\u20105', '\u20108'),
+             {'all': [th('air_temp', 'lt', -5), th('line_pressure', 'gt', 5)]}),
+            ('a space as thousands separator', 'Storm holds when the line pressure is above 1 012 kPa and the soil temperature is above 12 °C.', ('1 012', '1 015'),
+             {'all': [th('line_pressure', 'gt', 1012), th('soil_temp', 'gt', 12)]}),
+            ('a narrow no-break space as thousands separator', 'Storm holds when the line pressure is above 1\u202f012 kPa and the soil temperature is above 12 °C.',
+             ('1\u202f012', '1\u202f015'), {'all': [th('line_pressure', 'gt', 1012), th('soil_temp', 'gt', 12)]}),
         ]
         for name, text, (was, now), when in probes:
             with self.subTest(probe=name):
@@ -569,13 +578,20 @@ class CopyCheckTests(unittest.TestCase):
         # a hyphen inside a clause number ("DS-1", "per DS-2") is no sign: the check still runs
         sources, not_run = self.sources([('d1', SOURCE, self.change('DS-1', f'{D1_1} (see DS-2).', f'{D1_1.replace("32", "30")} (see DS-2).'))])
         self.assertEqual(([(s['term'], s['old'], s['new']) for s in sources], not_run), ([('air_temp', 32, 30)], []))
+        # nor is an en dash in a clause number or a range ("DS\u20131", "5\u201310 minutes"): the check still runs
+        for tail in (' (see DS\u20132).', ' for 5\u201310 minutes.'):
+            with self.subTest(tail=tail):
+                sources, not_run = self.sources([('d1', SOURCE, self.change('DS-1', f'{D1_1}{tail}', f'{D1_1.replace("32", "30")}{tail}'))])
+                self.assertEqual(([(s['term'], s['old'], s['new']) for s in sources], not_run), ([('air_temp', 32, 30)], []))
 
     def test_a_threshold_that_cannot_be_read_is_skipped_never_raised(self):
         from ontology_poc_generator import change_walk
         sources, _ = self.sources([('d1', SOURCE, D1_1_CHANGE)])
         broken = {'x': climate_rule('V9.1', {'all': [{'form': 'threshold', 'term': 'air_temp', 'value': 32}]}),
                   'y': climate_rule('V9.2', {'all': [{'form': 'threshold', 'op': 'gt', 'value': 32}]}),
-                  'z': climate_rule('V9.3', {'all': [th('air_temp', 'gt', 'warm')]})}
+                  'z': climate_rule('V9.3', {'all': [th('air_temp', 'gt', 'warm')]}),
+                  'w': climate_rule('V9.4', {'all': [{'form': 'threshold', 'term': 'air_temp', 'op': ['gt'], 'value': 32}]}),   # an op that is no string
+                  'v': climate_rule('V9.5', {'all': [{'form': 'threshold', 'term': 'air_temp', 'op': {'gt': 1}, 'value': 32}]})}
         self.assertEqual(change_walk.copies(sources, {'d1': SOURCE, **broken}, {'d1'}, lambda i: i), [])
         no_op = climate_rule('D1.1', {'all': [{'form': 'threshold', 'term': 'air_temp', 'value': 32}]}, D1_1, document='document:defs')
         self.assertEqual(self.sources([('d1', no_op, D1_1_CHANGE)]), ([], [{'clause': 'D1.1', 'why': 'not_certain'}]))
@@ -590,6 +606,7 @@ class CopyCheckTests(unittest.TestCase):
         found = change_walk.copy_listing(change_walk.copies(sources, {'d4': item, 'x': both}, {'d4'}, lambda i: i), lambda i: i)[0]
         self.assertEqual([(c['id'], c['of'][0]['item'], c['term'], c['old'], c['path']) for c in found],
                          [('x', 'd4', 'air_temp', 32, 'when.all[0].value'), ('x', 'd4', 'humidity', 80, 'when.all[1].value')])
+        self.assertEqual(change_walk.copy_count(found), 1)   # the walk's count says items (the screen's words), so one item copying two numbers is one
 
     def test_a_change_outside_numbered_clauses_is_not_run_and_says_so(self):
         text = 'Heat stress holds when the air temperature is above 32 °C.'
