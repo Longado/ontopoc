@@ -17,7 +17,8 @@ No model is asked anywhere here: clauses are found, matched and classed by code,
 - The walk lists, for the reader: the changed clauses; the sent-back rule items (all those citing an earlier version of the document), clause changed first;
   the siblings of each condition of a clause-changed item in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
   every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a clause-changed one,
-  and to those, to the end however deep (each once, at its smallest depth; a cycle ends it; no cap, so nothing is left unlisted: referrers), with their depth;
+  and to those, to the end however deep (each once, at its smallest depth; an item already listed is not followed again, and the walk stops when a level adds nothing; no cap, so nothing is
+  left unlisted: referrers), with their depth;
   the conflict pairs added and removed among state rules (two rules that set one output to two values when their conditions can hold together), the touched ones read as if only the number changed where that is certain (a value change whose old number is in exactly one field), left out
   otherwise. Then the items that may copy an old value with no reference (copies): a rule item, in this document or another, whose conditions hold a threshold
   on the same vocabulary and term with the old number of a changed threshold, under any comparison, that does not cite the changed clause and is not reached
@@ -369,7 +370,9 @@ def _targets(content: dict) -> list[tuple[str, str]]:
 
 def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
     """The items that refer or link to a touched one, and to those, breadth first and to the end, however deep: {'id', 'clause', 'via', 'of', 'depth'}. Each
-    item once, at its smallest depth (the first path found, in `order`, at that depth); a cycle ends the walk, and a touched item is never its own referrer.
+    item once, at its smallest depth, by the first path found at that depth: the level before is read in the order its items were listed (the touched ones as
+    given), and each one's referrers in `order`. An item already listed is not followed again, and the walk stops when a level adds nothing (so a cycle ends
+    it); a touched item is never its own referrer.
     No bound: measured on invented workspaces (5,000 items in a chain, or 5,000 referring to one item) it takes milliseconds; it holds one entry per reference."""
     by_target: dict[str, list[tuple[str, str]]] = {}
     pairs: set[tuple[str, str]] = set()

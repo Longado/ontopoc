@@ -209,7 +209,8 @@ def lending_chain(levels: int) -> dict[str, dict]:
 
 
 class ReferrerDepthTests(unittest.TestCase):
-    """The reference walk follows to the end: no silent cap on how deep. Each item once, at its smallest depth, breadth first; a cycle ends it."""
+    """The reference walk follows to the end: no silent cap on how deep. Each item once, at its smallest depth, breadth first; an item already listed is
+    not followed again, so a cycle ends."""
 
     def walked(self, touched, items):
         from ontology_poc_generator import change_walk
