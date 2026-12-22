@@ -196,6 +196,18 @@ SCENARIOS = {
     'cycle': (CYCLE, False, False, True),
     'diamond': (DIAMOND, False, False, False),
 }
+UNSAID = 'turbidity=2'   # the contact time left unsaid: nothing resting on the definition is decided on either version
+SCENARIOS.update({f'{name}_unsaid': SCENARIOS[name] for name in ('copied_value', 'six_level_chain', 'separate_links_complete', 'separate_copied_value',
+                                                                 'separate_six_level_chain')})
+SCENARIOS['outside_window'] = SCENARIOS['links_complete']
+# {scenario: {case: its steps}} where they are not the boundary's (contact_time=30)
+STEPS = {'copied_value_unsaid': {'TC-L2': UNSAID},
+         'six_level_chain_unsaid': {'TC-L5': UNSAID, 'TC-L6': UNSAID},
+         'separate_links_complete_unsaid': {f'TC-L{n}': UNSAID for n in (1, 2)},
+         'separate_copied_value_unsaid': {f'TC-L{n}': UNSAID for n in (1, 2)},
+         'separate_six_level_chain_unsaid': {f'TC-L{n}': UNSAID for n in range(1, 7)},
+         'outside_window': {'TC-L2': 'contact_time=50'}}
+ONLY_REASONS = {'outside_window': {'TC-L2': ['reference']}}   # the control: its reference and nothing else (no flip at 50 min)
 # the cases whose rule refers (through refers_to) to the definition, directly or not: their reasons must include the reference, ending at the definition
 REFERRING = {name: [r[0] for r in rules if r is not COPIED] for name, (rules, *_rest) in SCENARIOS.items()}
 # the cases whose rule restates the definition's old number: their reasons must include a may_copy reason on the contact time (retest card, 2.3)
@@ -269,7 +281,7 @@ class RetestScenarioCase(SigningTestCase):
                 self.assertEqual(item['state'], state)
                 self.assertEqual(self.bob.post(f'{ITEMS_URL}/confirm', {'id': self.ids[partner], 'version': item['version'], 'answered': []})[0], 409)
         rows = [{'id': case, 'purpose': f'{case} on its boundary', 'requirements': labels[case], 'version': '1',
-                 'steps': 'turbidity=5' if case == 'TC-UNREL' else 'contact_time=30', 'expected': f'{output}=1'}
+                 'steps': STEPS.get(name, {}).get(case, 'turbidity=5' if case == 'TC-UNREL' else 'contact_time=30'), 'expected': f'{output}=1'}
                 for case, _s, _w, output in [DEFINITION, *rules, UNRELATED]]
         out = io.StringIO()
         writer = csv.DictWriter(out, fieldnames=['id', 'purpose', 'requirements', 'version', 'steps', 'expected'], lineterminator='\n')
@@ -312,6 +324,8 @@ class RetestScenarioTests(RetestScenarioCase):
         for case in COPYING[name]:
             copied = [w for w in by[case]['why'] if w['kind'] == 'may_copy']
             self.assertEqual([(w['clause'], w['term']) for w in copied], [(labels[case], 'contact_time')], (case, by[case]['why']))
+        for case, kinds in ONLY_REASONS.get(name, {}).items():
+            self.assertEqual([w['kind'] for w in by[case]['why']], kinds, (case, by[case]['why']))
 
     def test_links_complete(self):
         self.check('links_complete')
@@ -346,6 +360,32 @@ class RetestScenarioTests(RetestScenarioCase):
 
     def test_diamond(self):
         self.check('diamond')
+
+
+    # Variants with the gap cases' contact time unsaid: a silent flip cannot stand in for the walk or the copy check.
+    @unittest.expectedFailure   # waits on: copied values (TC-L2 unaffected today: no flip can stand in)
+    def test_copied_value_unsaid(self):
+        self.check('copied_value_unsaid')
+
+    # Not marked: it fails for more than walk depth. TC-L5 is five references down, inside today's walk, and still unaffected: a same-document
+    # reference counts only when the cited item held over the case's steps (case_reach.reach), and with the contact time unsaid it never does.
+    def test_six_level_chain_unsaid(self):
+        self.check('six_level_chain_unsaid')
+
+    @unittest.expectedFailure   # waits on: cross-document reach
+    def test_separate_links_complete_unsaid(self):
+        self.check('separate_links_complete_unsaid')
+
+    @unittest.expectedFailure   # waits on: cross-document reach, copied values
+    def test_separate_copied_value_unsaid(self):
+        self.check('separate_copied_value_unsaid')
+
+    @unittest.expectedFailure   # waits on: cross-document reach, walk depth
+    def test_separate_six_level_chain_unsaid(self):
+        self.check('separate_six_level_chain_unsaid')
+
+    def test_outside_window(self):
+        self.check('outside_window')
 
 
 if __name__ == '__main__':
