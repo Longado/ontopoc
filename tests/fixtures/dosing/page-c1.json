@@ -2154,7 +2154,9 @@
     "siblings": 4,
     "referrers": 2,
     "conflicts_added": 0,
-    "conflicts_removed": 1
+    "conflicts_removed": 1,
+    "copies": 0,
+    "copy_check_not_run": 2
    },
    "packets": [
     {
@@ -2429,7 +2431,10 @@
         "projected": true
        }
       ]
-     }
+     },
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     },
     {
      "person": "Carl",
@@ -2710,7 +2715,10 @@
         "projected": true
        }
       ]
-     }
+     },
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     },
     {
      "person": "管理员",
@@ -2991,9 +2999,24 @@
         "projected": true
        }
       ]
-     }
+     },
+     "copies": [],
+     "copies_more": 0,
+     "copy_items": 0
     }
    ],
+   "copies": [],
+   "copy_check_not_run": [
+    {
+     "clause": "DP-20",
+     "why": "no_item"
+    },
+    {
+     "clause": "R11.2",
+     "why": "not_a_threshold"
+    }
+   ],
+   "copies_more": 0,
    "preview": true
   },
   "fields": {

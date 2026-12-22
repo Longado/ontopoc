@@ -17,13 +17,17 @@ No model is asked anywhere here: clauses are found, matched and classed by code,
 - The walk lists, for the reader: the changed clauses; the sent-back rule items (all those citing an earlier version of the document), clause changed first;
   the siblings of each condition of a clause-changed item in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
   every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a clause-changed one,
-  and to those, to the end however deep (each once, at its smallest depth; a cycle ends it; no cap, so nothing is left unlisted: referrers), with their depth;
+  and to those, to the end however deep (each once, at its smallest depth; an item already listed is not followed again, and the walk stops when a level adds nothing; no cap, so nothing is
+  left unlisted: referrers), with their depth;
   the conflict pairs added and removed among state rules (two rules that set one output to two values when their conditions can hold together), the touched ones read as if only the number changed where that is certain (a value change whose old number is in exactly one field), left out
-  otherwise. It ends with one packet per confirmer (notices.packets): the part of the walk on the items that person may confirm, or confirmed last.
+  otherwise. Then the items that may copy an old value with no reference (copies): a rule item, in this document or another, whose conditions hold a threshold
+  on the same vocabulary and term with the old number of a changed threshold, under any comparison, that does not cite the changed clause and is not reached
+  by reference; listed in tiers with its state, never sent back (D24), and "copy check not run" with why when the old number cannot be placed for certain.
+  It ends with one packet per confirmer (notices.packets): the part of the walk on the items that person may confirm, or confirmed last.
 - History: approving a version records each changed clause, old and new, with who approved which version (doc_clause_change), read back after it is written.
 
 Who sees what (D-2): the walk of a document is for whoever may read it (a viewer: a confirmed one, not kept for builders); its items, siblings, referrers,
-conflict pairs, counts and packets hold only rule items the reader may see (rule_items.visible), and a viewer is shown no packet."""
+conflict pairs, copies, counts and packets hold only rule items the reader may see (rule_items.visible), and a viewer is shown no packet."""
 from __future__ import annotations
 
 import json
@@ -366,7 +370,9 @@ def _targets(content: dict) -> list[tuple[str, str]]:
 
 def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
     """The items that refer or link to a touched one, and to those, breadth first and to the end, however deep: {'id', 'clause', 'via', 'of', 'depth'}. Each
-    item once, at its smallest depth (the first path found, in `order`, at that depth); a cycle ends the walk, and a touched item is never its own referrer.
+    item once, at its smallest depth, by the first path found at that depth: the level before is read in the order its items were listed (the touched ones as
+    given), and each one's referrers in `order`. An item already listed is not followed again, and the walk stops when a level adds nothing (so a cycle ends
+    it); a touched item is never its own referrer.
     No bound: measured on invented workspaces (5,000 items in a chain, or 5,000 referring to one item) it takes milliseconds; it holds one entry per reference."""
     by_target: dict[str, list[tuple[str, str]]] = {}
     pairs: set[tuple[str, str]] = set()
@@ -387,6 +393,151 @@ def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
                     out.append({'id': source, 'clause': items[source].get('clause'), 'via': via, 'of': target, 'depth': depth})
         level = nxt
     return out
+
+
+# --- copies of a changed value ------------------------------------------------------------------------------------------------------------------------------
+
+COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold', 'not_numbered')
+COPIES_LISTED = 200   # copies listed in a walk and in each packet; the rest are counted (copies_more)
+COPY_SOURCES_LISTED = 5   # changed items named on one copy; the rest are counted (of_more)
+# What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5; also a dash or hyphen used as the minus, U+2010 to U+2015, U+FE63, U+FF0D), a
+# thousands separator or a decimal comma ("1,012", "32,5", and "1 012" with a space, a no-break, figure, thin or narrow no-break space, also at the end of a
+# sentence or with decimals: "1 012.", "1 012.5") and a clock time ("17:00"), each read as two numbers. A hyphen or dash inside a clause number ("DS-1",
+# "DS–1") or a range ("5–10") follows a letter or digit and is no sign.
+_UNSURE_NUMBER = re.compile(r'(?<!\w)[-+\u2010-\u2015\u2212\ufe63\uff0d]\s?\d|\d[,:]\d|(?<![\d.])\d{1,3}(?:[ \u00a0\u2007\u2009\u202f]\d{3})+(?!\d)')
+_QUOTED_NUMBER = re.compile(r'(?<![\w.])([-\u2212]?)(\d+(?:\.\d+)?)')   # a number a quote states, with its sign; not the digits of a clause number ("D1.1")
+
+
+def _thresholds(node, path: str):
+    """(path of its value, the threshold) of every threshold in a condition: inside all/any groups, a negation and what a duration lasts."""
+    if isinstance(node, dict):
+        if len(node) == 1 and next(iter(node)) in ('all', 'any'):
+            how, members = next(iter(node.items()))
+            for i, member in enumerate(members or []):
+                yield from _thresholds(member, f'{path}.{how}[{i}]')
+        elif node.get('form') == 'threshold':
+            yield f'{path}.value', node
+        elif node.get('form') in ('not', 'duration'):
+            yield from _thresholds(node.get('of'), f'{path}.of')
+
+
+def _readable(node: dict) -> bool:
+    """Whether a threshold can be compared: a term, a comparison and a number (validation makes them so; anything else is skipped, never raised)."""
+    op = node.get('op')
+    return isinstance(node.get('term'), str) and isinstance(op, str) and op in rule_items.OPS and _numeric(node.get('value')) is not None
+
+
+def copy_count(found: list[dict]) -> int:
+    """How many items may copy: one item copying two numbers is one (the screen says items)."""
+    return len({c['id'] for c in found})
+
+
+def copy_sources(pairs: list, unit_of) -> tuple[list[dict], list[dict]]:
+    """(sources, not_run) of the copy check. `pairs`: (item id, its content, the numbered value change of the clause it cites), or (None, None, change) for a
+    value change no item reads. Each changed field that is a threshold's value in the item's conditions is one source: {item, clause, label, vocabulary, term,
+    unit (the vocabulary's: unit_of(content, term)), op, old, new, path}. A clause that gives no source is not run, once, with why: no_item (no item reads it,
+    so its term is unknown), not_certain (the old number is in no field of the item or in more than one: projected; or the clause holds a number the walk
+    cannot read for certain, _UNSURE_NUMBER; or the threshold cannot be compared), not_a_threshold (what changed is not a threshold's value, e.g. a code),
+    not_numbered (the change is outside numbered clauses: named by where it is, as its clause has no number). Nothing is guessed from the number alone."""
+    sources, why_not, order = [], {}, []
+    for element_id, content, change in pairs:
+        label = change['old']['label'] if change['old']['label'] is not None else change['new']['label']
+        if label is None:   # text outside numbered clauses: named by where it is
+            label = (change['old'] or change['new']).get('where') or ''
+            why_not[label] = 'not_numbered'
+        if label not in order:
+            order.append(label)
+        if why_not.get(label) == 'not_numbered':
+            continue
+        if element_id is None:
+            why_not.setdefault(label, 'no_item')
+            continue
+        if any(_UNSURE_NUMBER.search(_parts(change[side]['text'])[1]) for side in ('old', 'new')):
+            why_not.setdefault(label, 'not_certain')
+            continue
+        reading, paths = projected(content, change['old']['text'], change['new']['text'])
+        if reading is None:
+            why_not.setdefault(label, 'not_certain')
+            continue
+        before = dict(_thresholds(content.get('when'), 'when'))
+        after = dict(_thresholds(reading.get('when'), 'when'))
+        found = [p for p in paths if p in before]
+        if len(found) < len(paths):
+            why_not.setdefault(label, 'not_a_threshold')
+        if any(not _readable(before[p]) for p in found):
+            why_not.setdefault(label, 'not_certain')
+            found = [p for p in found if _readable(before[p])]
+        for path in found:
+            node = before[path]
+            sources.append({'item': element_id, 'clause': content.get('clause'), 'label': label, 'vocabulary': content.get('vocabulary'), 'term': node['term'],
+                            'unit': unit_of(content, node['term']), 'op': node['op'], 'old': node['value'], 'new': after[path]['value'], 'path': path})
+    given = {s['label'] for s in sources}
+    return sources, [{'clause': label, 'why': why_not[label]} for label in order if label not in given and label in why_not]
+
+
+def _names(quote, label) -> bool:
+    """Whether the quote names the clause's number as a whole token ("per D1.1", not "D1.10" or "D1.1.2")."""
+    if not isinstance(quote, str) or not label:
+        return False
+    return re.search(rf'(?<![A-Za-z0-9.]){re.escape(label)}(?![A-Za-z0-9]|\.\d)', quote) is not None
+
+
+def copies(sources: list[dict], items: dict[str, dict], skip: set, order) -> list[dict]:
+    """The items outside `skip` (and never a source itself) whose conditions hold a threshold, anywhere, on a source's vocabulary and term with its old number,
+    compared as a number, under any comparison: they may copy the old value, with no reference between them. One entry per item and old number of a term,
+    naming every source with that number (`of`, in `order`; so the list grows with the items, not with items times sources): {id, clause, document, term, unit,
+    op, old, path, tier, names_clause, states_number, of}. Tier 1: the item's quote names a changed clause; 2: a source has the same comparison; 3: none does.
+    names_clause, and states_number (its quote holds the old number), are kept as flags. Sorted (tier, order(id), path). copy_listing says them."""
+    if not sources:
+        return []
+    left_out = set(skip) | {s['item'] for s in sources}
+    by_number: dict[tuple, list] = {}
+    for s in sorted(sources, key=lambda s: order(s['item'])):
+        by_number.setdefault((s['vocabulary'], s['term'], float(s['old'])), []).append(s)
+    out = []
+    for element_id, content in items.items():
+        if element_id in left_out or not content.get('when'):
+            continue
+        quote = content.get('quote') if isinstance(content.get('quote'), str) else ''
+        done = set()
+        for path, node in _thresholds(content['when'], 'when'):
+            key = (content.get('vocabulary'), node.get('term'), _numeric(node.get('value')))
+            if not _readable(node) or key in done or key not in by_number:
+                continue
+            done.add(key)   # its first threshold with this number; another number is its own entry
+            of = by_number[key]
+            named = {s['item'] for s in of if s['label'] and s['label'] in quote and _names(quote, s['label'])}
+            tier = 1 if named else 2 if any(s['op'] == node['op'] for s in of) else 3
+            out.append({'id': element_id, 'clause': content.get('clause'), 'document': content.get('document'), 'term': node['term'], 'unit': of[0]['unit'],
+                        'op': node['op'], 'old': of[0]['old'], 'path': path, 'tier': tier, 'names_clause': bool(named),
+                        'states_number': any(float(n) * (-1 if sign else 1) == float(of[0]['old']) for sign, n in _QUOTED_NUMBER.findall(quote)),
+                        'of': of, '_named': named, '_rank': order(element_id)})
+    return sorted(out, key=lambda c: (c['tier'], c['_rank'], c['path']))
+
+
+def copy_listing(entries: list[dict], order=None, mine=None, seen=None) -> tuple[list[dict], int, int]:
+    """(listed, more, items): the copies (copies()) as a reader is shown them. `mine`: only these copies (a packet: the person's own); `seen`: only the sources
+    in it (what the person may see), a copy with none of them left is dropped and not counted, and its tier is read again from the sources left. At most
+    COPIES_LISTED are listed, each naming at most COPY_SOURCES_LISTED sources ({item, clause, op, new, tier}, of_more: the rest); `more` counts the copies not
+    listed, `items` the different items among all of them."""
+    kept = []
+    for n, e in enumerate(entries):
+        if mine is not None and e['id'] not in mine:
+            continue
+        of = e['of'] if seen is None else [s for s in e['of'] if s['item'] in seen]
+        if not of:
+            continue
+        tiers = [1 if s['item'] in e['_named'] else 2 if s['op'] == e['op'] else 3 for s in of]
+        kept.append((min(tiers), order(e['id']) if order else e['_rank'], e['path'], n, e, of, tiers))
+    kept.sort(key=lambda k: k[:4])
+    listed = []
+    for tier, _, _, _, e, of, tiers in kept[:COPIES_LISTED]:
+        ranked = sorted(zip(tiers, range(len(of)), of))[:COPY_SOURCES_LISTED]
+        shown = {k: v for k, v in e.items() if not k.startswith('_') and k not in ('of', 'state')}
+        shown.update(tier=tier, names_clause=tier == 1, of=[{'item': s['item'], 'clause': s['label'], 'op': s['op'], 'new': s['new'], 'tier': t} for t, _, s in ranked],
+                     of_more=len(of) - len(ranked), **({'state': e['state']} if 'state' in e else {}))
+        listed.append(shown)
+    return listed, max(len(kept) - COPIES_LISTED, 0), len({k[4]['id'] for k in kept})
 
 
 # --- conflicts among state rules ----------------------------------------------------------------------------------------------------------------------
@@ -513,7 +664,8 @@ def _document_of(conn, user: dict | None, document) -> dict:
 
 def _empty(head: dict) -> dict:
     return {**head, 'anchored': True, 'changes': [], 'other_text': [], 'touched': [], 'siblings': [], 'referrers': [], 'conflicts': {'added': [], 'removed': []},
-            'counts': {'changes': 0, 'other_text': 0, 'touched': 0, 'clause_changed': 0, 'siblings': 0, 'referrers': 0, 'conflicts_added': 0, 'conflicts_removed': 0}, 'packets': []}
+            'counts': {'changes': 0, 'other_text': 0, 'touched': 0, 'clause_changed': 0, 'siblings': 0, 'referrers': 0, 'conflicts_added': 0, 'conflicts_removed': 0,
+                       'copies': 0, 'copy_check_not_run': 0}, 'packets': [], 'copies': [], 'copy_check_not_run': [], 'copies_more': 0}
 
 
 def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = False) -> dict:
@@ -540,6 +692,7 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     cache: dict = {}
     touched, flagged, after = [], [], dict(items)
     projected_ids = set()
+    cited: dict[int, list] = {}   # id of a value change: the items citing it in the old version
     citing = [e for e, c in items.items() if c['document'] == row['element_id'] and c.get('sha256') != now_sha]   # cited from an earlier version: all sent back (D24)
     for element_id in sorted(citing, key=order):
         c = items[element_id]
@@ -549,6 +702,8 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
             continue
         kind = said['change']
         change = next((d for d in changed if kind == 'value' and d['old'] is not None and d['old']['pieces'] == span_of(old, row['element_id'], c['anchor'], c['quote'])['pieces']), None)
+        if change is not None:
+            cited.setdefault(id(change), []).append((element_id, c, change))   # the copy check reads the item's conditions only: it needs no `then`
         reading, paths = projected(c, change['old']['text'], change['new']['text']) if change is not None and c.get('then') else (None, [])
         if reading is not None:
             after[element_id] = reading
@@ -576,8 +731,44 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
     out['counts'] = {'changes': len(numbered), 'other_text': len(other), 'touched': len(touched),
                      'clause_changed': sum(t['label'] == 'clause_changed' for t in touched), 'siblings': len(flagged), 'referrers': len(reached),
                      'conflicts_added': len(added), 'conflicts_removed': len(removed)}
+    out['packets'] = []   # its place among the keys there were; the copies come after them
+    pairs = []
+    for c in changed:
+        if c['kind'] == 'value':
+            pairs += cited.get(id(c)) or ([(None, None, c)] if c in numbered else [])
+    found, not_run = _copy_check(conn, row, pairs, items, rows, {r['id'] for r in reached}, now_passages, now_sha, order, cache)
+    out['copies'], out['copy_check_not_run'] = found, not_run   # every copy, for the packets; then only the listed ones
+    out['counts'].update(copies=copy_count(found), copy_check_not_run=len(not_run))
     out['packets'] = notices.packets(conn, out, rows, ids) if packets and rule_items._builder(user) else []   # `ids`: with each person's account, to tell them
+    out['copies'], out['copies_more'], _ = copy_listing(found)
     return out
+
+
+def _copy_check(conn, row: dict, pairs: list, items: dict, rows: dict, reached: set, now_passages: list, now_sha, order, cache: dict) -> tuple[list[dict], list[dict]]:
+    """(copies, copy_check_not_run) of the walk: copy_sources over the value changes, copies() over every rule item the reader may see in every document, leaving
+    out the sources, every item citing a changed clause in the old or the new version and every item reached by reference. Each entry with the item's state and
+    its document's {id, name}. Nothing is written: a copy is pointed at, never sent back (D24)."""
+    sources, not_run = copy_sources(pairs, lambda content, term: (((rule_items._basis(conn, content, cache)[0] or {}).get(term)) or {}).get('unit'))
+    if not sources:
+        return [], not_run
+    document = row['element_id']
+    skip = {e for e, _, _ in pairs if e is not None} | reached
+    new_sides = [p[2]['new']['pieces'] for p in pairs]
+    for e, c in items.items():
+        if c.get('document') == document and c.get('sha256') == now_sha:   # cited again on the new version: cited, not copied
+            span = span_of(now_passages, document, c.get('anchor'), c.get('quote'))
+            if span is not None and span['pieces'] in new_sides:
+                skip.add(e)
+    names: dict = {}
+    found = copies(sources, items, skip, order)
+    for entry in found:
+        d = entry['document']
+        if d not in names:
+            doc = element_row(conn, d) if isinstance(d, str) else None
+            names[d] = _content(doc)['name'] if doc is not None else None
+        entry['document'] = {'id': d, 'name': names[d]}
+        entry['state'] = rows[entry['id']]['state']
+    return found, not_run
 
 
 def tell(conn, document: str) -> int:

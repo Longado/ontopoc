@@ -99,3 +99,17 @@ test("the page's fields of each form are the service's (rule_items.FIELDS): no f
   }
   assert.deepEqual(page, service.fields);
 });
+
+test("the copy check's two counts are said in words in both languages, never as a raw key", () => {
+  for (const lang of ["en", "zh"]) {
+    setLocale(lang);
+    const counts = walkCounts({ counts: { copies: 3, copy_check_not_run: 1 } });
+    assert.deepEqual(counts.map((c) => [c.key, c.n]), [["copies", 3], ["copy_check_not_run", 1]]);
+    for (const c of counts) {
+      assert.ok(c.text.includes(String(c.n)), c.text);
+      assert.ok(!c.text.includes(c.key), c.text);
+    }
+  }
+  setLocale("en");
+  assert.deepEqual(walkCounts({ counts: { copies: 1, copy_check_not_run: 2 } }).map((c) => c.text), ["1 item may copy an old value", "copy check not run for 2 clauses"]);
+});

@@ -3,7 +3,7 @@
 // only says them and puts each item under the clause it cites. Nothing is counted here.
 import { t } from "./i18n/index.js";
 
-export const WALK_COUNTS = ["changes", "clause_changed", "touched", "siblings", "referrers", "conflicts_added", "conflicts_removed", "other_text"];
+export const WALK_COUNTS = ["changes", "clause_changed", "touched", "siblings", "referrers", "conflicts_added", "conflicts_removed", "other_text", "copies", "copy_check_not_run"];
 
 /** The counts at the top of the walk, each the service's own number: [{key, n, text}]. */
 export function walkCounts(walk) {
