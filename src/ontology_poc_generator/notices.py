@@ -1121,10 +1121,10 @@ def mark_read(conn, user: dict | None, payload: dict) -> dict:
 def packets(conn, walk: dict, rows: dict[str, dict], ids: bool = False) -> list[dict]:
     """One packet per confirmer of a change walk (change_walk.walk, its entries already only what its reader may see): for each builder or admin who may confirm
     a rule item the walk reaches, or confirmed it last, and may see it, the walk's touched items, siblings and referrers on those items, the conflict pairs
-    with one of them whose two items they may see, and the copies among those items whose changed item they may see too (a packet of copies only is sent: it is
-    how a confirmer of a copy in another document hears of it); in the walk's own words, so a packet is a part of the walk. By name; with `ids`, with the account
+    with one of them whose two items they may see, and the copies among those items, naming only the changed items they may see too, at most
+    change_walk.COPIES_LISTED with the rest counted (a packet of copies only is sent: it is how a confirmer of a copy in another document hears of it); in the walk's own words, so a packet is a part of the walk. By name; with `ids`, with the account
     too."""
-    from ontology_poc_generator import rule_items   # it reads this module's neighbours
+    from ontology_poc_generator import change_walk, rule_items   # they read this module's neighbours
     people = [p for p in list_users(conn) if not p['disabled'] and p['role'] in ('builder', 'admin')]
     reached = ({t['id'] for t in walk['touched']} | {s['item'] for s in walk['siblings']} | {r['id'] for r in walk['referrers']}
                | {i for k in ('added', 'removed') for c in walk['conflicts'][k] for i in c['items']} | {c['id'] for c in walk.get('copies') or []})
@@ -1150,7 +1150,8 @@ def packets(conn, walk: dict, rows: dict[str, dict], ids: bool = False) -> list[
                   'touched': [t for t in walk['touched'] if t['id'] in own], 'siblings': [s for s in walk['siblings'] if s['item'] in own],
                   'referrers': [r for r in walk['referrers'] if r['id'] in own],
                   'conflicts': {k: [c for c in walk['conflicts'][k] if set(c['items']) & own and set(c['items']) <= seen] for k in ('added', 'removed')},
-                  'copies': [c for c in walk.get('copies') or [] if c['id'] in own and c['of'] in seen]}
+                  'copies': []}
+        packet['copies'], packet['copies_more'], packet['copy_items'] = change_walk.copy_listing(walk.get('copies') or [], mine=own, seen=seen)   # capped, the rest counted
         if packet['touched'] or packet['siblings'] or packet['referrers'] or any(packet['conflicts'].values()) or packet['copies']:
             out.append(packet)
     return out
@@ -1160,7 +1161,7 @@ def _packet_text(name: str, changes: int, packet: dict) -> str:
     t, s, r = len(packet['touched']), len(packet['siblings']), len(packet['referrers'])
     c = sum(item.get('label') == 'clause_changed' for item in packet['touched'])
     a, d = len(packet['conflicts']['added']), len(packet['conflicts']['removed'])
-    k = len({c['id'] for c in packet.get('copies') or []})
+    k = packet.get('copy_items') or 0   # every item of theirs that may copy, listed or not
     copied = tr(f'你有 {k} 条条目可能照抄了改动条款的旧值，二者之间没有引用：请逐条核对。',
                 f' {k} of your items may copy an old value of a changed clause, with no reference between them: check each.') if k else ''   # none: today's text, byte for byte
     return tr(f'《{name}》有了新版本：{changes} 条编号条款改了。和你有关的：{t} 条规则条目退回再看，其中 {c} 条引用的条款改了（先看这些），其余条款原文没变、文档在它周围变了，再次确认前先看它周围改了什么；'

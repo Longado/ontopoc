@@ -398,6 +398,8 @@ def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
 # --- copies of a changed value ------------------------------------------------------------------------------------------------------------------------------
 
 COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold', 'not_numbered')
+COPIES_LISTED = 200   # copies listed in a walk and in each packet; the rest are counted (copies_more)
+COPY_SOURCES_LISTED = 5   # changed items named on one copy; the rest are counted (of_more)
 # What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5), a thousands separator or a decimal comma ("1,012", "32,5") and a clock time
 # ("17:00"), each read as two numbers. A hyphen inside a clause number ("DS-1") follows a letter and is no sign.
 _UNSURE_NUMBER = re.compile(r'(?<!\w)[-\u2212+]\s?\d|\d[,:]\d')
@@ -474,35 +476,60 @@ def _names(quote, label) -> bool:
 
 def copies(sources: list[dict], items: dict[str, dict], skip: set, order) -> list[dict]:
     """The items outside `skip` (and never a source itself) whose conditions hold a threshold, anywhere, on a source's vocabulary and term with its old number,
-    compared as a number, under any comparison: they may copy the old value, with no reference between them. One entry per item and source number: {id, clause,
-    document, of, of_clause, term, unit, op, of_op, old, new, path, tier, names_clause, states_number}. Tier 1: the item's quote names the changed clause; 2:
-    the same comparison; 3: another one. names_clause, and states_number (its quote holds the old number), are kept as flags. Sorted (tier, order(id), of)."""
+    compared as a number, under any comparison: they may copy the old value, with no reference between them. One entry per item and old number of a term,
+    naming every source with that number (`of`, in `order`; so the list grows with the items, not with items times sources): {id, clause, document, term, unit,
+    op, old, path, tier, names_clause, states_number, of}. Tier 1: the item's quote names a changed clause; 2: a source has the same comparison; 3: none does.
+    names_clause, and states_number (its quote holds the old number), are kept as flags. Sorted (tier, order(id), path). copy_listing says them."""
     if not sources:
         return []
     left_out = set(skip) | {s['item'] for s in sources}
-    wanted = {(s['vocabulary'], s['term']) for s in sources}
-    held: dict[tuple, list] = {}
+    by_number: dict[tuple, list] = {}
+    for s in sorted(sources, key=lambda s: order(s['item'])):
+        by_number.setdefault((s['vocabulary'], s['term'], float(s['old'])), []).append(s)
+    out = []
     for element_id, content in items.items():
         if element_id in left_out or not content.get('when'):
             continue
+        quote = content.get('quote') if isinstance(content.get('quote'), str) else ''
+        done = set()
         for path, node in _thresholds(content['when'], 'when'):
-            key = (content.get('vocabulary'), node.get('term'))
-            if key in wanted and _readable(node):
-                held.setdefault((*key, _numeric(node['value'])), []).append((element_id, path, node))
-    out, seen = [], set()
-    for s in sources:
-        for element_id, path, node in held.get((s['vocabulary'], s['term'], float(s['old'])), []):
-            if (element_id, s['item'], s['path']) in seen:   # its first threshold with this number; another number of the same item is its own entry
+            key = (content.get('vocabulary'), node.get('term'), _numeric(node.get('value')))
+            if not _readable(node) or key in done or key not in by_number:
                 continue
-            seen.add((element_id, s['item'], s['path']))
-            content = items[element_id]
-            quote = content.get('quote') if isinstance(content.get('quote'), str) else ''
-            named = _names(quote, s['label'])
-            out.append({'id': element_id, 'clause': content.get('clause'), 'document': content.get('document'), 'of': s['item'], 'of_clause': s['label'],
-                        'term': s['term'], 'unit': s['unit'], 'op': node['op'], 'of_op': s['op'], 'old': s['old'], 'new': s['new'], 'path': path,
-                        'tier': 1 if named else 2 if node['op'] == s['op'] else 3, 'names_clause': named,
-                        'states_number': any(float(n) * (-1 if sign else 1) == float(s['old']) for sign, n in _QUOTED_NUMBER.findall(quote))})
-    return sorted(out, key=lambda c: (c['tier'], order(c['id']), c['of']))
+            done.add(key)   # its first threshold with this number; another number is its own entry
+            of = by_number[key]
+            named = {s['item'] for s in of if s['label'] and s['label'] in quote and _names(quote, s['label'])}
+            tier = 1 if named else 2 if any(s['op'] == node['op'] for s in of) else 3
+            out.append({'id': element_id, 'clause': content.get('clause'), 'document': content.get('document'), 'term': node['term'], 'unit': of[0]['unit'],
+                        'op': node['op'], 'old': of[0]['old'], 'path': path, 'tier': tier, 'names_clause': bool(named),
+                        'states_number': any(float(n) * (-1 if sign else 1) == float(of[0]['old']) for sign, n in _QUOTED_NUMBER.findall(quote)),
+                        'of': of, '_named': named, '_rank': order(element_id)})
+    return sorted(out, key=lambda c: (c['tier'], c['_rank'], c['path']))
+
+
+def copy_listing(entries: list[dict], order=None, mine=None, seen=None) -> tuple[list[dict], int, int]:
+    """(listed, more, items): the copies (copies()) as a reader is shown them. `mine`: only these copies (a packet: the person's own); `seen`: only the sources
+    in it (what the person may see), a copy with none of them left is dropped and not counted, and its tier is read again from the sources left. At most
+    COPIES_LISTED are listed, each naming at most COPY_SOURCES_LISTED sources ({item, clause, op, new, tier}, of_more: the rest); `more` counts the copies not
+    listed, `items` the different items among all of them."""
+    kept = []
+    for n, e in enumerate(entries):
+        if mine is not None and e['id'] not in mine:
+            continue
+        of = e['of'] if seen is None else [s for s in e['of'] if s['item'] in seen]
+        if not of:
+            continue
+        tiers = [1 if s['item'] in e['_named'] else 2 if s['op'] == e['op'] else 3 for s in of]
+        kept.append((min(tiers), order(e['id']) if order else e['_rank'], e['path'], n, e, of, tiers))
+    kept.sort(key=lambda k: k[:4])
+    listed = []
+    for tier, _, _, _, e, of, tiers in kept[:COPIES_LISTED]:
+        ranked = sorted(zip(tiers, range(len(of)), of))[:COPY_SOURCES_LISTED]
+        shown = {k: v for k, v in e.items() if not k.startswith('_') and k not in ('of', 'state')}
+        shown.update(tier=tier, names_clause=tier == 1, of=[{'item': s['item'], 'clause': s['label'], 'op': s['op'], 'new': s['new'], 'tier': t} for t, _, s in ranked],
+                     of_more=len(of) - len(ranked), **({'state': e['state']} if 'state' in e else {}))
+        listed.append(shown)
+    return listed, max(len(kept) - COPIES_LISTED, 0), len({k[4]['id'] for k in kept})
 
 
 # --- conflicts among state rules ----------------------------------------------------------------------------------------------------------------------
@@ -630,7 +657,7 @@ def _document_of(conn, user: dict | None, document) -> dict:
 def _empty(head: dict) -> dict:
     return {**head, 'anchored': True, 'changes': [], 'other_text': [], 'touched': [], 'siblings': [], 'referrers': [], 'conflicts': {'added': [], 'removed': []},
             'counts': {'changes': 0, 'other_text': 0, 'touched': 0, 'clause_changed': 0, 'siblings': 0, 'referrers': 0, 'conflicts_added': 0, 'conflicts_removed': 0,
-                       'copies': 0, 'copy_check_not_run': 0}, 'packets': [], 'copies': [], 'copy_check_not_run': []}
+                       'copies': 0, 'copy_check_not_run': 0}, 'packets': [], 'copies': [], 'copy_check_not_run': [], 'copies_more': 0}
 
 
 def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = False) -> dict:
@@ -702,9 +729,10 @@ def walk(conn, user: dict | None, document, packets: bool = True, ids: bool = Fa
         if c['kind'] == 'value':
             pairs += cited.get(id(c)) or ([(None, None, c)] if c in numbered else [])
     found, not_run = _copy_check(conn, row, pairs, items, rows, {r['id'] for r in reached}, now_passages, now_sha, order, cache)
-    out['copies'], out['copy_check_not_run'] = found, not_run
+    out['copies'], out['copy_check_not_run'] = found, not_run   # every copy, for the packets; then only the listed ones
     out['counts'].update(copies=len(found), copy_check_not_run=len(not_run))
     out['packets'] = notices.packets(conn, out, rows, ids) if packets and rule_items._builder(user) else []   # `ids`: with each person's account, to tell them
+    out['copies'], out['copies_more'], _ = copy_listing(found)
     return out
 
 
