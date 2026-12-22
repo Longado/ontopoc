@@ -291,13 +291,23 @@ class ReferenceTests(LevelCase):
         self.assertEqual(self.propose('R9.1')['level']['level'], 'validated_by_use')   # R9.1 reads through to R4.1, which it does not repeat
 
     def test_a_reference_cycle_stays_drafted(self):
+        """A write that would close a cycle is refused (test_rule_item_loops); one already stored, as an older workspace or a restore holds it, stays drafted."""
         self.start()
         x = self.propose('R2.3')
         y = self.propose('R6.3', when={'all': [{'form': 'refers_to', 'item': x['id']}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]})
         self.assertEqual(y['level']['level'], 'validated_by_use')
-        x = self.propose('R2.3', when={'all': [{'form': 'value', 'term': 'dose_mode', 'equals': '6'}, {'form': 'refers_to', 'item': y['id']}]})   # now each refers to the other
-        self.assertEqual((x['use_check']['status'], x['level']['level']), ('failed', 'drafted'))
+        closing = {'all': [{'form': 'value', 'term': 'dose_mode', 'equals': '6'}, {'form': 'refers_to', 'item': y['id']}]}   # each would refer to the other
+        self.propose('R2.3', status=409, when=closing)
+        stored = rule_items.validate({**{k: entry('R2.3')[k] for k in ('kind', 'then')}, 'when': closing}, VOCABULARY, STATE_NAMES, {y['id']})
+        conn = sqlite3.connect(self.out / 'workspace.sqlite')
+        content = {**json.loads(conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (x['id'],)).fetchone()[0]), 'when': stored['when']}
+        conn.execute('UPDATE element_state SET content_json = ?, version = version + 1 WHERE element_id = ?', (json.dumps(content, ensure_ascii=False, sort_keys=True), x['id']))
+        conn.execute('INSERT INTO element_dep(element_id, depends_on) VALUES (?, ?)', (x['id'], y['id']))
+        conn.commit()
+        conn.close()
         self.assertEqual(self.read(y['id'])['level']['level'], 'drafted')   # its check read X as it was: stale
+        x = self.propose('R2.3', when=closing)   # the words stored: nothing is written, the check is run again
+        self.assertEqual((x['use_check']['status'], x['level']['level']), ('failed', 'drafted'))
         y = self.propose('R6.3', when={'all': [{'form': 'refers_to', 'item': x['id']}, {'form': 'value', 'term': 'stop_cmd', 'equals': '1'}]})   # the same words: run again
         self.assertEqual((y['use_check']['status'], y['level']['level']), ('failed', 'drafted'))
 

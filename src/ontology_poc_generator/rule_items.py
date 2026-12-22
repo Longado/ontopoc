@@ -15,6 +15,9 @@ caller proposes items, code checks them, a second person confirms them.
 - A condition may name another item: "the conditions of R4.1 hold" (refers_to), or the moment the item named, having held, stops holding (released: an
   edge of a reference, so it makes an event rule; "when the conditions above no longer hold").
 - Typed links to other items: "verifies", and "uses" to reach a named state.
+- No item reads itself, directly or through others (loop_of): a write that would close a loop of references or links is refused, naming the loop (D-2: only to
+  someone who may see every item on it). A loop already stored (an older workspace, a restore) holds its items back from confirmation, naming itself, until an
+  edit takes one of them out of it; nothing is confirmed by that edit alone.
 - A sentence that can be read more than one way may be proposed as 2-4 written readings; it says nothing until a person picks one (choose), and that
   person is recorded as the picked reading's proposer, so while two-person confirmation is on they do not also confirm it (D22.5). API only.
 - Every item carries its level (rule_levels): drafted, validated by use (its use check, run when it is put forward, passed) or confirmed (by whom, when,
@@ -29,6 +32,7 @@ Who sees an item: a person who may read its document and see its vocabulary and 
 limits them there, and everything else it reads however deep (rule_levels.nameable); a viewer only confirmed items. Anyone else is told there is no such item."""
 from __future__ import annotations
 
+import collections
 import difflib
 import hashlib
 import json
@@ -218,8 +222,8 @@ def _number(value) -> bool:
 
 
 class _Check:
-    def __init__(self, vocabulary: dict, states: dict | None, targets, self_id: str | None):
-        self.vocabulary, self.states, self.targets, self.self_id = vocabulary, states, targets, self_id
+    def __init__(self, vocabulary: dict, states: dict | None, targets, self_id: str | None, self_label: str | None = None):
+        self.vocabulary, self.states, self.targets, self.self_id, self.self_label = vocabulary, states, targets, self_id, self_label
         self.terms: set[str] = set()
         self.edges = 0
 
@@ -300,7 +304,7 @@ class _Check:
         if found is None or found not in self.targets:
             _refuse(f'没有“{shown(given)}”这条规则条目', f'There is no rule item "{shown(given)}"')
         if found == self.self_id:
-            _refuse('一条规则条目不能指向自己', 'A rule item cannot point to itself')
+            raise RuleItemRefused(_loop_words([self.self_label or found] * 2, closing=True), 409)
         return found
 
     def output(self, name, where: str) -> str:
@@ -471,11 +475,11 @@ class _Check:
         return out
 
 
-def validate(proposal: dict, vocabulary: dict, states: dict | None = None, targets=frozenset(), self_id: str | None = None) -> dict:
+def validate(proposal: dict, vocabulary: dict, states: dict | None = None, targets=frozenset(), self_id: str | None = None, self_label: str | None = None) -> dict:
     """The rule item as stored: {'kind', 'start', 'when', 'then': {'ordered', 'results'}, 'links', 'questions'}, or RuleItemRefused saying what is wrong.
     `vocabulary` (read_vocabulary) and `states` (read_states) are what its terms and states are checked against; `targets` holds the ids of the items it may
-    refer or link to; `self_id` is its own id. A proposal with a form outside the catalogue, or one that says `no_form`, comes back as a question with no
-    structure."""
+    refer or link to; `self_id` is its own id, which it may not refer or link to (409, naming it by `self_label`, its clause). A proposal with a form outside the
+    catalogue, or one that says `no_form`, comes back as a question with no structure."""
     if not isinstance(proposal, dict):
         _refuse('规则条目要写成一个 JSON 对象', 'A rule item is a JSON object')
     unknown = sorted(_unknown_forms([proposal.get('when'), proposal.get('then')], set()))
@@ -485,7 +489,7 @@ def validate(proposal: dict, vocabulary: dict, states: dict | None = None, targe
             _refuse(f'no_form 写一句为什么写不进目录，最多 {MAX_TEXT} 个字', f'no_form says in one sentence why it fits no form, at most {MAX_TEXT} characters')
         return {'kind': None, 'start': None, 'when': None, 'then': None, 'links': [],
                 'questions': [{'key': 'no_form', 'kind': 'no_form', 'forms': unknown, 'note': note}]}
-    check = _Check(vocabulary, states, targets, self_id)
+    check = _Check(vocabulary, states, targets, self_id, self_label)
     kind = proposal.get('kind')
     if kind not in KINDS:
         _refuse('kind 要写 event（事件规则）或 state（状态规则）', 'kind is event or state')
@@ -551,6 +555,64 @@ def targets_of(item: dict) -> list[str]:
     walk([item.get('when'), item.get('then')])
     found += [t for reading in item.get('readings') or [] for t in targets_of(reading)]   # written readings, chosen or not: the item shows them all
     return sorted(set(found) | {link['to'] for link in item.get('links') or []})
+
+
+def loop_of(conn, element_id: str, targets) -> list[str] | None:
+    """The shortest loop `element_id` is on when it reads `targets`: [element_id, what it reads, ..., element_id], following what every other rule item reads as
+    stored (targets_of: references, releases, links and written readings); None when there is none. Breadth first, each item read once, so a loop that does
+    not pass through `element_id` ends the walk as well."""
+    targets = sorted({t for t in targets if isinstance(t, str)})
+    if element_id in targets:
+        return [element_id, element_id]
+    came: dict[str, str | None] = {t: None for t in targets}
+    queue = collections.deque(targets)
+    while queue:
+        node = queue.popleft()
+        found = conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (node,)).fetchone() if node.startswith(RULE_PREFIX) else None
+        if found is None or not found[0]:
+            continue
+        for nxt in targets_of(json.loads(found[0])):
+            if nxt == element_id:
+                path = [node]
+                while came[path[-1]] is not None:
+                    path.append(came[path[-1]])
+                return [element_id, *reversed(path), element_id]
+            if nxt not in came:
+                came[nxt] = node
+                queue.append(nxt)
+    return None
+
+
+def _loop_words(names: list[str] | None, closing: bool) -> str:
+    """What a loop of references is told as: `names` its items' names, first and last the same (None: one of them is kept from the reader, so none is named);
+    `closing` for a write that would close it, else for a loop already stored."""
+    if names is None:
+        if closing:
+            return tr('这样会和你看不到的规则条目连成一个引用环：规则不能依赖自己', "This would close a loop of references through rule items you cannot see: a rule can't depend on itself")
+        return tr('它和你看不到的规则条目连成了一个引用环：规则不能依赖自己，环上的条目都确认不了，要等其中一条改掉',
+                  "It is in a loop of references through rule items you cannot see: a rule can't depend on itself, so none of them can be confirmed until one is edited out of the loop")
+    chain = ' → '.join(names)
+    if closing:
+        if len(names) == 2:
+            return tr(f'{chain}：规则不能依赖自己；请改为指向定义本身', f"{chain}: a rule can't depend on itself; point it at the definition instead")
+        return tr(f'{chain}：规则不能依赖自己；请把其中一条改为指向定义本身', f"{chain}: a rule can't depend on itself; point one of them at the definition instead")
+    return tr(f'{chain}：规则不能依赖自己，这个环上的规则条目都确认不了；请改其中一条，让它不再引用环里的条目（例如改为指向定义本身）',
+              f"{chain}: a rule can't depend on itself, so the items of this loop cannot be confirmed; edit one of them so it no longer refers into the loop (point it at the definition instead)")
+
+
+def loop_note(conn, user: dict | None, loop: list[str], closing: bool = False, own: str | None = None) -> str:
+    """A loop (loop_of) told to this person: each item named by its clause (or its id) when they may see every item on it, else none of them (D-2). `own`
+    (closing): the clause of the item being written, which its writer names themselves."""
+    names = []
+    for n, element_id in enumerate(loop):
+        if closing and n in (0, len(loop) - 1):
+            names.append(own or element_id)
+            continue
+        row = element_row(conn, element_id)
+        if not visible(conn, row, user):
+            return _loop_words(None, closing)
+        names.append(_content(row).get('clause') or element_id)
+    return _loop_words(names, closing)
 
 
 # --- what an item says -------------------------------------------------------------------------------------------------------------------------------
@@ -777,7 +839,7 @@ def _set_reads(conn, element_id: str, depends_on: list[str]) -> None:
     conn.executemany('INSERT OR IGNORE INTO element_dep(element_id, depends_on) VALUES (?, ?)', [(element_id, d) for d in depends_on])
 
 
-def _readings(given, vocabulary: dict, states: dict | None, targets, self_id: str) -> dict:
+def _readings(given, vocabulary: dict, states: dict | None, targets, self_id: str, self_label: str | None = None) -> dict:
     """An item written as 2-4 readings of its sentence ([{kind, start?, when?, then, links?}]), each checked like a proposal and in a form of the catalogue,
     no two the same: stored with no reading in force and a question, until a person picks one (choose)."""
     if not isinstance(given, list) or not MIN_READINGS <= len(given) <= MAX_READINGS:
@@ -786,7 +848,7 @@ def _readings(given, vocabulary: dict, states: dict | None, targets, self_id: st
     for n, reading in enumerate(given, 1):
         if not isinstance(reading, dict) or set(reading) - set(READING_FIELDS):
             _refuse(f'第 {n} 种读法只写 {"、".join(READING_FIELDS)}', f'Reading {n} has only {", ".join(READING_FIELDS)}')
-        read = validate(reading, vocabulary, states, targets, self_id)
+        read = validate(reading, vocabulary, states, targets, self_id, self_label)
         if read['then'] is None:
             _refuse(f'第 {n} 种读法要写成目录里的形式（{"、".join(read["questions"][0]["forms"]) or "no_form"}）', f'Reading {n} is written in forms of the catalogue ({", ".join(read["questions"][0]["forms"]) or "no_form"})')
         out.append(read)
@@ -795,13 +857,17 @@ def _readings(given, vocabulary: dict, states: dict | None, targets, self_id: st
     return {'kind': None, 'start': None, 'when': None, 'then': None, 'links': [], 'questions': [{'key': 'reading', 'kind': 'reading'}], 'readings': out}
 
 
-def _write(conn, row: dict | None, element_id: str, content: dict, who: str | None) -> None:
+def _write(conn, user: dict | None, row: dict | None, element_id: str, content: dict, who: str | None) -> None:
     """The item put forward as `content` by `who` (its proposer), from the version read (row), with what it reads and its use check (rule_levels); a confirmed
-    one goes back and what reads it needs another look."""
+    one goes back and what reads it needs another look. Refused (409, nothing written) when what it reads would put it on a loop of references (loop_of),
+    looked for inside the write transaction, so two writes cannot close one between them."""
     was_confirmed = row is not None and row['state'] == 'confirmed'
     label = content.get('clause')
     try:
         with one_telling(conn), element_state_writes(conn, [(element_id, 'checked', None, who, content, None, who)], {element_id: row['version']} if row else None):
+            loop = loop_of(conn, element_id, targets_of(content))
+            if loop:
+                raise RuleItemRefused(loop_note(conn, user, loop, closing=True, own=label), 409)
             _set_reads(conn, element_id, reads(content))
             rule_levels.record(conn, element_id, content)
             if was_confirmed:
@@ -833,9 +899,9 @@ def propose(conn, user: dict | None, payload: dict, who: str | None, drafted: di
     if 'readings' in payload:
         if any(k in payload for k in RULE_FIELDS):
             _refuse(f'写了 readings 就不写 {"、".join(RULE_FIELDS)}：读法在 readings 里', f'With readings, {", ".join(RULE_FIELDS)} are not given: each reading holds its own')
-        rule = _readings(payload['readings'], vocabulary, states, _Visible(conn, user), element_id)
+        rule = _readings(payload['readings'], vocabulary, states, _Visible(conn, user), element_id, label)
     else:
-        rule = validate({k: payload[k] for k in RULE_FIELDS if k in payload}, vocabulary, states, _Visible(conn, user), element_id)
+        rule = validate({k: payload[k] for k in RULE_FIELDS if k in payload}, vocabulary, states, _Visible(conn, user), element_id, label)
     content = {'document': doc['element_id'], 'passage': payload['passage'], 'quote': payload['quote'], 'sha256': _content(doc)['sha256'],
                'clause': label, 'anchor': anchor(doc['element_id'], clause), 'vocabulary': payload['vocabulary'], 'states': payload.get('states'), **rule}
     row = element_row(conn, element_id)
@@ -850,7 +916,7 @@ def propose(conn, user: dict | None, payload: dict, who: str | None, drafted: di
         return view(conn, user, element_row(conn, element_id))
     if row is None and conn.execute("SELECT COUNT(*) FROM element_state WHERE element_id LIKE 'reqrule:%'").fetchone()[0] >= MAX_ITEMS:
         _refuse(f'一个工作区最多 {MAX_ITEMS} 条规则条目', f'A workspace holds at most {MAX_ITEMS} rule items')
-    _write(conn, row, element_id, content, who)
+    _write(conn, user, row, element_id, content, who)
     return view(conn, user, element_row(conn, element_id))
 
 
@@ -881,8 +947,8 @@ def choose(conn, user: dict | None, payload: dict, who: str | None) -> dict:
     vocabulary, states, _ = _basis(conn, content, {})
     if vocabulary is None:
         _refuse('它的词表现在读不了', 'Its vocabulary cannot be read now', 409)
-    read = validate({k: offered[pick][k] for k in READING_FIELDS}, vocabulary, states, _Visible(conn, user), element_id)
-    _write(conn, row, element_id, {**content, **{k: read[k] for k in (*READING_FIELDS, 'questions')}, 'chosen': pick}, who)
+    read = validate({k: offered[pick][k] for k in READING_FIELDS}, vocabulary, states, _Visible(conn, user), element_id, content.get('clause'))
+    _write(conn, user, row, element_id, {**content, **{k: read[k] for k in (*READING_FIELDS, 'questions')}, 'chosen': pick}, who)
     return view(conn, user, element_row(conn, element_id))
 
 
@@ -899,9 +965,9 @@ def _basis(conn, content: dict, cache: dict) -> tuple[dict | None, dict | None, 
     return cache[key]
 
 
-def problems(conn, row: dict, cache: dict | None = None) -> list[str]:
+def problems(conn, row: dict, cache: dict | None = None, user: dict | None = None) -> list[str]:
     """What holds the item back from confirmation now, each in one sentence: no form; a citation that does not stand; a vocabulary, state map or item it reads
-    that is not confirmed; or it no longer fits the vocabulary and state map as they are."""
+    that is not confirmed; a loop of references it is on (named to `user` as loop_note does); or it no longer fits the vocabulary and state map as they are."""
     cache = {} if cache is None else cache
     content = _content(row)
     out = []
@@ -928,16 +994,19 @@ def problems(conn, row: dict, cache: dict | None = None) -> list[str]:
         found = element_row(conn, enum_id(states['type'], states['column']))
         if found is None or found['state'] != 'confirmed':
             out.append(tr(f'状态表（“{states["type"]}”的“{states["column"]}”的含义）还没有确认', f'The state map (the meanings of "{states["column"]}" on "{states["type"]}") is not confirmed'))
+    loop = loop_of(conn, row['element_id'], targets_of(content)) or []
     for t in targets_of(content):
         found = element_row(conn, t)
-        if found is None or found['state'] != 'confirmed':
+        if t not in loop and (found is None or found['state'] != 'confirmed'):   # one on the loop: the loop says why it waits
             named = (_content(found).get('clause') if found else None) or t
             out.append(tr(f'它读到的规则条目 {named} 还没有确认', f'The rule item {named} it reads is not confirmed'))
+    if loop:
+        out.append(loop_note(conn, user, loop))
     if content['then'] is not None:
         vocabulary, now, _ = _basis(conn, content, cache)
         if vocabulary is not None:
-            try:
-                again = validate({k: content[k] for k in ('kind', 'start', 'when', 'then', 'links')}, vocabulary, now, set(targets_of(content)), row['element_id'])
+            try:   # its own id is not given: a reference to itself is the loop above, said once
+                again = validate({k: content[k] for k in ('kind', 'start', 'when', 'then', 'links')}, vocabulary, now, set(targets_of(content)))
                 if {k: again[k] for k in ('kind', 'start', 'when', 'then', 'links', 'questions')} != {k: content[k] for k in ('kind', 'start', 'when', 'then', 'links', 'questions')}:
                     out.append(tr('词表或状态表变了，这一条读出来不一样了：请重新提出', 'The vocabulary or the state map changed and the item reads differently now: propose it again'))
             except RuleItemRefused as exc:
@@ -970,7 +1039,7 @@ def view(conn, user: dict | None, row: dict, cache: dict | None = None) -> dict:
         out['reason'] = row['reason']
     if _builder(user) and row['state'] != 'confirmed':
         can, others = _confirmers(conn, row, user)
-        held = problems(conn, row, cache)
+        held = problems(conn, row, cache, user)
         out.update(may_confirm=bool(can and not held), who_can_confirm=others, problems=held, held=held_note(conn, row, others))
     return out
 
@@ -1042,7 +1111,7 @@ def confirm(conn, user: dict | None, payload: dict, who: str | None) -> dict:
         _refuse('它在你看过之后被改了，请刷新后重新看一遍', 'It was changed after you looked at it. Refresh and look again', 409)
     if row['state'] == 'confirmed':
         _refuse('已经确认过了', 'Already confirmed', 409)
-    held = problems(conn, row)
+    held = problems(conn, row, user=user)
     if held:
         _refuse(f'现在不能确认：{"；".join(held)}', f'It cannot be confirmed now: {"; ".join(held)}', 409)
     content = _content(row)
