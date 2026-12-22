@@ -17,8 +17,8 @@ No model is asked anywhere here: clauses are found, matched and classed by code,
 - The walk lists, for the reader: the changed clauses; the sent-back rule items (all those citing an earlier version of the document), clause changed first;
   the siblings of each condition of a clause-changed item in its all/any group, all of them for a structural change, each flagged "its negative may flip" (an any-group: a negative that held
   every branch false may now meet the new or changed one; an all-group: a negative's positive may no longer hold); the items that refer or link to a clause-changed one,
-  and to those, with their depth; the conflict pairs added and removed among state rules (two rules that set one output to two values when their conditions can
-  hold together), the touched ones read as if only the number changed where that is certain (a value change whose old number is in exactly one field), left out
+  and to those, to the end however deep (each once, at its smallest depth; a cycle ends it; no cap, so nothing is left unlisted: referrers), with their depth;
+  the conflict pairs added and removed among state rules (two rules that set one output to two values when their conditions can hold together), the touched ones read as if only the number changed where that is certain (a value change whose old number is in exactly one field), left out
   otherwise. It ends with one packet per confirmer (notices.packets): the part of the walk on the items that person may confirm, or confirmed last.
 - History: approving a version records each changed clause, old and new, with who approved which version (doc_clause_change), read back after it is written.
 
@@ -35,7 +35,6 @@ from ontology_poc_generator import document_answers, rule_items
 from ontology_poc_generator.lang import tr
 from ontology_poc_generator.object_types import _content, element_row
 
-MAX_DEPTH = 5   # how far the walk follows items that refer or link to a touched one
 CHANGE_KINDS = ('renumber', 'value', 'structural', 'removed', 'added')
 _NUMBER = re.compile(r'\d+(?:\.\d+)?')
 # A clause's own number, as the walk reads it: wider than the one item ids are made with (rule_items._CLAUSE_LABEL, left as it is so ids do not change):
@@ -366,14 +365,19 @@ def _targets(content: dict) -> list[tuple[str, str]]:
 
 
 def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
-    """The items that refer or link to a touched one, and to those, breadth first (at most MAX_DEPTH): {'id', 'clause', 'via', 'of', 'depth'}."""
+    """The items that refer or link to a touched one, and to those, breadth first and to the end, however deep: {'id', 'clause', 'via', 'of', 'depth'}. Each
+    item once, at its smallest depth (the first path found, in `order`, at that depth); a cycle ends the walk, and a touched item is never its own referrer.
+    No bound: measured on invented workspaces (5,000 items in a chain, or 5,000 referring to one item) it takes milliseconds; it holds one entry per reference."""
     by_target: dict[str, list[tuple[str, str]]] = {}
+    pairs: set[tuple[str, str]] = set()
     for source in sorted(items, key=order):
         for target, via in _targets(items[source]):
-            if all(s != source for s, _ in by_target.get(target, [])):
+            if (target, source) not in pairs:   # one path per item and target: the first way it refers or links
+                pairs.add((target, source))
                 by_target.setdefault(target, []).append((source, via))
-    out, seen, level = [], set(touched), list(touched)
-    for depth in range(1, MAX_DEPTH + 1):
+    out, seen, level, depth = [], set(touched), list(touched), 0
+    while level:
+        depth += 1
         nxt = []
         for target in level:
             for source, via in by_target.get(target, []):
