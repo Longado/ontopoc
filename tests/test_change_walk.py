@@ -13,6 +13,8 @@ nothing about real requirement documents.
   edited heading, every label form) sends the item back, each with its label.
 - The walk lists the changed clauses, the sent-back items, the siblings in the same all/any group of a clause-changed item (each flagged: its negative may flip),
   the items that refer or link to a clause-changed one, and the conflict pairs added and removed. It ends with one packet per confirmer, delivered as one notice.
+- The items that refer or link to a changed one are followed to the end, however deep (no silent cap): each listed once, at its smallest depth, a cycle
+  ending the walk (invented branch-library lending rules, ReferrerDepthTests).
 - A change record keeps the old and new clause, who approved the version and which version it is; it is read back after it is written (D-3).
 - Walk counts and packets never name an item the reader may not see (D-2). No model is called anywhere."""
 import json
@@ -189,6 +191,56 @@ class LabelFormTests(unittest.TestCase):
                 self.assertEqual(self.label(old, old.replace(f'{QUOTE}.\n', f'{QUOTE}.\n\n{EXCEPTION}\n')), 'clause_changed')
                 self.assertEqual(self.label(old, old.replace('stop_cmd is 1', 'stop_cmd is 0')), 'clause_unchanged')
                 self.assertEqual(self.label(old, f'# Pump rules\n\nIntro.\n\n' + old.split('\n\n', 1)[1].replace(first, first.replace('1', '7'), 1)), 'clause_unchanged')
+
+
+def refers(*targets: str, linked: tuple[str, ...] = ()) -> dict:
+    """An item's content that refers to each of `targets` (refers_to) and links to each of `linked` (uses), as referrers() reads it."""
+    return {'when': {'all': [{'form': 'refers_to', 'item': t} for t in targets]}, 'then': {'ordered': False, 'results': []},
+            'links': [{'kind': 'uses', 'to': t} for t in linked]}
+
+
+def lending_chain(levels: int) -> dict[str, dict]:
+    """Invented branch-library lending rules: L0 (the overdue rule, R1.1) and `levels` rules each referring to the one before (R2.1 reads R1.1, R3.1 reads
+    R2.1, ...)."""
+    items = {'L000': {'clause': 'R1.1', 'when': {'all': []}, 'then': {'ordered': False, 'results': []}, 'links': []}}
+    for n in range(1, levels + 1):
+        items[f'L{n:03d}'] = {**refers(f'L{n - 1:03d}'), 'clause': f'R{n + 1}.1'}
+    return items
+
+
+class ReferrerDepthTests(unittest.TestCase):
+    """The reference walk follows to the end: no silent cap on how deep. Each item once, at its smallest depth, breadth first; a cycle ends it."""
+
+    def walked(self, touched, items):
+        from ontology_poc_generator import change_walk
+        return change_walk.referrers(touched, items, lambda i: i)
+
+    def test_a_six_level_chain_is_listed_whole(self):
+        reached = self.walked(['L000'], lending_chain(6))
+        self.assertEqual([(r['id'], r['of'], r['depth']) for r in reached], [(f'L{n:03d}', f'L{n - 1:03d}', n) for n in range(1, 7)])
+        self.assertEqual([r['clause'] for r in reached], [f'R{n + 1}.1' for n in range(1, 7)])
+
+    def test_a_thirty_level_chain_is_listed_whole(self):
+        reached = self.walked(['L000'], lending_chain(30))
+        self.assertEqual([(r['id'], r['depth']) for r in reached], [(f'L{n:03d}', n) for n in range(1, 31)])
+
+    def test_a_cycle_ends_the_walk_and_each_item_is_listed_once(self):
+        """R1.1 changed; the renewal rule reads it, the fee rule reads the renewal rule and the waiver rule, and the waiver rule reads the fee rule back."""
+        items = {'overdue': {'clause': 'R1.1', **refers('waiver')}, 'renewal': {'clause': 'R2.1', **refers('overdue')},
+                 'fee': {'clause': 'R3.1', **refers('renewal', 'waiver')}, 'waiver': {'clause': 'R4.1', **refers('fee', 'overdue')}}
+        reached = self.walked(['overdue'], items)
+        self.assertEqual(sorted((r['id'], r['of'], r['depth']) for r in reached), [('fee', 'renewal', 2), ('renewal', 'overdue', 1), ('waiver', 'overdue', 1)])
+        self.assertEqual(len({r['id'] for r in reached}), len(reached))
+        self.assertNotIn('overdue', [r['id'] for r in reached])   # the changed item itself is not its own referrer
+
+    def test_a_diamond_lists_an_item_once_at_its_smaller_depth(self):
+        """The hold rule is reached twice: straight from the changed rule (depth 1) and through the reminder and notice rules (depth 3). It is listed once,
+        at depth 1, whichever path the order meets first."""
+        items = {'a-overdue': {'clause': 'R1.1', **refers()}, 'b-reminder': {'clause': 'R2.1', **refers('a-overdue')},
+                 'c-notice': {'clause': 'R3.1', **refers(linked=('b-reminder',))}, 'd-hold': {'clause': 'R4.1', **refers('c-notice', 'a-overdue')}}
+        reached = self.walked(['a-overdue'], items)
+        self.assertEqual([(r['id'], r['of'], r['via'], r['depth']) for r in reached],
+                         [('b-reminder', 'a-overdue', 'refers_to', 1), ('d-hold', 'a-overdue', 'refers_to', 1), ('c-notice', 'b-reminder', 'uses', 2)])
 
 
 class WalkTests(ChangeWalkCase):

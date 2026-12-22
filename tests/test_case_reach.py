@@ -15,6 +15,9 @@ The adjudication's kinds and this tool's labels (a tool reads the change, not th
 - obsolete (TC-035 to TC-039, citing only the removed R4.1): obsolete;
 - silently flipped (TC-071): silent_flip.
 
+A reference is followed however deep (DeepReferenceReachTests, invented branch-library lending rules): a case citing an item seven references from the
+changed clause may change, with the chain as its reason.
+
 The fixture is invented (an invented controller, cases one model wrote, one adjudication): it proves the mechanics only. No model is called anywhere."""
 import csv
 import io
@@ -198,6 +201,50 @@ class ArmTwoReachTests(unittest.TestCase):
         source = Path(case_reach.__file__).read_text(encoding='utf-8')
         for door in ('ask_model', 'model_gateway', 'agent_harness', 'workspace_llm', 'complete_json'):
             self.assertNotIn(door, source)
+
+
+# Invented branch-library lending rules: R1.1 flags a loan overdue past a number of days; each later rule reads the one before (R2.1 reads R1.1, R3.1 reads
+# R2.1, ... R8.1 reads R7.1), so R8.1 is seven references from R1.1. Version 2 changes R1.1's number only.
+LENDING_OUTPUTS = ['overdue_flag', 'reminder_flag', 'borrowing_hold', 'fine_flag', 'branch_notice', 'desk_review', 'committee_notice', 'account_review']
+LENDING_VOCABULARY = rule_items.read_vocabulary(
+    [{'term': 'overdue_days', 'kind': 'input', 'values': '0..365', 'unit': 'days', 'description': 'Days past the due date'}]
+    + [{'term': t, 'kind': 'output', 'values': '0|1', 'unit': '', 'description': t.replace('_', ' ')} for t in LENDING_OUTPUTS])
+LENDING_STATES = rule_items.read_states([], LENDING_VOCABULARY)
+LENDING_IDS = [f'reqrule:{n + 1:012x}-l' for n in range(len(LENDING_OUTPUTS))]
+
+
+def lending_spec(days: int) -> str:
+    lines = ['# Branch lending rules', '', f'R1.1 When a loan is more than {days} days overdue, the overdue flag shall be 1.']
+    for k in range(1, len(LENDING_OUTPUTS)):
+        lines += ['', f'R{k + 1}.1 When the conditions of R{k}.1 hold, the {LENDING_OUTPUTS[k].replace("_", " ")} shall be 1.']
+    return '\n'.join(lines) + '\n'
+
+
+def lending_items() -> dict:
+    """The rule items on version 1, as case_check.judge reads them."""
+    out = {}
+    for k, term in enumerate(LENDING_OUTPUTS):
+        when = {'all': [{'form': 'threshold', 'term': 'overdue_days', 'op': 'gt', 'value': 14, 'unit': 'days'}]} if k == 0 else \
+            {'all': [{'form': 'refers_to', 'item': LENDING_IDS[k - 1], 'said': f'R{k}.1'}]}
+        content = rule_items.validate({'kind': 'state', 'when': when, 'then': [{'form': 'set', 'term': term, 'to': '1'}]}, LENDING_VOCABULARY, LENDING_STATES,
+                                      targets=set(LENDING_IDS))
+        out[LENDING_IDS[k]] = {'content': content, 'clause': f'R{k + 1}.1'}
+    return out
+
+
+class DeepReferenceReachTests(unittest.TestCase):
+    """The reference walk follows to the end: a case citing R8.1, seven references from the changed R1.1, may change; the chain is its reason."""
+
+    def test_a_case_seven_references_from_the_changed_clause_may_change(self):
+        from ontology_poc_generator import case_reach
+        cases = [case('K1', 'R8.1', 'overdue_days=20', 'account_review=1'),   # the chain held here on version 1
+                 case('K2', 'R8.1', 'overdue_days=3', 'account_review=0')]    # it never held: nothing it rests on moved
+        found = case_reach.reach(cases, passages_of(lending_spec(14)), passages_of(lending_spec(10)), lending_items(), {}, LENDING_VOCABULARY, LENDING_STATES)
+        self.assertEqual([(c['kind'], c['old']['label']) for c in found['changes']], [('value', 'R1.1')])
+        self.assertEqual(labels(found), {'K1': 'expectation_may_change'})
+        self.assertEqual(found['unaffected'], ['K2'])
+        reference = next(w for w in found['affected'][0]['why'] if w['kind'] == 'reference')
+        self.assertEqual((reference['clause'], reference['via']), ('R8.1', ['R7.1', 'R6.1', 'R5.1', 'R4.1', 'R3.1', 'R2.1', 'R1.1']))
 
 
 URL = '/api/workspace/case-check/change-reach'
