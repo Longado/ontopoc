@@ -401,9 +401,10 @@ COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold', 'not_numbered')
 COPIES_LISTED = 200   # copies listed in a walk and in each packet; the rest are counted (copies_more)
 COPY_SOURCES_LISTED = 5   # changed items named on one copy; the rest are counted (of_more)
 # What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5; also a dash or hyphen used as the minus, U+2010 to U+2015, U+FE63, U+FF0D), a
-# thousands separator or a decimal comma ("1,012", "32,5", and "1 012" with a space, a no-break, figure, thin or narrow no-break space) and a clock time
-# ("17:00"), each read as two numbers. A hyphen or dash inside a clause number ("DS-1", "DS–1") or a range ("5–10") follows a letter or digit and is no sign.
-_UNSURE_NUMBER = re.compile(r'(?<!\w)[-+\u2010-\u2015\u2212\ufe63\uff0d]\s?\d|\d[,:]\d|(?<![\d.])\d{1,3}(?:[ \u00a0\u2007\u2009\u202f]\d{3})+(?![\d.])')
+# thousands separator or a decimal comma ("1,012", "32,5", and "1 012" with a space, a no-break, figure, thin or narrow no-break space, also at the end of a
+# sentence or with decimals: "1 012.", "1 012.5") and a clock time ("17:00"), each read as two numbers. A hyphen or dash inside a clause number ("DS-1",
+# "DS–1") or a range ("5–10") follows a letter or digit and is no sign.
+_UNSURE_NUMBER = re.compile(r'(?<!\w)[-+\u2010-\u2015\u2212\ufe63\uff0d]\s?\d|\d[,:]\d|(?<![\d.])\d{1,3}(?:[ \u00a0\u2007\u2009\u202f]\d{3})+(?!\d)')
 _QUOTED_NUMBER = re.compile(r'(?<![\w.])([-\u2212]?)(\d+(?:\.\d+)?)')   # a number a quote states, with its sign; not the digits of a clause number ("D1.1")
 
 
