@@ -425,5 +425,337 @@ class WalkAccessTests(ChangeWalkCase):
             self.assertNotIn('service-notes.md', json.dumps(hidden[key]))
 
 
+# --- the copy check (retest card, build 1) ------------------------------------------------------------------------------------------------------------------
+# Invented: a greenhouse climate controller. "Climate definitions" D1.1 says heat stress is an air temperature above 32 °C; version 2 makes it 30. A rule that
+# restates 32 on air_temp with no reference to D1.1 "may copy" its old value: listed after the referrers, with its state as it is (D24: a copy is pointed at,
+# never sent back; the Lead's decision of 2026-12-22).
+
+def th(term: str, op: str, value) -> dict:
+    return {'form': 'threshold', 'term': term, 'op': op, 'value': value}
+
+
+UNITS = {'air_temp': '°C', 'soil_temp': '°C'}
+D1_1 = 'Heat stress holds when the air temperature is above 32 °C'
+D1_1_CHANGE = {'kind': 'value', 'old': {'label': 'D1.1', 'text': f'D1.1 {D1_1}.'}, 'new': {'label': 'D1.1', 'text': f'D1.1 {D1_1.replace("32", "30")}.'}}
+
+
+def unit_of(content: dict, term: str):
+    return UNITS.get(term)
+
+
+def climate_rule(clause: str, when, quote: str = 'The fan command shall be 1 in the house', vocabulary: str = 'climate_term', document: str = 'document:rules') -> dict:
+    return {'clause': clause, 'document': document, 'vocabulary': vocabulary, 'quote': quote, 'kind': 'state', 'when': when,
+            'then': {'ordered': False, 'results': [{'form': 'set', 'term': 'fan_cmd', 'to': '1'}]}, 'links': []}
+
+
+SOURCE = climate_rule('D1.1', {'all': [th('air_temp', 'gt', 32)]}, D1_1, document='document:defs')
+
+
+class CopyCheckTests(unittest.TestCase):
+    """copy_sources() and copies(): pure functions, no I/O and no model. A copy is the same vocabulary and term, the same old number compared as a number under
+    any comparison, with no reference; off-by-one, derived numbers, another term or vocabulary and time bounds are not flagged (Lead decision C)."""
+
+    def sources(self, pairs):
+        from ontology_poc_generator import change_walk
+        return change_walk.copy_sources(pairs, unit_of)
+
+    def flagged(self, candidates: dict, skip=()):
+        from ontology_poc_generator import change_walk
+        sources, not_run = self.sources([('d1', SOURCE, D1_1_CHANGE)])
+        self.assertEqual(not_run, [])
+        return change_walk.copies(sources, {'d1': SOURCE, **candidates}, {'d1', *skip}, lambda i: i)
+
+    def test_a_value_change_on_a_threshold_is_one_source(self):
+        self.assertEqual(self.sources([('d1', SOURCE, D1_1_CHANGE)]),
+                         ([{'item': 'd1', 'clause': 'D1.1', 'label': 'D1.1', 'vocabulary': 'climate_term', 'term': 'air_temp', 'unit': '°C', 'op': 'gt',
+                            'old': 32, 'new': 30, 'path': 'when.all[0].value'}], []))
+
+    def test_the_greenhouse_examples_that_are_flagged_with_their_tier_and_flags(self):
+        found = self.flagged({
+            'a-normal': climate_rule('V9.1', {'all': [th('air_temp', 'le', 32)]}, 'Normal climate holds in the house'),
+            'b-seedlings': climate_rule('V4.1', {'all': [th('air_temp', 'le', 32)]}, 'For seedlings the shade command shall be 0 while the air temperature is at most 32 °C'),
+            'c-fan': climate_rule('V8.1', {'all': [th('air_temp', 'gt', 32)]}, 'The fan command shall be 1 in hot air'),
+            'd-alarm': climate_rule('V3.1', {'all': [th('air_temp', 'gt', 32)]}, 'The alarm panel shall show heat stress per D1.1 while the air temperature is above 32 °C'),
+        })
+        self.assertEqual([(c['id'], c['tier'], c['names_clause'], c['states_number']) for c in found],
+                         [('d-alarm', 1, True, True), ('c-fan', 2, False, False), ('a-normal', 3, False, False), ('b-seedlings', 3, False, True)])   # tier, then order
+        self.assertEqual(found[0], {'id': 'd-alarm', 'clause': 'V3.1', 'document': 'document:rules', 'of': 'd1', 'of_clause': 'D1.1', 'term': 'air_temp', 'unit': '°C',
+                                    'op': 'gt', 'of_op': 'gt', 'old': 32, 'new': 30, 'path': 'when.all[0].value', 'tier': 1, 'names_clause': True, 'states_number': True})
+        self.assertEqual((found[3]['op'], found[3]['of_op']), ('le', 'gt'))
+
+    def test_the_greenhouse_examples_that_are_not_flagged(self):
+        refers_and_restates = climate_rule('V2.1', {'all': [{'form': 'refers_to', 'item': 'd1'}, th('air_temp', 'gt', 32)]}, 'When heat stress (D1.1) holds the vents open')
+        self.assertEqual([c['id'] for c in self.flagged({'v2': refers_and_restates})], ['v2'])   # it holds the number: only being reached leaves it out
+        self.assertEqual(self.flagged({'v2': refers_and_restates}, skip={'v2'}), [])   # the walk's skip: it is reached by reference
+        self.assertEqual(self.flagged({
+            'new-value': climate_rule('V7.1', {'all': [th('air_temp', 'gt', 30)]}),
+            'other-term': climate_rule('V5.1', {'all': [th('soil_temp', 'gt', 32)]}),
+            'off-by-one': climate_rule('V9.2', {'all': [th('air_temp', 'lt', 33)]}),
+            'derived': climate_rule('V6.1', {'all': [th('air_temp', 'gt', 35)]}),
+            'doubled': climate_rule('V6.2', {'all': [th('air_temp', 'gt', 64)]}),
+            'other-vocabulary': climate_rule('V9.3', {'all': [th('air_temp', 'gt', 32)]}, vocabulary='term'),
+            'time-bound': climate_rule('V9.4', {'all': [{'form': 'duration', 'of': th('soil_temp', 'gt', 20), 'at_least': {'value': 32, 'unit': 's'}}]}),
+            'no-form': {**climate_rule('V9.5', None), 'then': None},
+        }), [])
+
+    def test_every_comparison_on_the_old_number_is_flagged_and_one_off_is_not(self):
+        from ontology_poc_generator import rule_items
+        for op in rule_items.OPS:
+            with self.subTest(op=op):
+                self.assertEqual([(c['op'], c['tier']) for c in self.flagged({'x': climate_rule('V9.1', {'all': [th('air_temp', op, 32)]})})], [(op, 2 if op == 'gt' else 3)])
+                for near in (31, 33, 32.5):
+                    self.assertEqual(self.flagged({'x': climate_rule('V9.1', {'all': [th('air_temp', op, near)]})}), [], near)
+
+    def test_the_number_is_compared_as_a_number(self):
+        self.assertEqual([c['id'] for c in self.flagged({'x': climate_rule('V9.1', {'all': [th('air_temp', 'gt', 32.0)]})})], ['x'])
+
+    def test_a_threshold_anywhere_in_the_condition_is_read(self):
+        found = self.flagged({
+            'a-any': climate_rule('V9.1', {'any': [{'form': 'value', 'term': 'vent_cmd', 'equals': '1'}, th('air_temp', 'ge', 32)]}),
+            'b-not': climate_rule('V9.2', {'all': [{'form': 'not', 'of': th('air_temp', 'gt', 32)}]}),
+            'c-duration': climate_rule('V9.3', {'all': [{'form': 'duration', 'of': th('air_temp', 'gt', 32), 'at_least': {'value': 5, 'unit': 'min'}}]}),
+            'd-nested': climate_rule('V9.4', {'any': [{'all': [{'form': 'value', 'term': 'vent_cmd', 'equals': '0'}, th('air_temp', 'lt', 32)]}]}),
+        })
+        self.assertEqual(sorted((c['id'], c['path']) for c in found),
+                         [('a-any', 'when.any[1].value'), ('b-not', 'when.all[0].of.value'), ('c-duration', 'when.all[0].of.value'), ('d-nested', 'when.any[0].all[1].value')])
+
+    def test_the_clause_is_named_only_as_a_whole_token(self):
+        for quote, named in (('Heat stress per D1.1 holds here', True), ('Heat stress per D1.1.', True), ('Heat stress per D1.10 holds here', False),
+                             ('Heat stress per D1.1.2 holds here', False), ('Heat stress per XD1.1 holds here', False)):
+            with self.subTest(quote=quote):
+                [found] = self.flagged({'x': climate_rule('V9.1', {'all': [th('air_temp', 'gt', 32)]}, quote)})
+                self.assertEqual((found['names_clause'], found['tier']), (named, 1 if named else 2))
+
+    def test_the_check_says_when_it_did_not_run_and_never_guesses(self):
+        two_fields = climate_rule('D1.1', {'all': [th('air_temp', 'gt', 32), th('soil_temp', 'gt', 32)]}, D1_1, document='document:defs')
+        modes = {'kind': 'value', 'old': {'label': 'D2.1', 'text': 'D2.1 In house modes 3 or 5 the fan command shall be 1.'},
+                 'new': {'label': 'D2.1', 'text': 'D2.1 In house modes 1 or 5 the fan command shall be 1.'}}
+        value_set = {**climate_rule('D2.1', {'all': [{'form': 'value_set', 'term': 'house_mode', 'one_of': ['3', '5']}]}), 'document': 'document:defs'}
+        unread = {'kind': 'value', 'old': {'label': 'D9.1', 'text': 'D9.1 Night holds when the light level is below 20 lx.'},
+                  'new': {'label': 'D9.1', 'text': 'D9.1 Night holds when the light level is below 25 lx.'}}
+        self.assertEqual(self.sources([('d1', two_fields, D1_1_CHANGE)]), ([], [{'clause': 'D1.1', 'why': 'not_certain'}]))   # the old number in two fields
+        self.assertEqual(self.sources([('d2', value_set, modes)]), ([], [{'clause': 'D2.1', 'why': 'not_a_threshold'}]))   # a code, not a threshold
+        self.assertEqual(self.sources([(None, None, unread)]), ([], [{'clause': 'D9.1', 'why': 'no_item'}]))   # no item reads it: the term is unknown
+        self.assertEqual(self.sources([(None, None, unread), ('d2', value_set, modes)])[1], [{'clause': 'D9.1', 'why': 'no_item'}, {'clause': 'D2.1', 'why': 'not_a_threshold'}])
+
+    def test_the_functions_read_nothing_and_ask_no_model(self):
+        import inspect
+        from ontology_poc_generator import change_walk
+        for fn in (change_walk.copy_sources, change_walk.copies):
+            source = inspect.getsource(fn)
+            for door in ('conn', 'execute', 'element_row', 'open(', 'model'):
+                self.assertNotIn(door, source, (fn.__name__, door))
+
+
+CLIMATE_TERMS = ('term,kind,values,unit,description\n'
+                 'air_temp,input,0..60,°C,Air temperature in the house\n'
+                 'soil_temp,input,0..60,°C,Soil temperature in the beds\n'
+                 + ''.join(f'{t},output,0|1,,{d}\n' for t, d in (('heat_flag', 'Heat stress flag'), ('cold_flag', 'Cold stress flag'), ('vent_cmd', 'Vent command'),
+                                                                 ('alarm_cmd', 'Alarm panel lamp'), ('shade_cmd', 'Shade screen command'), ('mist_cmd', 'Misting command'),
+                                                                 ('heater_cmd', 'Soil heater command'), ('horn_cmd', 'Alarm horn'), ('fan_cmd', 'Fan command'))))
+DEFS_NAME, RULES_NAME = 'climate-definitions.md', 'climate-rules.md'
+D1_2 = 'Cold stress holds when the air temperature is below 6 °C'
+D3_1 = 'In the propagation house the misting command shall be 1 while the air temperature is above 32 °C'
+DEFS = ('# Climate definitions\n\nThis document is invented for tests: a greenhouse climate controller. Every clause is its own paragraph and starts with its '
+        f'number.\n\nD1 Climate states\n\nD1.1 {D1_1}.\n\nD1.2 {D1_2}.\n\nD3 Houses\n\nD3.1 {D3_1}.\n')
+DEFS_V2 = DEFS.replace(D1_1, D1_1.replace('32', '30'))
+V_QUOTES = {
+    'V2.1': 'When heat stress (D1.1) holds, the vent command shall be 1',
+    'V3.1': 'The alarm panel shall show heat stress per D1.1 while the air temperature is above 32 °C',
+    'V4.1': 'For seedlings the shade command shall be 0 while the air temperature is at most 32 °C',
+    'V5.1': 'The soil heater command shall be 0 while the soil temperature is above 32 °C',
+    'V6.1': 'The alarm horn shall be 1 while the air temperature is above 35 °C',
+    'V7.1': 'The vent command shall be 1 while the air temperature is above 30 °C',
+    'V8.1': 'The fan command shall be 1 while the air temperature is above 32 °C',
+}
+RULES = '# Climate rules\n\nThis document is invented for tests. Every clause is its own paragraph and starts with its number.\n\n' + ''.join(f'{c} {q}.\n\n' for c, q in V_QUOTES.items())
+
+
+def sets(term: str, to: str) -> list[dict]:
+    return [{'form': 'set', 'term': term, 'to': to}]
+
+
+# (clause, document, quote, when, then); Carl puts V3.1 and V4.1 forward, Ann the rest, Bob confirms them all
+CLIMATE_ITEMS = [
+    ('D1.1', 'defs', D1_1, {'all': [th('air_temp', 'gt', 32)]}, sets('heat_flag', '1')),
+    ('D1.2', 'defs', D1_2, {'all': [th('air_temp', 'lt', 6)]}, sets('cold_flag', '1')),
+    ('D3.1', 'defs', D3_1, {'all': [th('air_temp', 'gt', 32)]}, sets('mist_cmd', '1')),   # a copy in the same document
+    ('V2.1', 'rules', V_QUOTES['V2.1'], {'all': [{'form': 'refers_to', 'item': '@D1.1'}]}, sets('vent_cmd', '1')),   # refers: reached, not a copy
+    ('V3.1', 'rules', V_QUOTES['V3.1'], {'all': [th('air_temp', 'gt', 32)]}, sets('alarm_cmd', '1')),   # names D1.1 but holds the number
+    ('V4.1', 'rules', V_QUOTES['V4.1'], {'all': [th('air_temp', 'le', 32)]}, sets('shade_cmd', '0')),   # the complement
+    ('V5.1', 'rules', V_QUOTES['V5.1'], {'all': [th('soil_temp', 'gt', 32)]}, sets('heater_cmd', '0')),   # another term
+    ('V6.1', 'rules', V_QUOTES['V6.1'], {'all': [th('air_temp', 'gt', 35)]}, sets('horn_cmd', '1')),   # its own number
+    ('V7.1', 'rules', V_QUOTES['V7.1'], {'all': [th('air_temp', 'gt', 30)]}, sets('vent_cmd', '1')),   # already the new value
+]
+HIDDEN_COPY = ('V8.1', 'rules', V_QUOTES['V8.1'], {'all': [th('air_temp', 'gt', 32)]}, sets('fan_cmd', '1'))
+COPY_SENTENCE = {'en': 'of your items may copy an old value of a changed clause, with no reference between them: check each.',
+                 'zh': '条条目可能照抄了改动条款的旧值，二者之间没有引用：请逐条核对。'}
+ZH = {'Accept-Language': 'zh'}
+# Bob's notice for the dosing walk of spec-v2.md, as it was before the copy check: a walk with no copies keeps it byte for byte
+DOSING_NOTICE = {
+    'en': '"dosing-spec.md" has a new version: 5 numbered clauses changed. For you: 27 rule items were sent back for another look, 3 of them with their clause '
+          'changed (look at these first), the rest with their clause unchanged and the document changed around it (check what changed around it before confirming '
+          'again); 4 conditions whose negative may flip, 2 items refer or link to a changed one, conflict pairs +0 / -1.',
+    'zh': '《dosing-spec.md》有了新版本：5 条编号条款改了。和你有关的：27 条规则条目退回再看，其中 3 条引用的条款改了（先看这些），其余条款原文没变、文档在它周围变了，'
+          '再次确认前先看它周围改了什么；4 个条件的反例可能翻转，2 条条目引用或链接到改了的条目，冲突对新增 0、消失 1。'}
+
+
+class CopyWalkCase(ChangeWalkCase):
+    def climate(self, hidden_copy=False, hidden_source=False, rule=False):
+        """The dosing basis, the climate vocabulary (Bob confirms it), both climate documents confirmed and every climate item confirmed by Bob. hidden_copy:
+        also V8.1, which reads the state map; hidden_source: D1.1 reads the state map; rule: a row rule keeps the state map's rows from Carl (Ann and Bob see
+        every row), so Carl may not see an item that reads it."""
+        from tests.test_rule_items import confirm_type, filled
+        self.start()
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('climate-terms.csv', CLIMATE_TERMS)]}))
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'climate_term', 'name': 'Climate term', 'dataset': 'climate-terms', 'key': ['term'],
+                                                      'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit', 'description')]}))
+        confirm_type(self.bob, 'climate_term')
+        self.docs = {'defs': self.put_doc(DEFS, DEFS_NAME), 'rules': self.put_doc(RULES, RULES_NAME)}
+        for clause, where, quote, when, then in CLIMATE_ITEMS + ([HIDDEN_COPY] if hidden_copy else []):
+            reads_states = (hidden_copy and clause == 'V8.1') or (hidden_source and clause == 'D1.1')
+            body = {'document': self.docs[where]['id'], 'passage': self.passage(quote, self.docs[where]), 'quote': quote, 'suffix': 'a', 'vocabulary': 'climate_term',
+                    'kind': 'state', 'when': filled(when, self.ids), 'then': then, **({'states': STATES} if reads_states else {})}
+            self.ids[clause] = self.ok((self.carl if clause in ('V3.1', 'V4.1') else self.ann).post(ITEMS_URL, body))['id']
+            self.confirm(clause)
+        if rule:
+            users = {u['username']: u['id'] for u in self.ok(self.admin.get('/api/users'))['users']}
+            rules = [{'column': 'state_id', 'value': 'S0', 'user_ids': [users['carl']]}, {'column': '', 'value': '', 'user_ids': [users['ann'], users['bob']]}]
+            self.ok(self.admin.post('/api/workspace/row-rules', {'type': 'pump_state_map', 'rules': rules}))
+
+    def defs_v2(self):
+        return self.ok(self.ann.post('/api/workspace/documents/upload', part(DEFS_NAME, DEFS_V2)))
+
+    def defs_walk(self, who=None, **more):
+        return self.walk(who=who, document=self.docs['defs']['id'], **more)
+
+    def climate_states(self) -> dict:
+        return {c: self.read(i)['state'] for c, i in self.ids.items()}
+
+    def told(self, who, headers=EN) -> list[str]:
+        return [n['text'] for n in self.ok(who.get('/api/workspace/notices', headers=headers))['notices'] if (n.get('definition') or {}).get('kind') == 'document']
+
+    def copied(self, entries) -> list[tuple]:
+        return [(self.clause_of(c['id']), c['tier']) for c in entries]
+
+
+class CopyWalkTests(CopyWalkCase):
+    """The copy check in the walk: what may copy the old value of a changed clause, with no reference, in this document and in others."""
+
+    def test_a_copy_in_another_document_is_listed_and_stays_confirmed(self):
+        self.climate()
+        self.defs_v2()
+        walk = self.defs_walk()
+        self.assertEqual(kinds(walk), [('value', 'D1.1', 'D1.1')])
+        self.assertEqual(self.copied(walk['copies']), [('V3.1', 1), ('D3.1', 2), ('V4.1', 3)])   # after the referrers, in tiers
+        self.assertEqual([(self.clause_of(r['id']), r['depth']) for r in walk['referrers']], [('V2.1', 1)])   # reached by reference, so not a copy
+        rules = {'id': self.docs['rules']['id'], 'name': RULES_NAME}
+        self.assertEqual(walk['copies'][0], {'id': self.ids['V3.1'], 'clause': 'V3.1', 'document': rules, 'of': self.ids['D1.1'], 'of_clause': 'D1.1', 'term': 'air_temp',
+                                             'unit': '°C', 'op': 'gt', 'of_op': 'gt', 'old': 32, 'new': 30, 'path': 'when.all[0].value', 'tier': 1,
+                                             'names_clause': True, 'states_number': True, 'state': 'confirmed'})
+        self.assertEqual((walk['copies'][2]['op'], walk['copies'][2]['of_op'], walk['copies'][2]['document'], walk['copies'][2]['state']), ('le', 'gt', rules, 'confirmed'))
+        states = self.climate_states()
+        self.assertEqual((states['V3.1'], states['V4.1']), ('confirmed', 'confirmed'))   # listed, not sent back
+        self.assertEqual([c['state'] for c in walk['copies']], [states[self.clause_of(c['id'])] for c in walk['copies']])
+        self.assertEqual(walk['copy_check_not_run'], [])
+        self.assertEqual((walk['counts']['copies'], walk['counts']['copy_check_not_run']), (3, 0))
+        self.assertEqual(list(walk['counts'])[-2:], ['copies', 'copy_check_not_run'])   # after the counts there were
+        self.assertEqual(self.model.calls, 0)
+
+    def test_a_copy_in_the_same_document_is_listed_with_its_state_unchanged(self):
+        self.climate()
+        self.defs_v2()
+        walk = self.defs_walk()
+        same = next(c for c in walk['copies'] if c['id'] == self.ids['D3.1'])
+        self.assertEqual((same['document'], same['tier'], same['names_clause'], same['states_number'], same['op'], same['of_op']),
+                         ({'id': self.docs['defs']['id'], 'name': DEFS_NAME}, 2, False, True, 'gt', 'gt'))
+        self.assertEqual(same['state'], 'needs_look')   # sent back by D24 like every item citing the document: the copy check only places it
+        self.assertEqual(self.read(self.ids['D3.1'])['state'], 'needs_look')
+        self.assertNotIn(self.ids['D1.2'], [c['id'] for c in walk['copies']])
+
+    def test_the_copy_check_changes_no_items_state(self):
+        """D24: item states after the upload are the same with and without the copy check."""
+        from unittest import mock
+        from ontology_poc_generator import change_walk
+        self.climate()
+        self.defs_v2()
+        self.assertEqual(len(self.defs_walk()['copies']), 3)
+        checked = self.climate_states()
+        self.doCleanups()
+        self.climate()
+        with mock.patch.object(change_walk, 'copies', return_value=[]):
+            self.defs_v2()
+            self.assertEqual(self.defs_walk()['copies'], [])
+        self.assertEqual(self.climate_states(), checked)
+        self.assertEqual([checked[c] for c in ('V3.1', 'V4.1', 'D1.1', 'D3.1')], ['confirmed', 'confirmed', 'needs_look', 'needs_look'])
+
+    def test_the_confirmer_of_a_copy_is_told_and_a_packet_of_copies_only_is_sent(self):
+        self.climate()
+        self.defs_v2()
+        packets = {p['person']: p for p in self.defs_walk()['packets']}
+        self.assertEqual(self.copied(packets['Bob']['copies']), [('V3.1', 1), ('D3.1', 2), ('V4.1', 3)])
+        self.assertEqual(self.copied(packets['Carl']['copies']), [('D3.1', 2)])   # Carl put V3.1 and V4.1 forward: not his to confirm
+        ann = packets['Ann']   # she put forward everything else: her packet holds only the copies Carl put forward
+        self.assertEqual((ann['touched'], ann['siblings'], ann['referrers'], ann['conflicts']), ([], [], [], {'added': [], 'removed': []}))
+        self.assertEqual(self.copied(ann['copies']), [('V3.1', 1), ('V4.1', 3)])
+        for lang, headers in (('en', EN), ('zh', ZH)):
+            [text] = self.told(self.ann, headers)
+            self.assertTrue(text.endswith(('2 ' if lang == 'en' else '你有 2 ') + COPY_SENTENCE[lang]), text)
+            [text] = self.told(self.carl, headers)
+            self.assertTrue(text.endswith(('1 ' if lang == 'en' else '你有 1 ') + COPY_SENTENCE[lang]), text)
+            self.assertEqual(text.count(COPY_SENTENCE[lang]), 1)
+
+    def test_a_reader_who_may_not_see_the_definition_gets_no_copy_line(self):
+        self.climate(hidden_source=True, rule=True)
+        self.defs_v2()
+        carl = self.defs_walk(who=self.carl)
+        self.assertEqual((carl['copies'], carl['counts']['copies']), ([], 0))
+        self.assertEqual(carl['copy_check_not_run'], [{'clause': 'D1.1', 'why': 'no_item'}])   # as if no item read D1.1: nothing of the kept one shows
+        self.assertNotIn(self.ids['D1.1'], json.dumps(carl))
+        bob = self.defs_walk()
+        self.assertEqual(self.copied(bob['copies']), [('V3.1', 1), ('D3.1', 2), ('V4.1', 3)])
+        packets = {p['person']: p for p in bob['packets']}
+        self.assertEqual(packets['Carl']['copies'], [])   # he confirms D3.1 but may not see D1.1, the item it may copy
+        self.assertEqual(self.copied(packets['Ann']['copies']), [('V3.1', 1), ('V4.1', 3)])
+        self.assertTrue(all(COPY_SENTENCE['en'] not in t for t in self.told(self.carl)))
+        self.assertTrue(any(COPY_SENTENCE['en'] in t for t in self.told(self.bob)))
+
+    def test_a_copy_kept_from_the_reader_is_neither_listed_nor_counted(self):
+        def run(hidden_copy):
+            self.climate(hidden_copy=hidden_copy, rule=True)
+            self.defs_v2()
+            seen = {'carl': self.defs_walk(who=self.carl), 'carl told': self.told(self.carl), 'bob': self.defs_walk()}
+            hidden = self.ids.get('V8.1')
+            self.doCleanups()
+            return seen, hidden
+        plain, _ = run(False)
+        kept, hidden_id = run(True)
+        self.assertIn(hidden_id, [c['id'] for c in kept['bob']['copies']])   # Bob sees every row: the copy is in his walk
+        self.assertEqual(blank(kept['carl']), blank(plain['carl']))   # Carl's walk, counts and packets are the same as with no such item
+        self.assertNotIn(hidden_id, json.dumps(kept['carl']))
+        self.assertEqual(kept['carl told'], plain['carl told'])
+
+    def test_the_adjudicated_dosing_walk_flags_no_copy_and_keeps_its_notice(self):
+        """The fixture with the adjudicated cases (27 items, spec-v2.md): thresholds only, so nothing is flagged (the architect measured 0 false flags). Its
+        two value changes are the title, read as clause DP-20, which no item reads, and R11.2, a dose-mode code."""
+        self.start()
+        self.confirmed_items()
+        self.new_version(SPEC_V2)
+        walk = self.walk()
+        self.assertEqual(walk['copies'], [])
+        self.assertEqual(walk['copy_check_not_run'], [{'clause': 'DP-20', 'why': 'no_item'}, {'clause': 'R11.2', 'why': 'not_a_threshold'}])
+        self.assertEqual((walk['counts']['copies'], walk['counts']['copy_check_not_run']), (0, 2))
+        self.assertTrue(walk['packets'])
+        self.assertEqual([p['copies'] for p in walk['packets']], [[] for _ in walk['packets']])
+        for who in (self.bob, self.carl):
+            self.assertEqual(self.told(who, EN), [DOSING_NOTICE['en']])   # byte for byte
+            self.assertEqual(self.told(who, ZH), [DOSING_NOTICE['zh']])
+
+    def test_a_document_with_one_version_has_empty_copy_lists(self):
+        self.start()
+        walk = self.walk()
+        self.assertEqual((walk['copies'], walk['copy_check_not_run'], walk['counts']['copies'], walk['counts']['copy_check_not_run']), ([], [], 0, 0))
+
+
 if __name__ == '__main__':
     unittest.main()
