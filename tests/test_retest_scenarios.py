@@ -74,3 +74,221 @@ EXPECTED = {
         ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
     ],
 }
+
+import csv
+import io
+import unittest
+from urllib.parse import quote as url_quote
+
+from tests.test_rule_items import ITEMS_URL, NoModel, confirm_type, filled, part, passage_of
+from tests.test_two_person import SigningTestCase
+
+REACH_URL = '/api/workspace/case-check/change-reach'
+VOCABULARY_CSV = '''term,kind,values,unit,description
+contact_time,input,0..120,min,Chlorine contact time of the water in the clear well
+turbidity,input,0..10,NTU,Turbidity after the filters
+disinfected,output,0|1,,The water counts as disinfected
+outlet_valve_cmd,output,0|1,,Outlet valve command
+clearwell_pump_cmd,output,0|1,,Clear-well pump command
+tower_inlet_cmd,output,0|1,,Tower inlet command
+supply_lamp,output,0|1,,Supply lamp
+booster_pump_cmd,output,0|1,,Booster pump command
+release_record,output,0|1,,Release record written
+filter_alarm,output,0|1,,Filter alarm
+'''
+INTRO = 'This document is invented for tests. Every clause is its own paragraph and starts with its number.'
+OLD, NEW = 'at least 30 min', 'at least 40 min'
+
+
+def _set(term):
+    return [{'form': 'set', 'term': term, 'to': '1'}]
+
+
+def _refers(*cases, how='all'):
+    return {how: [{'form': 'refers_to', 'item': f'@{c}', 'said': c} for c in cases]}
+
+
+CONTACT_30 = {'all': [{'form': 'threshold', 'term': 'contact_time', 'op': 'ge', 'value': 30, 'unit': 'min'}]}
+# (case, sentence, the item: when, the output it sets): the rules a scenario draws from
+DEFINITION = ('TC-DEF', f'Water counts as disinfected when its chlorine contact time is {OLD}', CONTACT_30, 'disinfected')
+UNRELATED = ('TC-UNREL', 'When the turbidity is above 4 NTU, the controller shall set the filter alarm to 1',
+             {'all': [{'form': 'threshold', 'term': 'turbidity', 'op': 'gt', 'value': 4, 'unit': 'NTU'}]}, 'filter_alarm')
+CHAIN = [('When the water counts as disinfected, the controller shall open the outlet valve', 'outlet_valve_cmd'),
+         ('When the outlet valve may open, the controller shall start the clear-well pump', 'clearwell_pump_cmd'),
+         ('When the clear-well pump may start, the controller shall open the tower inlet', 'tower_inlet_cmd'),
+         ('When the tower inlet may open, the controller shall light the supply lamp', 'supply_lamp'),
+         ('When the supply lamp may light, the controller shall start the booster pump', 'booster_pump_cmd'),
+         ('When the booster pump may start, the controller shall write a release record', 'release_record')]
+
+
+def chain(n: int) -> list[tuple]:
+    """TC-L1 refers to the definition, TC-L<k> to TC-L<k-1>."""
+    return [(f'TC-L{k}', CHAIN[k - 1][0], _refers('TC-DEF' if k == 1 else f'TC-L{k - 1}'), CHAIN[k - 1][1]) for k in range(1, n + 1)]
+
+
+COPIED = ('TC-L2', f'When the chlorine contact time is {OLD}, the controller shall start the clear-well pump', CONTACT_30, 'clearwell_pump_cmd')
+CYCLE = [('TC-L1', 'When the water counts as disinfected or the clear-well pump may start, the controller shall open the outlet valve',
+          _refers('TC-DEF'), 'outlet_valve_cmd'),
+         ('TC-L2', CHAIN[1][0], _refers('TC-L1'), 'clearwell_pump_cmd')]
+CYCLE_CLOSED = ('TC-L1', _refers('TC-DEF', 'TC-L2', how='any'))   # TC-L1 proposed again once TC-L2 exists: the cycle TC-L1 -> TC-L2 -> TC-L1
+DIAMOND = [chain(1)[0],
+           ('TC-L1B', 'When the water counts as disinfected, the controller shall start the clear-well pump', _refers('TC-DEF'), 'clearwell_pump_cmd'),
+           ('TC-L2', 'When the outlet valve may open and the clear-well pump may start, the controller shall light the supply lamp',
+            _refers('TC-L1', 'TC-L1B'), 'supply_lamp')]
+# name: (the rules between the definition and the unrelated rule, the definition in its own document, renumber instead of the value change, close a cycle)
+SCENARIOS = {
+    'links_complete': (chain(2), False, False, False),
+    'copied_value': ([chain(1)[0], COPIED], False, False, False),
+    'renumber_only': (chain(2), False, True, False),
+    'six_level_chain': (chain(6), False, False, False),
+    'separate_links_complete': (chain(2), True, False, False),
+    'separate_copied_value': ([chain(1)[0], COPIED], True, False, False),
+    'separate_six_level_chain': (chain(6), True, False, False),
+    'cycle': (CYCLE, False, False, True),
+    'diamond': (DIAMOND, False, False, False),
+}
+# the cases whose rule refers (through refers_to) to the definition, directly or not: their reasons must include the reference, ending at the definition
+REFERRING = {name: [r[0] for r in rules if r is not COPIED] for name, (rules, *_rest) in SCENARIOS.items()}
+
+
+def text(title: str, sections: list[tuple[str, list[tuple[str, str]]]]) -> str:
+    body = ''.join(f'{heading}\n\n' + ''.join(f'{label} {sentence}.\n\n' for label, sentence in clauses) for heading, clauses in sections)
+    return f'# {title}\n\n{INTRO}\n\n{body}'
+
+
+class RetestScenarioCase(SigningTestCase):
+    """One scenario through the service: built, changed, and its change reach read back (helpers shared with the probe of the observed table)."""
+
+    def ok(self, response, status=200):
+        self.assertEqual(response[0], status, response[1])
+        return response[1]
+
+    def start(self):
+        self.model = NoModel()
+        ctx = self.service(gateway=self.model)
+        base, _ = ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+        team = self.people(base, 'ann', 'bob')
+        self.ann, self.bob = team['ann'], team['bob']
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('plant-terms.csv', VOCABULARY_CSV)]}))
+        self.ok(self.ann.post('/api/workspace/types', {'english_name': 'plant_term', 'name': 'Plant term', 'dataset': 'plant-terms', 'key': ['term'],
+                                                       'properties': [{'column': c} for c in ('term', 'kind', 'values', 'unit', 'description')]}))
+        confirm_type(self.bob, 'plant_term')
+
+    def upload(self, name: str, body: str) -> dict:
+        doc = self.ok(self.ann.post('/api/workspace/documents/upload', part(name, body)))
+        return self.ok(self.bob.post('/api/workspace/documents/confirm', {'id': doc['id'], 'version': doc['version']}))
+
+    def propose(self, doc: dict, sentence: str, when: dict, output: str) -> str:
+        body = {'document': doc['id'], 'passage': passage_of(self.ann, doc, sentence), 'quote': sentence, 'suffix': 'a', 'vocabulary': 'plant_term',
+                'kind': 'state', 'when': filled(when, self.ids), 'then': _set(output)}
+        return self.ok(self.ann.post(ITEMS_URL, body))['id']
+
+    def confirm(self, item_id: str):
+        item = self.ok(self.bob.get(f'{ITEMS_URL}/{url_quote(item_id, safe="")}'))
+        answered = [q['key'] for q in item['questions'] if q['kind'] == 'near_miss']
+        self.ok(self.bob.post(f'{ITEMS_URL}/confirm', {'id': item_id, 'version': item['version'], 'answered': answered}))
+
+    def scenario(self, name: str) -> dict:
+        """Build scenario `name`, upload the new version, and return (the change reach, {case: clause label})."""
+        rules, separate, renumber, cycle = SCENARIOS[name]
+        self.start()
+        self.ids = {}
+        def_label = 'D1.1' if separate else 'W1.1'
+        labels = {'TC-DEF': def_label, 'TC-UNREL': 'W4.1', **{case: f'W2.{n}' for n, (case, *_x) in enumerate(rules, start=1)}}
+        defs = [('D1 Definitions' if separate else 'W1 Definitions', [(def_label, DEFINITION[1])])]
+        rest = [('W2 Outlet and supply', [(labels[c], s) for c, s, *_x in rules]), ('W4 Filters', [('W4.1', UNRELATED[1])])]
+        if separate:
+            def_name, def_title = 'clearwell-definitions.md', 'Clear-well plant: shared definitions'
+            def_doc = self.upload(def_name, text(def_title, defs))
+            rule_doc = self.upload('clearwell-rules.md', text('Clear-well plant controller: rules', rest))
+        else:
+            def_name, def_title = 'clearwell-requirements.md', 'Clear-well plant controller: requirements'
+            def_doc = rule_doc = self.upload(def_name, text(def_title, defs + rest))
+        for case, sentence, when, output in [DEFINITION, *rules, UNRELATED]:
+            self.ids[case] = self.propose(def_doc if case == 'TC-DEF' else rule_doc, sentence, when, output)
+        for case in self.ids:
+            self.confirm(self.ids[case])
+        if cycle:
+            case, when = CYCLE_CLOSED
+            sentence, output = next((s, o) for c, s, _w, o in rules if c == case)
+            self.assertEqual(self.propose(rule_doc, sentence, when, output), self.ids[case])   # the same item, now also reading its cycle partner
+            for partner, state in ((case, 'checked'), ('TC-L2', 'needs_look')):   # a cycle cannot be confirmed again: each waits for the other
+                item = self.ok(self.bob.get(f'{ITEMS_URL}/{url_quote(self.ids[partner], safe="")}'))
+                self.assertEqual(item['state'], state)
+                self.assertEqual(self.bob.post(f'{ITEMS_URL}/confirm', {'id': self.ids[partner], 'version': item['version'], 'answered': []})[0], 409)
+        rows = [{'id': case, 'purpose': f'{case} on its boundary', 'requirements': labels[case], 'version': '1',
+                 'steps': 'turbidity=5' if case == 'TC-UNREL' else 'contact_time=30', 'expected': f'{output}=1'}
+                for case, _s, _w, output in [DEFINITION, *rules, UNRELATED]]
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=['id', 'purpose', 'requirements', 'version', 'steps', 'expected'], lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(rows)
+        self.ok(self.ann.post('/api/workspace/datasets/upload', {'files': [part('clearwell-cases.csv', out.getvalue())]}))
+        old = text(def_title, defs if separate else defs + rest)
+        new = old.replace(f'{def_label} Water', f'{def_label[:-1]}2 Water') if renumber else old.replace(OLD, NEW, 1)
+        self.assertEqual(new.count(OLD), old.count(OLD) - (0 if renumber else 1))   # only the shared number (a copy elsewhere stays)
+        self.upload(def_name, new)
+        self.docs = def_doc, rule_doc
+        found = self.ok(self.bob.get(f'{REACH_URL}?document={url_quote(def_doc["id"], safe="")}&cases=clearwell-cases'))
+        self.assertEqual(self.model.calls, 0)
+        return found, labels
+
+
+def observed(found: dict) -> dict:
+    """{case: label}, with "unaffected" and "cannot_tell" for case reach's other two lists."""
+    out = {a['id']: a['label'] for a in found['affected']}
+    out.update({c['id']: 'cannot_tell' for c in found['cannot_tell']})
+    out.update({c: 'unaffected' for c in found['unaffected']})
+    return out
+
+
+class RetestScenarioTests(RetestScenarioCase):
+    def check(self, name: str):
+        found, labels = self.scenario(name)
+        expected = {case: label for case, label, _why in EXPECTED[name]}
+        self.assertEqual(found['counts']['of'], len(expected))
+        self.assertEqual(observed(found), expected, [(a['id'], a['label'], a['why']) for a in found['affected']])
+        by = {a['id']: a for a in found['affected']}
+        for case in REFERRING[name]:
+            if expected[case] != 'expectation_may_change':
+                continue
+            reference = [w for w in by[case]['why'] if w['kind'] == 'reference']
+            self.assertEqual(len(reference), 1, (case, by[case]['why']))
+            self.assertEqual(reference[0]['clause'], labels[case])
+            self.assertEqual(reference[0]['via'][-1], labels['TC-DEF'], (case, reference[0]))   # the walk ends at the definition
+
+    def test_links_complete(self):
+        self.check('links_complete')
+
+    @unittest.expectedFailure   # waits on: copied values (TC-L2 restates 30 min and is reached only as a silent flip of the definition over its steps)
+    def test_copied_value(self):
+        self.check('copied_value')
+
+    def test_renumber_only(self):
+        self.check('renumber_only')
+
+    @unittest.expectedFailure   # waits on: walk depth (change_walk.MAX_DEPTH = 5: TC-L6, six references down, gets no reference, only a silent flip)
+    def test_six_level_chain(self):
+        self.check('six_level_chain')
+
+    # The three separate-document scenarios are not marked: they wait on neither defect. Case reach reads the rule items of the changed document only
+    # (case_check._items), so a reference from the rules document to the definition is not followed.
+    def test_separate_links_complete(self):
+        self.check('separate_links_complete')
+
+    def test_separate_copied_value(self):
+        self.check('separate_copied_value')
+
+    def test_separate_six_level_chain(self):
+        self.check('separate_six_level_chain')
+
+    def test_cycle(self):
+        self.check('cycle')
+
+    def test_diamond(self):
+        self.check('diamond')
+
+
+if __name__ == '__main__':
+    unittest.main()
