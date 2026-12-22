@@ -91,8 +91,8 @@ EXPECTED = {
         ('TC-DEF', 'expectation_may_change', 'cites the definition, whose number moved'),
         *[(f'TC-L{n}', 'expectation_may_change', f'cites the rule {n} references down; its steps cross the window') for n in range(1, 5)],
         ('TC-L5', 'expectation_may_change', 'five references down, contact time unsaid: its expectation rests on the moved number all the same, which a '
-                                            'dependency sheet would list; only the reference walk can say so (within the five levels walked today)'),
-        ('TC-L6', 'expectation_may_change', 'six references down, contact time unsaid: only a reference walk past five levels can say so'),
+                                            'dependency sheet would list; only the reference walk can say so'),
+        ('TC-L6', 'expectation_may_change', 'six references down, contact time unsaid: only a reference walk that follows all six levels can say so'),
         ('TC-UNREL', 'unaffected', 'own number, unchanged; never sets the contact time'),
     ],
     'separate_links_complete_unsaid': [
@@ -337,7 +337,6 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_renumber_only(self):
         self.check('renumber_only')
 
-    @unittest.expectedFailure   # waits on: walk depth (change_walk.MAX_DEPTH = 5: TC-L6, six references down, gets no reference, only a silent flip)
     def test_six_level_chain(self):
         self.check('six_level_chain')
 
@@ -351,7 +350,7 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_separate_copied_value(self):
         self.check('separate_copied_value')
 
-    @unittest.expectedFailure   # waits on: cross-document reach, walk depth
+    @unittest.expectedFailure   # waits on: cross-document reach
     def test_separate_six_level_chain(self):
         self.check('separate_six_level_chain')
 
@@ -369,8 +368,8 @@ class RetestScenarioTests(RetestScenarioCase):
 
     # TC-L5 is five references down, inside today's walk, and still unaffected: a same-document reference counts only when the cited item held over the
     # case's steps (case_reach.reach), and with the contact time unsaid it never does. Lead decision (retest-card.md): the reference stays when the steps
-    # leave the changed condition unsaid. TC-L6 also waits on walk depth.
-    @unittest.expectedFailure   # waits on: unsaid steps in case reach (card 1 build 2), walk depth
+    # leave the changed condition unsaid.
+    @unittest.expectedFailure   # waits on: unsaid steps in case reach (card 1 build 2)
     def test_six_level_chain_unsaid(self):
         self.check('six_level_chain_unsaid')
 
@@ -382,7 +381,7 @@ class RetestScenarioTests(RetestScenarioCase):
     def test_separate_copied_value_unsaid(self):
         self.check('separate_copied_value_unsaid')
 
-    @unittest.expectedFailure   # waits on: cross-document reach, walk depth
+    @unittest.expectedFailure   # waits on: cross-document reach
     def test_separate_six_level_chain_unsaid(self):
         self.check('separate_six_level_chain_unsaid')
 
