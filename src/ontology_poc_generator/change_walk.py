@@ -397,7 +397,11 @@ def referrers(touched: list[str], items: dict[str, dict], order) -> list[dict]:
 
 # --- copies of a changed value ------------------------------------------------------------------------------------------------------------------------------
 
-COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold')
+COPY_NOT_RUN = ('no_item', 'not_certain', 'not_a_threshold', 'not_numbered')
+# What _NUMBER cannot read for certain: a sign before a number ("-5" reads as 5), a thousands separator or a decimal comma ("1,012", "32,5") and a clock time
+# ("17:00"), each read as two numbers. A hyphen inside a clause number ("DS-1") follows a letter and is no sign.
+_UNSURE_NUMBER = re.compile(r'(?<!\w)[-\u2212+]\s?\d|\d[,:]\d')
+_QUOTED_NUMBER = re.compile(r'(?<![\w.])([-\u2212]?)(\d+(?:\.\d+)?)')   # a number a quote states, with its sign; not the digits of a clause number ("D1.1")
 
 
 def _thresholds(node, path: str):
@@ -413,19 +417,33 @@ def _thresholds(node, path: str):
             yield from _thresholds(node.get('of'), f'{path}.of')
 
 
+def _readable(node: dict) -> bool:
+    """Whether a threshold can be compared: a term, a comparison and a number (validation makes them so; anything else is skipped, never raised)."""
+    return isinstance(node.get('term'), str) and node.get('op') in rule_items.OPS and _numeric(node.get('value')) is not None
+
+
 def copy_sources(pairs: list, unit_of) -> tuple[list[dict], list[dict]]:
     """(sources, not_run) of the copy check. `pairs`: (item id, its content, the numbered value change of the clause it cites), or (None, None, change) for a
     value change no item reads. Each changed field that is a threshold's value in the item's conditions is one source: {item, clause, label, vocabulary, term,
     unit (the vocabulary's: unit_of(content, term)), op, old, new, path}. A clause that gives no source is not run, once, with why: no_item (no item reads it,
-    so its term is unknown), not_certain (the old number is in no field of the item or in more than one: projected), not_a_threshold (what changed is not a
-    threshold's value, e.g. a code). Nothing is guessed from the number alone."""
+    so its term is unknown), not_certain (the old number is in no field of the item or in more than one: projected; or the clause holds a number the walk
+    cannot read for certain, _UNSURE_NUMBER; or the threshold cannot be compared), not_a_threshold (what changed is not a threshold's value, e.g. a code),
+    not_numbered (the change is outside numbered clauses: named by where it is, as its clause has no number). Nothing is guessed from the number alone."""
     sources, why_not, order = [], {}, []
     for element_id, content, change in pairs:
         label = change['old']['label'] if change['old']['label'] is not None else change['new']['label']
+        if label is None:   # text outside numbered clauses: named by where it is
+            label = (change['old'] or change['new']).get('where') or ''
+            why_not[label] = 'not_numbered'
         if label not in order:
             order.append(label)
+        if why_not.get(label) == 'not_numbered':
+            continue
         if element_id is None:
             why_not.setdefault(label, 'no_item')
+            continue
+        if any(_UNSURE_NUMBER.search(_parts(change[side]['text'])[1]) for side in ('old', 'new')):
+            why_not.setdefault(label, 'not_certain')
             continue
         reading, paths = projected(content, change['old']['text'], change['new']['text'])
         if reading is None:
@@ -436,6 +454,9 @@ def copy_sources(pairs: list, unit_of) -> tuple[list[dict], list[dict]]:
         found = [p for p in paths if p in before]
         if len(found) < len(paths):
             why_not.setdefault(label, 'not_a_threshold')
+        if any(not _readable(before[p]) for p in found):
+            why_not.setdefault(label, 'not_certain')
+            found = [p for p in found if _readable(before[p])]
         for path in found:
             node = before[path]
             sources.append({'item': element_id, 'clause': content.get('clause'), 'label': label, 'vocabulary': content.get('vocabulary'), 'term': node['term'],
@@ -453,7 +474,7 @@ def _names(quote, label) -> bool:
 
 def copies(sources: list[dict], items: dict[str, dict], skip: set, order) -> list[dict]:
     """The items outside `skip` (and never a source itself) whose conditions hold a threshold, anywhere, on a source's vocabulary and term with its old number,
-    compared as a number, under any comparison: they may copy the old value, with no reference between them. One entry per item and source: {id, clause,
+    compared as a number, under any comparison: they may copy the old value, with no reference between them. One entry per item and source number: {id, clause,
     document, of, of_clause, term, unit, op, of_op, old, new, path, tier, names_clause, states_number}. Tier 1: the item's quote names the changed clause; 2:
     the same comparison; 3: another one. names_clause, and states_number (its quote holds the old number), are kept as flags. Sorted (tier, order(id), of)."""
     if not sources:
@@ -466,22 +487,21 @@ def copies(sources: list[dict], items: dict[str, dict], skip: set, order) -> lis
             continue
         for path, node in _thresholds(content['when'], 'when'):
             key = (content.get('vocabulary'), node.get('term'))
-            value = _numeric(node.get('value'))
-            if key in wanted and value is not None:
-                held.setdefault((*key, value), []).append((element_id, path, node))
+            if key in wanted and _readable(node):
+                held.setdefault((*key, _numeric(node['value'])), []).append((element_id, path, node))
     out, seen = [], set()
     for s in sources:
         for element_id, path, node in held.get((s['vocabulary'], s['term'], float(s['old'])), []):
-            if (element_id, s['item']) in seen:
+            if (element_id, s['item'], s['path']) in seen:   # its first threshold with this number; another number of the same item is its own entry
                 continue
-            seen.add((element_id, s['item']))
+            seen.add((element_id, s['item'], s['path']))
             content = items[element_id]
             quote = content.get('quote') if isinstance(content.get('quote'), str) else ''
             named = _names(quote, s['label'])
             out.append({'id': element_id, 'clause': content.get('clause'), 'document': content.get('document'), 'of': s['item'], 'of_clause': s['label'],
                         'term': s['term'], 'unit': s['unit'], 'op': node['op'], 'of_op': s['op'], 'old': s['old'], 'new': s['new'], 'path': path,
                         'tier': 1 if named else 2 if node['op'] == s['op'] else 3, 'names_clause': named,
-                        'states_number': any(float(n) == float(s['old']) for n in _NUMBER.findall(quote))})
+                        'states_number': any(float(n) * (-1 if sign else 1) == float(s['old']) for sign, n in _QUOTED_NUMBER.findall(quote))})
     return sorted(out, key=lambda c: (c['tier'], order(c['id']), c['of']))
 
 
