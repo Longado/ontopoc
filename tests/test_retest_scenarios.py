@@ -126,9 +126,12 @@ EXPECTED = {
 
 import csv
 import io
+import json
+import sqlite3
 import unittest
 from urllib.parse import quote as url_quote
 
+from ontology_poc_generator import rule_items
 from tests.test_rule_items import ITEMS_URL, NoModel, confirm_type, filled, part, passage_of
 from tests.test_two_person import SigningTestCase
 
@@ -229,7 +232,7 @@ class RetestScenarioCase(SigningTestCase):
     def start(self):
         self.model = NoModel()
         ctx = self.service(gateway=self.model)
-        base, _ = ctx.__enter__()
+        base, self.out = ctx.__enter__()
         self.addCleanup(ctx.__exit__, None, None, None)
         team = self.people(base, 'ann', 'bob')
         self.ann, self.bob = team['ann'], team['bob']
@@ -252,6 +255,24 @@ class RetestScenarioCase(SigningTestCase):
         answered = [q['key'] for q in item['questions'] if q['kind'] == 'near_miss']
         self.ok(self.bob.post(f'{ITEMS_URL}/confirm', {'id': item_id, 'version': item['version'], 'answered': answered}))
 
+    def store_cycle(self):
+        """TC-L1 made to also read TC-L2, closing the cycle, in the workspace file itself: as an older workspace or a restore holds it (a write that closes
+        a cycle of references is refused once the loop check lands; case reach must still end on one that is stored)."""
+        case, when = CYCLE_CLOSED
+        stored = rule_items.validate({'kind': 'state', 'when': filled(when, self.ids), 'then': _set('outlet_valve_cmd')},
+                                     rule_items.read_vocabulary(csv.DictReader(io.StringIO(VOCABULARY_CSV))), None, {self.ids['TC-DEF'], self.ids['TC-L2']})
+        conn = sqlite3.connect(self.out / 'workspace.sqlite')
+        try:
+            content = {**json.loads(conn.execute('SELECT content_json FROM element_state WHERE element_id = ?', (self.ids[case],)).fetchone()[0]), 'when': stored['when']}
+            conn.execute('UPDATE element_state SET content_json = ?, version = version + 1 WHERE element_id = ?',
+                         (json.dumps(content, ensure_ascii=False, sort_keys=True), self.ids[case]))
+            conn.execute('INSERT INTO element_dep(element_id, depends_on) VALUES (?, ?)', (self.ids[case], self.ids['TC-L2']))
+            conn.commit()
+        finally:
+            conn.close()
+        item = self.ok(self.bob.get(f'{ITEMS_URL}/{url_quote(self.ids[case], safe="")}'))
+        self.assertEqual(item['when'], stored['when'])   # the service reads the stored cycle
+
     def scenario(self, name: str) -> dict:
         """Build scenario `name`, upload the new version, and return (the change reach, {case: clause label})."""
         rules, separate, renumber, cycle = SCENARIOS[name]
@@ -273,13 +294,7 @@ class RetestScenarioCase(SigningTestCase):
         for case in self.ids:
             self.confirm(self.ids[case])
         if cycle:
-            case, when = CYCLE_CLOSED
-            sentence, output = next((s, o) for c, s, _w, o in rules if c == case)
-            self.assertEqual(self.propose(rule_doc, sentence, when, output), self.ids[case])   # the same item, now also reading its cycle partner
-            for partner, state in ((case, 'checked'), ('TC-L2', 'needs_look')):   # a cycle cannot be confirmed again: each waits for the other
-                item = self.ok(self.bob.get(f'{ITEMS_URL}/{url_quote(self.ids[partner], safe="")}'))
-                self.assertEqual(item['state'], state)
-                self.assertEqual(self.bob.post(f'{ITEMS_URL}/confirm', {'id': self.ids[partner], 'version': item['version'], 'answered': []})[0], 409)
+            self.store_cycle()
         rows = [{'id': case, 'purpose': f'{case} on its boundary', 'requirements': labels[case], 'version': '1',
                  'steps': STEPS.get(name, {}).get(case, 'turbidity=5' if case == 'TC-UNREL' else 'contact_time=30'), 'expected': f'{output}=1'}
                 for case, _s, _w, output in [DEFINITION, *rules, UNRELATED]]
